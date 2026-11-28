@@ -112,10 +112,9 @@ func (r *Repository) UniverseSize(ctx context.Context, venueID uuid.UUID, period
 func (r *Repository) AggregateAccountBuckets(ctx context.Context, venueID uuid.UUID, period string) ([]AccountBucketAgg, int, error) {
 	q := `
 		WITH latest_equity AS (
-		  SELECT DISTINCT ON (wallet_address) wallet_address, end_equity
-		  FROM trader_equity_daily
-		  WHERE venue_id = $1 AND end_equity IS NOT NULL
-		  ORDER BY wallet_address, stat_date DESC
+		  SELECT wallet_address, account_value AS end_equity
+		  FROM trader_position_summary
+		  WHERE venue_id = $1 AND account_value IS NOT NULL
 		),
 		bucketed AS (
 		  SELECT
@@ -168,12 +167,8 @@ func (r *Repository) AggregateAccountBuckets(ctx context.Context, venueID uuid.U
 func (r *Repository) AccountWalletCount(ctx context.Context, venueID uuid.UUID) (int, error) {
 	var n int
 	err := r.pool.QueryRow(ctx, `
-		SELECT COUNT(DISTINCT wallet_address)::int FROM (
-		  SELECT DISTINCT ON (wallet_address) wallet_address
-		  FROM trader_equity_daily
-		  WHERE venue_id = $1 AND end_equity IS NOT NULL AND end_equity > 0
-		  ORDER BY wallet_address, stat_date DESC
-		) t`, venueID).Scan(&n)
+		SELECT COUNT(*)::int FROM trader_position_summary
+		WHERE venue_id = $1 AND account_value IS NOT NULL AND account_value > 0`, venueID).Scan(&n)
 	return n, err
 }
 
@@ -236,10 +231,9 @@ func (r *Repository) SeriesWalletCount(ctx context.Context, venueID uuid.UUID, p
 func (r *Repository) AggregateAccountDailyPnLSeries(ctx context.Context, venueID uuid.UUID, since time.Time) ([]DailyPnLSeriesRow, error) {
 	q := `
 		WITH latest_equity AS (
-		  SELECT DISTINCT ON (wallet_address) wallet_address, end_equity
-		  FROM trader_equity_daily
-		  WHERE venue_id = $1 AND end_equity IS NOT NULL AND end_equity > 0
-		  ORDER BY wallet_address, stat_date DESC
+		  SELECT wallet_address, account_value AS end_equity
+		  FROM trader_position_summary
+		  WHERE venue_id = $1 AND account_value IS NOT NULL AND account_value > 0
 		),
 		wallet_bucket AS (
 		  SELECT wallet_address,
