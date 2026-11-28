@@ -34,6 +34,7 @@ type Config struct {
 	CaptchaEnabled             bool     `yaml:"captcha_enabled"`
 	TurnstileSecretKey         string   `yaml:"turnstile_secret_key"`
 	TurnstileExpectedHostnames []string `yaml:"turnstile_expected_hostnames"`
+	BucketProjectorEnabled     bool     `yaml:"bucket_projector_enabled"`
 
 	Cookie  CookieConfig  `yaml:"cookie"`
 	Captcha CaptchaConfig `yaml:"captcha"`
@@ -189,6 +190,7 @@ func Load() (*Config, error) {
 			TurnstileSecretKey:         getEnv("TURNSTILE_SECRET_KEY", ""),
 			TurnstileExpectedHostnames: getEnvStringSlice("TURNSTILE_EXPECTED_HOSTNAMES", nil),
 		},
+		BucketProjectorEnabled: getEnvBool("ARBITRAGE_BUCKET_PROJECTOR_ENABLED", true),
 		Log: LogConfig{
 			Level:  getEnv("ARBITRAGE_LOG_LEVEL", "info"),
 			Format: getEnv("ARBITRAGE_LOG_FORMAT", "json"),

@@ -215,6 +215,7 @@ func New(cfg *config.Config) (*App, error) {
 		return traderService.Transfers(ctx, venueCode, addr, days, 100, "")
 	})
 	bucketProjector := trader.NewBucketProjector(traderRepo, traderService)
+	bucketProjector.Enabled = cfg.BucketProjectorEnabled
 	traderService.WithBucketProjector(bucketProjector)
 	traderHandler := trader.NewHandler(traderService)
 	go traderService.WarmOverviewCache(context.Background())

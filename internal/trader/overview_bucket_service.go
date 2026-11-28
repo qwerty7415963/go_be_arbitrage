@@ -63,7 +63,10 @@ func (s *Service) BucketDetail(ctx context.Context, venueCode, kind, id, period,
 
 	// read model
 	payload, rerr := s.repo.GetBucketDetailPayload(ctx, venueID, kind, id, period, rangeCode)
-	if rerr == nil && payload != nil && s.isBucketReadModelFresh(payload.RefreshedAt) {
+	if rerr == nil && payload != nil {
+		if !s.isBucketReadModelFresh(payload.RefreshedAt) {
+			s.triggerBucketRefresh(ctx, venueID)
+		}
 		s.bucketDetailMu.Lock()
 		cached := *payload
 		cached.Positioning = append([]BucketPositioningPoint(nil), payload.Positioning...)

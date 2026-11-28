@@ -12,18 +12,19 @@ import (
 
 // BucketProjector precomputes the bucket read model.
 type BucketProjector struct {
-	repo *Repository
-	svc  *Service
-	logf func(format string, args ...any)
-	sf   singleflight.Group
+	repo    *Repository
+	svc     *Service
+	logf    func(format string, args ...any)
+	sf      singleflight.Group
+	Enabled bool
 }
 
 func NewBucketProjector(repo *Repository, svc *Service) *BucketProjector {
-	return &BucketProjector{repo: repo, svc: svc, logf: log.Printf}
+	return &BucketProjector{repo: repo, svc: svc, logf: log.Printf, Enabled: true}
 }
 
 func (p *BucketProjector) Refresh(ctx context.Context, venueID uuid.UUID) {
-	if p == nil {
+	if p == nil || !p.Enabled {
 		return
 	}
 	_, _, _ = p.sf.Do(venueID.String(), func() (interface{}, error) {
@@ -34,13 +35,15 @@ func (p *BucketProjector) Refresh(ctx context.Context, venueID uuid.UUID) {
 
 func (p *BucketProjector) refreshOnce(ctx context.Context, venueID uuid.UUID) {
 	start := time.Now().UTC()
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Minute)
+	defer cancel()
 	// advisory lock transaction
 	tx, err := p.repo.pool.Begin(ctx)
 	if err != nil {
 		p.logf("projector: begin tx: %v", err)
 		return
 	}
-	defer tx.Rollback(ctx)
+	defer tx.Rollback(context.Background())
 
 	var acquired bool
 	if err := tx.QueryRow(ctx, `SELECT pg_try_advisory_xact_lock(hashtext('trader_bucket_projector:' || $1::text))`, venueID).Scan(&acquired); err != nil {
