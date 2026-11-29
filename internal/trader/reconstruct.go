@@ -56,10 +56,33 @@ func sgn(f float64) int {
 	return 0
 }
 
-// ReconstructTrades folds fills into completed cycles. Fills need not be
-// sorted. Zero-quantity fills are ignored. A history that starts mid-position
-// opens its first cycle at the first fill (documented truncation limitation).
-func ReconstructTrades(fills []Fill) []CompletedTrade {
+// OpenCycle accumulates one in-flight position cycle across incremental fill
+// batches. It is the persisted portion of CycleState.
+type OpenCycle struct {
+	Market        string
+	Long          bool
+	Open          time.Time
+	Volume        float64
+	PnL           float64
+	Fees          float64
+	Fills         int
+	OpenQty       float64
+	OpenNotional  float64
+	CloseQty      float64
+	CloseNotional float64
+}
+
+// CycleState is the incremental reconstruction state for one market.
+type CycleState struct {
+	Market string
+	Pos    float64
+	Open   *OpenCycle
+}
+
+// ApplyTradeFills folds fills into completed cycles starting from state and
+// returns the newly closed trades plus the next state map. Fills need not be
+// sorted.
+func ApplyTradeFills(state map[string]*CycleState, fills []Fill) ([]CompletedTrade, map[string]*CycleState) {
 	ordered := append([]Fill(nil), fills...)
 	sort.SliceStable(ordered, func(i, j int) bool {
 		if ordered[i].FilledAt.Equal(ordered[j].FilledAt) {
@@ -68,30 +91,30 @@ func ReconstructTrades(fills []Fill) []CompletedTrade {
 		return ordered[i].FilledAt.Before(ordered[j].FilledAt)
 	})
 
-	type cycle struct {
-		market        string
-		long          bool
-		open          time.Time
-		volume        float64
-		pnl           float64
-		fees          float64
-		fills         int
-		openQty       float64
-		openNotional  float64
-		closeQty      float64
-		closeNotional float64
+	pos := map[string]float64{}
+	open := map[string]*OpenCycle{}
+	if state != nil {
+		for m, st := range state {
+			if st == nil {
+				continue
+			}
+			pos[m] = st.Pos
+			if st.Open != nil {
+				oc := *st.Open
+				open[m] = &oc
+			}
+		}
 	}
-	open := map[string]*cycle{} // market -> open cycle
-	pos := map[string]float64{} // market -> signed open size
+
 	var out []CompletedTrade
 
-	emit := func(m string, c *cycle, at time.Time) {
+	emit := func(m string, c *OpenCycle, at time.Time) {
 		out = append(out, CompletedTrade{
-			Market: m, Long: c.long, OpenTime: c.open, CloseTime: at,
-			Volume: c.volume, PnL: c.pnl, Fees: c.fees, Fills: c.fills,
-			EntryPrice: avgPrice(c.openNotional, c.openQty),
-			ExitPrice:  avgPrice(c.closeNotional, c.closeQty),
-			Size:       cycleSize(c.openQty, c.closeQty),
+			Market: m, Long: c.Long, OpenTime: c.Open, CloseTime: at,
+			Volume: c.Volume, PnL: c.PnL, Fees: c.Fees, Fills: c.Fills,
+			EntryPrice: avgPrice(c.OpenNotional, c.OpenQty),
+			ExitPrice:  avgPrice(c.CloseNotional, c.CloseQty),
+			Size:       cycleSize(c.OpenQty, c.CloseQty),
 		})
 	}
 
@@ -110,49 +133,36 @@ func ReconstructTrades(fills []Fill) []CompletedTrade {
 
 		c := open[f.Market]
 		if c == nil {
-			c = &cycle{market: f.Market, long: q > 0, open: f.FilledAt}
+			c = &OpenCycle{Market: f.Market, Long: q > 0, Open: f.FilledAt}
 			open[f.Market] = c
 		}
-		c.volume += abs(f.Quantity * f.Price)
-		c.pnl += f.ClosedPnL
-		c.fees += f.Fee
-		c.fills++
+		c.Volume += abs(f.Quantity * f.Price)
+		c.PnL += f.ClosedPnL
+		c.Fees += f.Fee
+		c.Fills++
 
 		if before != 0 && sgn(after) != sgn(before) {
-			// Flip: split the fill into a closing portion (|before|) for the
-			// old cycle and an opening portion (|after|) for the new cycle.
-			// Volume/pnl/fees stay attributed to the closed cycle (existing
-			// BE-013/014 behavior); entry/exit split at the same price.
 			closePortion := abs(before)
 			openPortion := abs(after)
-			c.closeQty += closePortion
-			c.closeNotional += closePortion * f.Price
-			// Flat or flipped: close the old cycle at this fill (BE-013/014).
+			c.CloseQty += closePortion
+			c.CloseNotional += closePortion * f.Price
 			emit(f.Market, c, f.FilledAt)
 			delete(open, f.Market)
 			if after != 0 {
-				// Flip: the same fill opens the new cycle (time only for
-				// volume/pnl/fees — size/pnl/fees stay attributed to the
-				// closed one; entry carries the opening portion).
-				nc := &cycle{market: f.Market, long: after > 0, open: f.FilledAt}
-				nc.openQty += openPortion
-				nc.openNotional += openPortion * f.Price
+				nc := &OpenCycle{Market: f.Market, Long: after > 0, Open: f.FilledAt}
+				nc.OpenQty += openPortion
+				nc.OpenNotional += openPortion * f.Price
 				open[f.Market] = nc
 			}
 		} else if before == 0 {
-			// From flat: opening leg.
-			c.openQty += qtyAbs
-			c.openNotional += notional
-			// Single-fill flat (open then immediate close in one fill) is
-			// impossible from flat (after != 0), so no emit here.
+			c.OpenQty += qtyAbs
+			c.OpenNotional += notional
 		} else if abs(after) > abs(before) {
-			// Adding to the position: opening leg.
-			c.openQty += qtyAbs
-			c.openNotional += notional
+			c.OpenQty += qtyAbs
+			c.OpenNotional += notional
 		} else {
-			// Reducing toward flat (including reaching flat): closing leg.
-			c.closeQty += qtyAbs
-			c.closeNotional += notional
+			c.CloseQty += qtyAbs
+			c.CloseNotional += notional
 			if after == 0 {
 				emit(f.Market, c, f.FilledAt)
 				delete(open, f.Market)
@@ -160,9 +170,27 @@ func ReconstructTrades(fills []Fill) []CompletedTrade {
 		}
 		pos[f.Market] = after
 	}
-	return out
+
+	next := map[string]*CycleState{}
+	for m, p := range pos {
+		st := &CycleState{Market: m, Pos: p}
+		if oc, ok := open[m]; ok {
+			st.Open = oc
+		}
+		if st.Open != nil || p != 0 {
+			next[m] = st
+		}
+	}
+	return out, next
 }
 
+// ReconstructTrades folds fills into completed cycles. Fills need not be
+// sorted. Zero-quantity fills are ignored. A history that starts mid-position
+// opens its first cycle at the first fill (documented truncation limitation).
+func ReconstructTrades(fills []Fill) []CompletedTrade {
+	closed, _ := ApplyTradeFills(nil, fills)
+	return closed
+}
 func avgPrice(notional, qty float64) *float64 {
 	if qty == 0 {
 		return nil

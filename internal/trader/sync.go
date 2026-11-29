@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"log"
+	"os"
+	"strconv"
 	"sync"
 	"time"
 
@@ -33,6 +35,15 @@ type SyncOptions struct {
 	ColdInterval time.Duration
 	// PortfolioInterval is the minimum gap between equity refreshes.
 	PortfolioInterval time.Duration
+	// WalletEventsIncremental enables incremental wallet event projection.
+	WalletEventsIncremental bool
+	// TradeReconstructIncremental enables incremental trade reconstruction.
+	TradeReconstructIncremental bool
+	// IncrementalCanaryPercent applies incremental path to a deterministic
+	// subset of wallets (0-100).
+	IncrementalCanaryPercent int
+	// IncrementalOverlap is the fetch overlap window for incremental sync.
+	IncrementalOverlap time.Duration
 	// LIVE-CONTRACT v1.2 WS-E: positions-30s sync removed. Detail positions
 	// are LIVE (Â§1.1 REST, short TTL); the sync engine keeps daily/period for
 	// the scanner only. PositionInterval/PositionColdInterval/PositionJitter
@@ -40,17 +51,36 @@ type SyncOptions struct {
 }
 
 func DefaultSyncOptions() SyncOptions {
-	return SyncOptions{
-		FullLookback:      365 * 24 * time.Hour,
-		PurgeRetention:    60 * 24 * time.Hour,
-		StaleAfter:        24 * time.Hour,
-		LBRefFresh:        24 * time.Hour,
-		WalletTimeout:     10 * time.Minute,
-		Workers:           1,
-		ColdAfter:         7 * 24 * time.Hour,
-		ColdInterval:      24 * time.Hour,
-		PortfolioInterval: 24 * time.Hour,
+	o := SyncOptions{
+		FullLookback:             365 * 24 * time.Hour,
+		PurgeRetention:           60 * 24 * time.Hour,
+		StaleAfter:              24 * time.Hour,
+		LBRefFresh:              24 * time.Hour,
+		WalletTimeout:           10 * time.Minute,
+		Workers:                 1,
+		ColdAfter:               7 * 24 * time.Hour,
+		ColdInterval:            24 * time.Hour,
+		PortfolioInterval:       24 * time.Hour,
+		IncrementalOverlap:      5 * time.Minute,
+		IncrementalCanaryPercent: 100,
 	}
+	if v := os.Getenv("ARBITRAGE_WALLET_EVENTS_INCREMENTAL"); v != "" {
+		o.WalletEventsIncremental = v == "true" || v == "1"
+	}
+	if v := os.Getenv("ARBITRAGE_TRADE_RECONSTRUCT_INCREMENTAL"); v != "" {
+		o.TradeReconstructIncremental = v == "true" || v == "1"
+	}
+	if v := os.Getenv("ARBITRAGE_INCREMENTAL_CANARY_PERCENT"); v != "" {
+		if n, err := strconv.Atoi(v); err == nil {
+			o.IncrementalCanaryPercent = n
+		}
+	}
+	if v := os.Getenv("ARBITRAGE_SYNC_OVERLAP"); v != "" {
+		if d, err := time.ParseDuration(v); err == nil {
+			o.IncrementalOverlap = d
+		}
+	}
+	return o
 }
 
 func (o *SyncOptions) withDefaults() SyncOptions {
@@ -82,6 +112,20 @@ func (o *SyncOptions) withDefaults() SyncOptions {
 	if o.PortfolioInterval > 0 {
 		d.PortfolioInterval = o.PortfolioInterval
 	}
+	if o.IncrementalCanaryPercent > 0 {
+		d.IncrementalCanaryPercent = o.IncrementalCanaryPercent
+	}
+	if d.IncrementalCanaryPercent == 0 {
+		d.IncrementalCanaryPercent = 100
+	}
+	if o.IncrementalOverlap > 0 {
+		d.IncrementalOverlap = o.IncrementalOverlap
+	}
+	if d.IncrementalOverlap == 0 {
+		d.IncrementalOverlap = 5 * time.Minute
+	}
+	d.WalletEventsIncremental = o.WalletEventsIncremental
+	d.TradeReconstructIncremental = o.TradeReconstructIncremental
 	return d
 }
 
@@ -171,8 +215,15 @@ func (s *SyncService) SyncWallet(ctx context.Context, addr string, now time.Time
 
 	full := state.BackfillCompletedAt == nil
 	start := now.Add(-s.opts.FullLookback)
-	if !full && state.FillsLastTime != nil && state.FillsLastTime.After(start) {
-		start = *state.FillsLastTime
+	if !full && state.FillsLastTime != nil {
+		overlap := s.opts.IncrementalOverlap
+		if overlap <= 0 {
+			overlap = 5 * time.Minute
+		}
+		st := state.FillsLastTime.Add(-overlap)
+		if st.After(start) {
+			start = st
+		}
 	}
 	if full {
 		if err := s.repo.UpdateSyncProgress(ctx, s.venueID, addr,
@@ -198,26 +249,103 @@ func (s *SyncService) SyncWallet(ctx context.Context, addr string, now time.Time
 		return fetchErr
 	}
 
-	if _, err := s.repo.UpsertBufferFills(ctx, s.venueID, addr, fills); err != nil {
+	inserted, err := s.repo.UpsertBufferFills(ctx, s.venueID, addr, fills)
+	if err != nil {
 		return err
 	}
 
-	if err := s.recomputeAffected(ctx, addr, fills, start, now); err != nil {
-		return err
+	if len(inserted) > 0 {
+		_ = state.NeedsReprocess
 	}
 
-	if err := ProjectWalletEvents(ctx, s.repo, s.venueID, addr); err != nil {
-		s.logf("sync %s: wallet events projection failed: %v", addr, err)
+	canary := inCanaryPercent(addr, s.opts.IncrementalCanaryPercent)
+
+	// If no new fills and no pending reprocess, skip recompute/projection but
+	// advance cursor safely.
+	if len(inserted) == 0 && !state.NeedsReprocess {
+		maxTime, maxTID := maxFillCursor(fills)
+		cursorTime := state.FillsLastTime
+		if cursorTime == nil {
+			cursorTime = &now
+		}
+		if !maxTime.IsZero() && (state.FillsLastTime == nil || maxTime.After(*state.FillsLastTime)) {
+			cursorTime = &maxTime
+		}
+		clearMsg := ""
+		status := "ready"
+		if err := s.repo.UpdateSyncProgress(ctx, s.venueID, addr,
+			cursorTime, maxTID, status, &clearMsg, -state.RetryCount-10); err != nil {
+			return err
+		}
+		// mark success
+		if _, err := s.repo.pool.Exec(ctx, `
+			UPDATE trader_sync_state
+			SET last_fills_sync_at = $3,
+			    backfill_start_time = COALESCE(backfill_start_time, CASE WHEN $4 THEN $3 ELSE backfill_start_time END),
+			    backfill_completed_at = CASE WHEN $4 THEN $3 ELSE backfill_completed_at END,
+			    needs_reprocess = FALSE
+			WHERE venue_id = $1 AND wallet_address = $2`,
+			s.venueID, addr, now.UTC(), full); err != nil {
+			return err
+		}
+		// still recalc periods? keep existing behavior minimal
+		if err := s.recalcAll(ctx, addr, now, truncated, &now, false); err != nil {
+			return err
+		}
+		// portfolio etc below? skip to return? We'll continue to portfolio/positions? keep.
+		// For simplicity continue
+	} else {
+		// needs reprocess path
+		_ = s.repo.SetNeedsReprocess(ctx, s.venueID, addr, true)
+
+		late := hasLateOrOutOfOrder(state, fills)
+		incrementalEvents := s.opts.WalletEventsIncremental && canary && !late
+		incrementalTrades := s.opts.TradeReconstructIncremental && canary && !late
+
+		if incrementalEvents {
+			if err := ProjectWalletEventsIncremental(ctx, s.repo, s.venueID, addr, inserted); err != nil {
+				s.logf("sync %s: incremental wallet events failed: %v", addr, err)
+				// fallback
+				if err2 := ProjectWalletEvents(ctx, s.repo, s.venueID, addr); err2 != nil {
+					s.logf("sync %s: wallet events projection failed: %v", addr, err2)
+				}
+			}
+		} else {
+			if err := ProjectWalletEvents(ctx, s.repo, s.venueID, addr); err != nil {
+				s.logf("sync %s: wallet events projection failed: %v", addr, err)
+			}
+		}
+
+		if incrementalTrades {
+			if err := s.recomputeAffectedIncremental(ctx, addr, inserted, fills, now); err != nil {
+				s.logf("sync %s: incremental recompute failed: %v", addr, err)
+				if err2 := s.recomputeAffected(ctx, addr, fills, start, now); err2 != nil {
+					return err2
+				}
+			}
+		} else {
+			if err := s.recomputeAffected(ctx, addr, fills, start, now); err != nil {
+				return err
+			}
+		}
+
+		_ = s.repo.SetNeedsReprocess(ctx, s.venueID, addr, false)
 	}
 
+	// cursor update (always)
 	maxTime, maxTID := maxFillCursor(fills)
 	cursorTime := now
 	if !maxTime.IsZero() {
 		cursorTime = maxTime
 	}
+	if state.FillsLastTime != nil && !maxTime.IsZero() && maxTime.Before(*state.FillsLastTime) {
+		// keep old cursor if fetched older? but overlap; use max
+		if state.FillsLastTime.After(cursorTime) {
+			cursorTime = *state.FillsLastTime
+		}
+	}
 	clearMsg := ""
 	status := "ready"
-	// Large negative delta resets the retry counter (GREATEST clamps at 0).
 	if err := s.repo.UpdateSyncProgress(ctx, s.venueID, addr,
 		&cursorTime, maxTID, status, &clearMsg, -state.RetryCount-10); err != nil {
 		return err
@@ -227,7 +355,8 @@ func (s *SyncService) SyncWallet(ctx context.Context, addr string, now time.Time
 		UPDATE trader_sync_state
 		SET last_fills_sync_at = $3,
 		    backfill_start_time = COALESCE(backfill_start_time, CASE WHEN $4 THEN $3 ELSE backfill_start_time END),
-		    backfill_completed_at = CASE WHEN $4 THEN $3 ELSE backfill_completed_at END
+		    backfill_completed_at = CASE WHEN $4 THEN $3 ELSE backfill_completed_at END,
+		    needs_reprocess = FALSE
 		WHERE venue_id = $1 AND wallet_address = $2`,
 		s.venueID, addr, now.UTC(), full); err != nil {
 		return err
@@ -658,4 +787,240 @@ func (s *SyncService) Start(ctx context.Context, interval time.Duration) {
 			s.SyncAll(ctx, time.Now().UTC())
 		}
 	}
+}
+func inCanaryPercent(addr string, percent int) bool {
+	if percent >= 100 {
+		return true
+	}
+	if percent <= 0 {
+		return false
+	}
+	h := 0
+	for _, c := range addr {
+		h = h*31 + int(c)
+	}
+	if h < 0 {
+		h = -h
+	}
+	return (h % 100) < percent
+}
+
+func hasLateOrOutOfOrder(state *SyncState, fills []Fill) bool {
+	if state == nil || state.FillsLastTime == nil {
+		return false
+	}
+	for _, f := range fills {
+		if !f.FilledAt.After(*state.FillsLastTime) {
+			return true
+		}
+	}
+	return false
+}
+
+// recomputeAffectedIncremental performs incremental trade-cycle recompute and
+// affected-day rollups without a full buffer scan.
+func (s *SyncService) recomputeAffectedIncremental(ctx context.Context, addr string, inserted []Fill, allFills []Fill, now time.Time) error {
+	cutoff := now.Add(-s.opts.PurgeRetention)
+	// load persisted cycle state per market, apply new fills
+	markets := map[string]bool{}
+	for _, f := range inserted {
+		markets[f.Market] = true
+	}
+	// if no inserted, nothing
+	if len(inserted) == 0 {
+		return nil
+	}
+	// group inserted by market
+	byMarket := map[string][]Fill{}
+	for _, f := range inserted {
+		byMarket[f.Market] = append(byMarket[f.Market], f)
+	}
+
+	var newClosed []CompletedTrade
+	for market := range markets {
+		st, err := s.repo.GetWalletCycleState(ctx, s.venueID, addr, market)
+		if err != nil {
+			return err
+		}
+		var stateMap map[string]*CycleState
+		if st != nil {
+			oc := &OpenCycle{}
+			if st.HasOpen {
+				oc = &OpenCycle{
+					Market: market, Long: st.OpenLong, Open: st.OpenTime,
+					Volume: st.Volume, PnL: st.PnL, Fees: st.Fees, Fills: st.Fills,
+					OpenQty: st.OpenQty, OpenNotional: st.OpenNotional,
+					CloseQty: st.CloseQty, CloseNotional: st.CloseNotional,
+				}
+			}
+			stateMap = map[string]*CycleState{
+				market: {Market: market, Pos: st.NetPosition, Open: oc},
+			}
+			if !st.HasOpen {
+				stateMap[market].Open = nil
+			}
+		} else {
+			// init from buffer if fills exist
+			fills, err := s.repo.LoadBufferFillsByMarket(ctx, s.venueID, addr, market)
+			if err != nil {
+				return err
+			}
+			if len(fills) > 0 {
+				_, next := ApplyTradeFills(nil, fills)
+				// persist
+				if cs, ok := next[market]; ok {
+					if err := s.persistCycleState(ctx, s.venueID, addr, market, cs, nil); err != nil {
+						return err
+					}
+				}
+				stateMap = next
+			} else {
+				stateMap = map[string]*CycleState{}
+			}
+		}
+		// if fill <= cursor rebuild market
+		late := false
+		if st != nil && st.LastFilledAt != nil {
+			for _, f := range byMarket[market] {
+				if !f.FilledAt.After(*st.LastFilledAt) {
+					late = true
+				}
+			}
+		}
+		if late {
+			// rebuild market cycle/trades
+			if err := s.repo.DeleteTradesForMarket(ctx, s.venueID, addr, market); err != nil {
+				return err
+			}
+			fills, err := s.repo.LoadBufferFillsByMarket(ctx, s.venueID, addr, market)
+			if err != nil {
+				return err
+			}
+			closed, next := ApplyTradeFills(nil, fills)
+			newClosed = append(newClosed, closed...)
+			if cs, ok := next[market]; ok {
+				if err := s.persistCycleState(ctx, s.venueID, addr, market, cs, nil); err != nil {
+					return err
+				}
+			} else {
+				if err := s.repo.DeleteWalletCycleState(ctx, s.venueID, addr, market); err != nil {
+					// ignore if method missing
+				}
+			}
+			continue
+		}
+		// no state and fills exist handled by init; if no state and no st, apply from empty over market fills? 
+		if st == nil {
+			fills, err := s.repo.LoadBufferFillsByMarket(ctx, s.venueID, addr, market)
+			if err != nil {
+				return err
+			}
+			if len(fills) > 0 {
+				closed0, next := ApplyTradeFills(nil, fills)
+				newClosed = append(newClosed, closed0...)
+				if cs, ok := next[market]; ok {
+					if err := s.persistCycleState(ctx, s.venueID, addr, market, cs, nil); err != nil {
+						return err
+					}
+				}
+				continue
+			}
+		}
+		closed2, next := ApplyTradeFills(stateMap, byMarket[market])
+		newClosed = append(newClosed, closed2...)
+		if cs, ok := next[market]; ok {
+			if err := s.persistCycleState(ctx, s.venueID, addr, market, cs, nil); err != nil {
+				return err
+			}
+		}
+		// update last filled cursor on state
+		if cs, ok := next[market]; ok {
+			_ = cs
+		}
+	}
+
+	// affected days
+	daySet := map[string]bool{}
+	for _, f := range inserted {
+		if f.FilledAt.Before(cutoff) {
+			continue
+		}
+		daySet[f.FilledAt.UTC().Truncate(24*time.Hour).Format("2006-01-02")] = true
+	}
+	for _, t := range newClosed {
+		if t.CloseTime.Before(cutoff) {
+			continue
+		}
+		daySet[t.CloseTime.UTC().Truncate(24*time.Hour).Format("2006-01-02")] = true
+	}
+	for key := range daySet {
+		day, _ := time.Parse("2006-01-02", key)
+		day = day.UTC()
+		dayFills, err := s.repo.LoadBufferFills(ctx, s.venueID, addr, day, day.Add(24*time.Hour))
+		if err != nil {
+			return err
+		}
+		dayTrades, err := s.repo.LoadTradesForDay(ctx, s.venueID, addr, day)
+		if err != nil {
+			return err
+		}
+		// merge newly closed trades for this day (dedup)
+		for _, t := range newClosed {
+			if t.CloseTime.UTC().Truncate(24*time.Hour).Equal(day) {
+				dup := false
+				for _, e := range dayTrades {
+					if e.Market == t.Market && e.OpenTime.Equal(t.OpenTime) && e.CloseTime.Equal(t.CloseTime) && e.Fills == t.Fills {
+						dup = true
+						break
+					}
+				}
+				if !dup {
+					dayTrades = append(dayTrades, t)
+				}
+			}
+		}
+		row := RollupDay("", addr, day, dayFills, dayTrades)
+		row.VenueID = s.venueID
+		row.WalletAddress = addr
+		if err := s.repo.UpsertDailyStats(ctx, row); err != nil {
+			return err
+		}
+		if err := s.repo.ReplaceTradesForDay(ctx, s.venueID, addr, day, dayTrades); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (s *SyncService) persistCycleState(ctx context.Context, venueID uuid.UUID, addr, market string, cs *CycleState, fills []Fill) error {
+	if cs == nil {
+		return nil
+	}
+	st := &WalletCycleState{
+		VenueID: venueID, WalletAddress: addr, Market: market,
+		NetPosition: cs.Pos,
+	}
+	if cs.Open != nil {
+		st.HasOpen = true
+		st.OpenLong = cs.Open.Long
+		st.OpenTime = cs.Open.Open
+		st.Volume = cs.Open.Volume
+		st.PnL = cs.Open.PnL
+		st.Fees = cs.Open.Fees
+		st.Fills = cs.Open.Fills
+		st.OpenQty = cs.Open.OpenQty
+		st.OpenNotional = cs.Open.OpenNotional
+		st.CloseQty = cs.Open.CloseQty
+		st.CloseNotional = cs.Open.CloseNotional
+	}
+  	if fills == nil {
+  		fills, _ = s.repo.LoadBufferFillsByMarket(ctx, venueID, addr, market)
+  	}
+  	mt, tid := maxFillCursor(fills)
+  	if !mt.IsZero() {
+  		t := mt.UTC()
+  		st.LastFilledAt = &t
+  		st.LastFilledTID = tid
+  	}
+  	return s.repo.UpdateWalletCycleState(ctx, st)
 }

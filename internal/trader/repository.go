@@ -110,12 +110,12 @@ func (r *Repository) GetSyncState(ctx context.Context, venueID uuid.UUID, addr s
 	err := r.pool.QueryRow(ctx, `
 		SELECT venue_id, wallet_address, fills_last_time, fills_last_tid,
 			last_fills_sync_at, last_portfolio_sync_at, last_positions_sync_at, backfill_start_time,
-			backfill_completed_at, sync_status, retry_count, last_error, updated_at
+			backfill_completed_at, sync_status, retry_count, last_error, updated_at, needs_reprocess
 		FROM trader_sync_state WHERE venue_id = $1 AND wallet_address = $2`,
 		venueID, addr,
 	).Scan(&s.VenueID, &s.WalletAddress, &s.FillsLastTime, &s.FillsLastTID,
 		&s.LastFillsSyncAt, &s.LastPortfolioSyncAt, &s.LastPositionsSyncAt, &s.BackfillStartTime,
-		&s.BackfillCompletedAt, &s.SyncStatus, &s.RetryCount, &s.LastError, &s.UpdatedAt)
+		&s.BackfillCompletedAt, &s.SyncStatus, &s.RetryCount, &s.LastError, &s.UpdatedAt, &s.NeedsReprocess)
 	if err != nil {
 		if err == pgx.ErrNoRows {
 			return nil, nil
@@ -140,6 +140,14 @@ func (r *Repository) UpdateSyncProgress(ctx context.Context, venueID uuid.UUID, 
 			updated_at = NOW()
 		WHERE venue_id = $1 AND wallet_address = $2`,
 		venueID, addr, fillsLastTime, fillsLastTID, status, lastErr, retryDelta)
+	return err
+}
+
+// SetNeedsReprocess updates the needs_reprocess flag.
+func (r *Repository) SetNeedsReprocess(ctx context.Context, venueID uuid.UUID, addr string, v bool) error {
+	_, err := r.pool.Exec(ctx, `
+		UPDATE trader_sync_state SET needs_reprocess = $3, updated_at = NOW()
+		WHERE venue_id = $1 AND wallet_address = $2`, venueID, addr, v)
 	return err
 }
 
@@ -684,4 +692,160 @@ func (r *Repository) searchRaw(ctx context.Context, query string, args []any) ([
 		out = append(out, &m)
 	}
 	return out, rows.Err()
+}
+// GetWalletCycleState loads state for a market.
+func (r *Repository) GetWalletCycleState(ctx context.Context, venueID uuid.UUID, addr, market string) (*WalletCycleState, error) {
+	var s WalletCycleState
+	var last *time.Time
+	var tid *int64
+	var openTime *time.Time
+	err := r.pool.QueryRow(ctx, `
+		SELECT venue_id, wallet_address, market, net_position, has_open, open_long, open_time,
+			volume, pnl, fees, fills, open_qty, open_notional, close_qty, close_notional,
+			last_filled_at, last_filled_tid, updated_at
+		FROM trader_wallet_cycle_state
+		WHERE venue_id = $1 AND wallet_address = $2 AND market = $3`,
+		venueID, addr, market).Scan(&s.VenueID, &s.WalletAddress, &s.Market, &s.NetPosition, &s.HasOpen, &s.OpenLong, &openTime,
+		&s.Volume, &s.PnL, &s.Fees, &s.Fills, &s.OpenQty, &s.OpenNotional, &s.CloseQty, &s.CloseNotional,
+		&last, &tid, &s.UpdatedAt)
+	if err != nil {
+		if err == pgx.ErrNoRows {
+			return nil, nil
+		}
+		return nil, err
+	}
+	s.LastFilledAt = last
+	s.LastFilledTID = tid
+	if openTime != nil {
+		s.OpenTime = *openTime
+	}
+	return &s, nil
+}
+
+// UpdateWalletCycleState upserts state.
+func (r *Repository) UpdateWalletCycleState(ctx context.Context, args ...any) error {
+	st := parseWalletCycleStateArgs(args)
+	if st == nil {
+		return nil
+	}
+	var openTime *time.Time
+	if st.HasOpen {
+		t := st.OpenTime
+		openTime = &t
+	}
+	_, err := r.pool.Exec(ctx, `
+		INSERT INTO trader_wallet_cycle_state
+			(venue_id, wallet_address, market, net_position, has_open, open_long, open_time,
+			 volume, pnl, fees, fills, open_qty, open_notional, close_qty, close_notional,
+			 last_filled_at, last_filled_tid, updated_at)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,NOW())
+		ON CONFLICT (venue_id, wallet_address, market) DO UPDATE SET
+			net_position = EXCLUDED.net_position,
+			has_open = EXCLUDED.has_open,
+			open_long = EXCLUDED.open_long,
+			open_time = EXCLUDED.open_time,
+			volume = EXCLUDED.volume,
+			pnl = EXCLUDED.pnl,
+			fees = EXCLUDED.fees,
+			fills = EXCLUDED.fills,
+			open_qty = EXCLUDED.open_qty,
+			open_notional = EXCLUDED.open_notional,
+			close_qty = EXCLUDED.close_qty,
+			close_notional = EXCLUDED.close_notional,
+			last_filled_at = EXCLUDED.last_filled_at,
+			last_filled_tid = EXCLUDED.last_filled_tid,
+			updated_at = NOW()`,
+		st.VenueID, st.WalletAddress, st.Market, st.NetPosition, st.HasOpen, st.OpenLong, openTime,
+		st.Volume, st.PnL, st.Fees, st.Fills, st.OpenQty, st.OpenNotional, st.CloseQty, st.CloseNotional,
+		st.LastFilledAt, st.LastFilledTID)
+	return err
+}
+
+// DeleteTradesForMarket deletes durable trades for a market.
+func (r *Repository) DeleteTradesForMarket(ctx context.Context, venueID uuid.UUID, addr, market string) error {
+	_, err := r.pool.Exec(ctx, `
+		DELETE FROM trader_trades
+		WHERE venue_id = $1 AND wallet_address = $2 AND market = $3`,
+		venueID, addr, market)
+	return err
+}
+
+// LoadTradesForDay returns completed trades closed on the given UTC day.
+func (r *Repository) LoadTradesForDay(ctx context.Context, venueID uuid.UUID, addr string, day time.Time) ([]CompletedTrade, error) {
+	day = day.UTC().Truncate(24 * time.Hour)
+	next := day.Add(24 * time.Hour)
+	rows, err := r.pool.Query(ctx, `
+		SELECT market, side, opened_at, closed_at, volume, pnl, fees, fills, entry_price, exit_price, size
+		FROM trader_trades
+		WHERE venue_id = $1 AND wallet_address = $2 AND closed_at >= $3 AND closed_at < $4`,
+		venueID, addr, day, next)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []CompletedTrade
+	for rows.Next() {
+		var t CompletedTrade
+		var side string
+		var opened, closed time.Time
+		var volume, pnl, fees float64
+		var fills int
+		var entry, exit, size *float64
+		if err := rows.Scan(&t.Market, &side, &opened, &closed, &volume, &pnl, &fees, &fills, &entry, &exit, &size); err != nil {
+			return nil, err
+		}
+		t.Long = side == "LONG"
+		t.OpenTime = opened
+		t.CloseTime = closed
+		t.Volume = volume
+		t.PnL = pnl
+		t.Fees = fees
+		t.Fills = fills
+		t.EntryPrice = entry
+		t.ExitPrice = exit
+		t.Size = size
+		out = append(out, t)
+	}
+	return out, rows.Err()
+}
+// DeleteWalletCycleState deletes cycle state for a market.
+func (r *Repository) DeleteWalletCycleState(ctx context.Context, venueID uuid.UUID, addr, market string) error {
+	_, err := r.pool.Exec(ctx, `DELETE FROM trader_wallet_cycle_state WHERE venue_id=$1 AND wallet_address=$2 AND market=$3`, venueID, addr, market)
+	return err
+}
+func parseWalletCycleStateArgs(args []any) *WalletCycleState {
+	if len(args) == 0 {
+		return nil
+	}
+	if len(args) == 1 {
+		switch v := args[0].(type) {
+		case *WalletCycleState:
+			return v
+		case WalletCycleState:
+			s := v
+			return &s
+		}
+	}
+	last := args[len(args)-1]
+	switch v := last.(type) {
+	case *WalletCycleState:
+		return v
+	case WalletCycleState:
+		s := v
+		return &s
+	}
+	if len(args) >= 3 {
+		st := &WalletCycleState{}
+		if id, ok := args[0].(uuid.UUID); ok {
+			st.VenueID = id
+		}
+		if s, ok := args[1].(string); ok {
+			st.WalletAddress = s
+		}
+		if s, ok := args[2].(string); ok {
+			st.Market = s
+		}
+		return st
+	}
+	return nil
 }

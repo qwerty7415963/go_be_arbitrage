@@ -86,6 +86,39 @@ type RegistryEntry struct {
 	UpdatedAt         time.Time       `json:"-"`
 }
 
+// WalletEventState is persisted incremental state for wallet event projection.
+type WalletEventState struct {
+	VenueID      uuid.UUID
+	WalletAddress string
+	Coin         string
+	NetPosition  float64
+	LastFilledAt *time.Time
+	LastFilledTID *int64
+	UpdatedAt    time.Time
+}
+
+// WalletCycleState is persisted incremental state for trade reconstruction.
+type WalletCycleState struct {
+	VenueID       uuid.UUID
+	WalletAddress string
+	Market        string
+	NetPosition   float64
+	HasOpen       bool
+	OpenLong      bool
+	OpenTime      time.Time
+	Volume        float64
+	PnL           float64
+	Fees          float64
+	Fills         int
+	OpenQty       float64
+	OpenNotional  float64
+	CloseQty      float64
+	CloseNotional float64
+	LastFilledAt  *time.Time
+	LastFilledTID *int64
+	UpdatedAt     time.Time
+}
+
 // SyncState is one row of trader_sync_state: incremental cursors + retries.
 type SyncState struct {
 	VenueID             uuid.UUID  `json:"venue_id"`
@@ -97,6 +130,7 @@ type SyncState struct {
 	LastPositionsSyncAt *time.Time `json:"last_positions_sync_at"`
 	BackfillStartTime   *time.Time `json:"backfill_start_time"`
 	BackfillCompletedAt *time.Time `json:"backfill_completed_at"`
+	NeedsReprocess      bool       `json:"needs_reprocess"`
 	SyncStatus          string     `json:"sync_status"`
 	RetryCount          int        `json:"retry_count"`
 	LastError           *string    `json:"last_error"`
