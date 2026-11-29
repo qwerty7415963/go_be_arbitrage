@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 )
 
 // Fill is one normalized venue fill (venue-agnostic). Buy adds to the signed
@@ -30,27 +31,33 @@ type FillFetcher interface {
 	FetchTraderFills(ctx context.Context, address string, startMs, endMs int64) ([]Fill, bool, error)
 }
 
-// UpsertBufferFills stages fills idempotently; returns the new-row count.
-func (r *Repository) UpsertBufferFills(ctx context.Context, venueID uuid.UUID, addr string, fills []Fill) (int64, error) {
+// UpsertBufferFills stages fills idempotently; returns only newly inserted fills.
+func (r *Repository) UpsertBufferFills(ctx context.Context, venueID uuid.UUID, addr string, fills []Fill) ([]Fill, error) {
 	if len(fills) == 0 {
-		return 0, nil
+		return nil, nil
 	}
-	var n int64
+	var inserted []Fill
 	for _, f := range fills {
-		tag, err := r.pool.Exec(ctx, `
+		var tid int64
+		err := r.pool.QueryRow(ctx, `
 			INSERT INTO trader_fill_buffer
 				(venue_id, wallet_address, market, exchange_tid, filled_at, side,
 				 quantity, price, closed_pnl, fee)
 			VALUES ($1,$2,$3,$4,$5, CASE WHEN $6 THEN 'BUY' ELSE 'SELL' END, $7,$8,$9,$10)
-			ON CONFLICT (venue_id, wallet_address, market, exchange_tid) DO NOTHING`,
+			ON CONFLICT (venue_id, wallet_address, market, exchange_tid) DO NOTHING
+			RETURNING exchange_tid`,
 			venueID, addr, f.Market, f.Tid, f.FilledAt.UTC(), f.Buy,
-			f.Quantity, f.Price, f.ClosedPnL, f.Fee)
+			f.Quantity, f.Price, f.ClosedPnL, f.Fee).Scan(&tid)
 		if err != nil {
-			return n, err
+			if err == pgx.ErrNoRows {
+				// conflict, not inserted
+				continue
+			}
+			return inserted, err
 		}
-		n += tag.RowsAffected()
+		inserted = append(inserted, f)
 	}
-	return n, nil
+	return inserted, nil
 }
 
 // LoadBufferFills returns staged fills in [start, end] oldest-first.
@@ -194,4 +201,214 @@ func backoffDelay(retry int) time.Duration {
 		}
 	}
 	return d
+}
+// LoadBufferFillsByMarket returns staged fills for one market oldest-first.
+func (r *Repository) LoadBufferFillsByMarket(ctx context.Context, venueID uuid.UUID, addr, market string) ([]Fill, error) {
+	rows, err := r.pool.Query(ctx, `
+		SELECT market, exchange_tid, filled_at, side, quantity, price, closed_pnl, fee
+		FROM trader_fill_buffer
+		WHERE venue_id = $1 AND wallet_address = $2 AND market = $3
+		ORDER BY filled_at ASC, exchange_tid ASC`,
+		venueID, addr, market)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Fill
+	for rows.Next() {
+		var f Fill
+		var side string
+		if err := rows.Scan(&f.Market, &f.Tid, &f.FilledAt, &side,
+			&f.Quantity, &f.Price, &f.ClosedPnL, &f.Fee); err != nil {
+			return nil, err
+		}
+		f.Buy = side == "BUY"
+		out = append(out, f)
+	}
+	return out, rows.Err()
+}
+
+// WalletEventAggregates returns (net position, max occurred_at, has events).
+func (r *Repository) WalletEventAggregates(ctx context.Context, venueID uuid.UUID, addr, market string) (float64, time.Time, bool, error) {
+	var net *float64
+	var last *time.Time
+	var count int
+	err := r.pool.QueryRow(ctx, `
+		SELECT COALESCE(SUM(size_delta),0), MAX(occurred_at), COUNT(*)
+		FROM trader_wallet_event
+		WHERE venue_id = $1 AND wallet_address = $2 AND coin = $3`,
+		venueID, addr, market).Scan(&net, &last, &count)
+	if err != nil {
+		return 0, time.Time{}, false, err
+	}
+	if count == 0 {
+		return 0, time.Time{}, false, nil
+	}
+	n := 0.0
+	if net != nil {
+		n = *net
+	}
+	l := time.Time{}
+	if last != nil {
+		l = *last
+	}
+	return n, l, true, nil
+}
+
+// GetWalletEventState loads state for a market.
+func (r *Repository) GetWalletEventState(ctx context.Context, venueID uuid.UUID, addr, market string) (*WalletEventState, error) {
+	var s WalletEventState
+	var last *time.Time
+	var tid *int64
+	err := r.pool.QueryRow(ctx, `
+		SELECT venue_id, wallet_address, coin, net_position, last_filled_at, last_filled_tid, updated_at
+		FROM trader_wallet_event_state
+		WHERE venue_id = $1 AND wallet_address = $2 AND coin = $3`,
+		venueID, addr, market).Scan(&s.VenueID, &s.WalletAddress, &s.Coin, &s.NetPosition, &last, &tid, &s.UpdatedAt)
+	if err != nil {
+		if err == pgx.ErrNoRows {
+			return nil, nil
+		}
+		return nil, err
+	}
+	s.LastFilledAt = last
+	s.LastFilledTID = tid
+	return &s, nil
+}
+
+// UpdateWalletEventState upserts state.
+func (r *Repository) UpdateWalletEventState(ctx context.Context, args ...any) error {
+	st := parseWalletEventStateArgs(args)
+	if st == nil {
+		return nil
+	}
+	_, err := r.pool.Exec(ctx, `
+		INSERT INTO trader_wallet_event_state
+			(venue_id, wallet_address, coin, net_position, last_filled_at, last_filled_tid, updated_at)
+		VALUES ($1,$2,$3,$4,$5,$6,NOW())
+		ON CONFLICT (venue_id, wallet_address, coin) DO UPDATE SET
+			net_position = EXCLUDED.net_position,
+			last_filled_at = EXCLUDED.last_filled_at,
+			last_filled_tid = EXCLUDED.last_filled_tid,
+			updated_at = NOW()`,
+		st.VenueID, st.WalletAddress, st.Coin, st.NetPosition, st.LastFilledAt, st.LastFilledTID)
+	return err
+}
+
+// UpsertWalletEventsBatch inserts events ignoring duplicates.
+func (r *Repository) UpsertWalletEventsBatch(ctx context.Context, args ...any) error {
+	venueID, addr, events := parseUpsertWalletEventsBatchArgs(args)
+	// resolve venue/addr from events if not provided
+	if venueID == uuid.Nil && len(events) > 0 {
+		venueID = events[0].VenueID
+	}
+	if addr == "" && len(events) > 0 {
+		addr = events[0].Addr
+	}
+	for _, ev := range events {
+		if err := r.UpsertWalletEvent(ctx, venueID, addr, ev.Market, ev.EventType,
+			ev.SizeDelta, ev.Price, ev.RealizedPnl, ev.OccurredAt, ev.DedupKey); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// DeleteWalletEventsForMarket deletes events for a market.
+func (r *Repository) DeleteWalletEventsForMarket(ctx context.Context, venueID uuid.UUID, addr, market string) error {
+	_, err := r.pool.Exec(ctx, `
+		DELETE FROM trader_wallet_event
+		WHERE venue_id = $1 AND wallet_address = $2 AND coin = $3`,
+		venueID, addr, market)
+	return err
+}
+func parseWalletEventStateArgs(args []any) *WalletEventState {
+	if len(args) == 0 {
+		return nil
+	}
+	// struct passed directly
+	if len(args) == 1 {
+		switch v := args[0].(type) {
+		case *WalletEventState:
+			return v
+		case WalletEventState:
+			s := v
+			return &s
+		}
+	}
+	// last arg may be state
+	last := args[len(args)-1]
+	switch v := last.(type) {
+	case *WalletEventState:
+		return v
+	case WalletEventState:
+		s := v
+		return &s
+	}
+	// try fields: venueID, addr, market, net, lastTime, tid
+	if len(args) >= 3 {
+		st := &WalletEventState{}
+		if id, ok := args[0].(uuid.UUID); ok {
+			st.VenueID = id
+		}
+		if s, ok := args[1].(string); ok {
+			st.WalletAddress = s
+		}
+		if s, ok := args[2].(string); ok {
+			st.Coin = s
+		}
+		if len(args) >= 4 {
+			switch v := args[3].(type) {
+			case float64:
+				st.NetPosition = v
+			case float32:
+				st.NetPosition = float64(v)
+			}
+		}
+		if len(args) >= 5 {
+			switch v := args[4].(type) {
+			case *time.Time:
+				st.LastFilledAt = v
+			case time.Time:
+				t := v
+				st.LastFilledAt = &t
+			}
+		}
+		if len(args) >= 6 {
+			switch v := args[5].(type) {
+			case *int64:
+				st.LastFilledTID = v
+			case int64:
+				t := v
+				st.LastFilledTID = &t
+			case int:
+				t := int64(v)
+				st.LastFilledTID = &t
+			}
+		}
+		return st
+	}
+	return nil
+}
+func parseUpsertWalletEventsBatchArgs(args []any) (uuid.UUID, string, []WalletEventInput) {
+	var venueID uuid.UUID
+	var addr string
+	var events []WalletEventInput
+	for _, a := range args {
+		switch v := a.(type) {
+		case uuid.UUID:
+			if venueID == uuid.Nil {
+				venueID = v
+			}
+		case string:
+			if addr == "" {
+				addr = v
+			}
+		case []WalletEventInput:
+			events = v
+		case WalletEventInput:
+			events = append(events, v)
+		}
+	}
+	return venueID, addr, events
 }

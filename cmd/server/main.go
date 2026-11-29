@@ -1,10 +1,10 @@
 package main
 
 import (
+	"context"
+	"flag"
 	"fmt"
 	"os"
-
-	"context"
 	"time"
 
 	"github.com/joho/godotenv"
@@ -13,6 +13,7 @@ import (
 	"github.com/qwerty7415963/go_be_arbitrage/internal/config"
 	"github.com/qwerty7415963/go_be_arbitrage/internal/database"
 	"github.com/qwerty7415963/go_be_arbitrage/internal/i18n"
+	"github.com/qwerty7415963/go_be_arbitrage/internal/trader"
 
 	_ "github.com/qwerty7415963/go_be_arbitrage/docs"
 )
@@ -78,6 +79,29 @@ func main() {
 			os.Exit(1)
 		}
 		fmt.Println("admin password reset")
+		return
+	}
+
+	// Subcommand: trader backfill-incremental-state
+	if len(os.Args) > 2 && os.Args[1] == "trader" && os.Args[2] == "backfill-incremental-state" {
+		fs := flag.NewFlagSet("backfill-incremental-state", flag.ExitOnError)
+		batchSize := fs.Int("batch-size", 100, "batch size")
+		workers := fs.Int("workers", 1, "workers")
+		_ = fs.Parse(os.Args[3:])
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
+		defer cancel()
+		db, err := database.New(ctx, cfg.Database)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "db:", err)
+			os.Exit(1)
+		}
+		defer db.Close()
+		repo := trader.NewRepository(db.Pool())
+		if err := trader.BackfillIncrementalState(ctx, repo, *batchSize, *workers); err != nil {
+			fmt.Fprintln(os.Stderr, "backfill:", err)
+			os.Exit(1)
+		}
+		fmt.Println("backfill complete")
 		return
 	}
 
