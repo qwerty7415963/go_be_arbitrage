@@ -202,11 +202,11 @@ func TestMetricFormulas(t *testing.T) {
 		t.Error("no decided trades must be nil")
 	}
 	gp, gl := 300.0, -100.0
-	if got := ProfitFactor(&gp, &gl); got == nil || *got != 3.0 {
-		t.Errorf("PF: %v", got)
+	if got := ProfitFactor(&gp, &gl, 1, 10); got == nil || *got != 3.0 {
+		t.Errorf("profit factor: %+v", got)
 	}
 	zero := 0.0
-	if ProfitFactor(&gp, &zero) != nil || ProfitFactor(&gp, nil) != nil {
+	if ProfitFactor(&gp, &zero, 1, 10) != nil || ProfitFactor(&gp, nil, 1, 10) != nil {
 		t.Error("zero/missing loss must be null, never Inf")
 	}
 	pnl := 90.0

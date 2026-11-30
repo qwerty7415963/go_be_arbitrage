@@ -97,6 +97,17 @@ func TestRepo_Overview_Aggregates(t *testing.T) {
 		t.Error("extremely_profitable missing")
 	}
 
+	// position summaries (account bucket source after 2bf8e89)
+	av1 := 6000000.0
+	av2 := 50000.0
+	asOf := time.Now().UTC()
+	if err := repo.ReplacePositions(ctx, venueID, addr1, &PositionSnapshot{AccountValue: &av1, AsOf: asOf}); err != nil {
+		t.Fatalf("positions1: %v", err)
+	}
+	if err := repo.ReplacePositions(ctx, venueID, addr2, &PositionSnapshot{AccountValue: &av2, AsOf: asOf}); err != nil {
+		t.Fatalf("positions2: %v", err)
+	}
+
 	acct, _, err := repo.AggregateAccountBuckets(ctx, venueID, Period30D)
 	if err != nil {
 		t.Fatalf("acct: %v", err)
@@ -638,6 +649,17 @@ func TestRepo_Overview_BucketWalletsNullMetrics(t *testing.T) {
 	}
 
 	// null metrics wallet: no period metrics row
+
+	// position summaries (account bucket source after 2bf8e89)
+	avNull := 1000.0
+	avTrades := 2000.0
+	asOf := time.Now().UTC()
+	if err := repo.ReplacePositions(ctx, venueID, addrNull, &PositionSnapshot{AccountValue: &avNull, AsOf: asOf}); err != nil {
+		t.Fatalf("positions null: %v", err)
+	}
+	if err := repo.ReplacePositions(ctx, venueID, addrTrades, &PositionSnapshot{AccountValue: &avTrades, AsOf: asOf}); err != nil {
+		t.Fatalf("positions trades: %v", err)
+	}
 
 	rows, total, err := repo.BucketWallets(ctx, venueID, "account", "small", Period30D, day0, "equity", "desc", 1, 10)
 	if err != nil {

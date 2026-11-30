@@ -93,10 +93,10 @@ func (s *Service) Overview(ctx context.Context, venueCode, period, pnlMetric str
 	// L2 snapshot lookup
 	venueID, _ := s.repo.VenueIDByCode(ctx, venue)
 	if venueID != uuid.Nil {
-	snap, serr := s.repo.GetOverviewSnapshot(ctx, venueID, period, pnlMetric)
-	if serr == nil && snap != nil {
-		threshold := time.Now().Add(-45 * time.Minute)
-		if snap.ComputedAt.After(threshold) {
+		snap, serr := s.repo.GetOverviewSnapshot(ctx, venueID, period, pnlMetric)
+		if serr == nil && snap != nil {
+			threshold := time.Now().Add(-45 * time.Minute)
+			if snap.ComputedAt.After(threshold) {
 				var ov TraderOverview
 				if uerr := json.Unmarshal(snap.Payload, &ov); uerr == nil {
 					s.overviewMu.Lock()

@@ -290,9 +290,10 @@ func WinRatePct(wins, losses int64) *float64 {
 }
 
 // ProfitFactor returns grossProfit/|grossLoss|, nil when grossLoss is
-// missing or zero (never Infinity/NaN, spec BE-017/BE-018).
-func ProfitFactor(grossProfit, grossLoss *float64) *float64 {
-	if grossProfit == nil || grossLoss == nil || *grossLoss == 0 {
+// missing/zero, when there are no losing trades, or when the sample is
+// below 10 trades (spec BE-017/BE-018).
+func ProfitFactor(grossProfit, grossLoss *float64, lossCount, tradeCount int64) *float64 {
+	if grossProfit == nil || grossLoss == nil || *grossLoss == 0 || lossCount == 0 || tradeCount < 10 {
 		return nil
 	}
 	gl := *grossLoss

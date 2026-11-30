@@ -176,7 +176,7 @@ func computeLiveMetrics(trades []CompletedTrade, equityCurve []float64, asOf tim
 	m := &PerformanceMetricsDTO{
 		PnL: &pnl, Volume: &volume, TradeCount: &tc,
 		WinRate:      WinRatePct(wins, losses),
-		ProfitFactor: ProfitFactor(&gp, &gl),
+		ProfitFactor: ProfitFactor(&gp, &gl, losses, tc),
 		LongWins:     &lw, LongCount: &lc, ShortWins: &sw, ShortCount: &sc,
 		DataStatus: status, IsPartial: partial,
 	}

@@ -355,7 +355,7 @@ func TestRepo_ListMembers_Metrics(t *testing.T) {
 	if err := tr.UpsertPeriodMetrics(ctx, &trader.PeriodMetrics{
 		VenueID: venueID, WalletAddress: addrs[0], Period: trader.Period30D,
 		AsOf: time.Now().UTC(), PnL: &pnl,
-		DataStatus: trader.DataReady, CalculationVersion: 1,
+		DataStatus: trader.DataReady, CalculationVersion: trader.CurrentCalculationVersion,
 	}); err != nil {
 		t.Fatalf("period: %v", err)
 	}

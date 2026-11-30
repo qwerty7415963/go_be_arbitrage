@@ -51,6 +51,7 @@ type GroupListItem struct {
 	NotifyEnabled  bool      `json:"notify_enabled"`
 	MemberCount    int       `json:"member_count"`
 	FollowedCount  int       `json:"followed_count"`
+	WindowDays     int       `json:"window_days"`
 	AccountValue   *float64  `json:"account_value"`
 	UnrealizedPnL  *float64  `json:"unrealized_pnl"`
 	ROI            *float64  `json:"roi"`
@@ -124,6 +125,7 @@ type GroupStatWallet struct {
 
 type GroupStats struct {
 	Period             string            `json:"period"`
+	WindowDays         int               `json:"window_days"`
 	From               time.Time         `json:"from"`
 	To                 time.Time         `json:"to"`
 	AsOf               *time.Time        `json:"as_of"`
@@ -132,11 +134,13 @@ type GroupStats struct {
 	Partial            bool              `json:"partial"`
 	MembersTotal       int               `json:"members_total"`
 	MembersWithData    int               `json:"members_with_data"`
+	ROICoverage        ROICoverage       `json:"roi_coverage"`
 	MissingWallets     int               `json:"missing_wallets"`
 	AccountValue       *float64          `json:"account_value"`
 	TotalNotional      *float64          `json:"total_notional"`
 	UnrealizedPnL      *float64          `json:"unrealized_pnl"`
 	RealizedPnL        *float64          `json:"realized_pnl"`
+	Funding            *float64          `json:"funding"`
 	ROI                *float64          `json:"roi"`
 	WinCount           *int64            `json:"win_count"`
 	LossCount          *int64            `json:"loss_count"`
@@ -149,6 +153,12 @@ type GroupStats struct {
 	OpenPositions      int               `json:"open_positions"`
 	DefinitionsVersion int               `json:"definitions_version"`
 	Wallets            []GroupStatWallet `json:"wallets"`
+}
+
+// ROICoverage reports how many members contributed to ROI.
+type ROICoverage struct {
+	WithData int `json:"with_data"`
+	Total    int `json:"total"`
 }
 
 // PositionTotals aggregates position notional across a group.

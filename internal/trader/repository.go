@@ -207,16 +207,24 @@ func (r *Repository) GetDailyStats(ctx context.Context, venueID uuid.UUID, addr 
 // UpsertPeriodMetrics replaces the whole period row (recalc after daily
 // aggregates commit, spec §11).
 func (r *Repository) UpsertPeriodMetrics(ctx context.Context, m *PeriodMetrics) error {
+	if m != nil {
+		if m.PnLSource == "" {
+			m.PnLSource = "computed"
+		}
+		if m.ROISource == "" {
+			m.ROISource = "fallback"
+		}
+	}
 	_, err := r.pool.Exec(ctx, `
 		INSERT INTO trader_period_metrics
-			(venue_id, wallet_address, period, as_of, pnl, realized_pnl, roi, win_rate, trade_count,
+			(venue_id, wallet_address, period, as_of, pnl, realized_pnl, pnl_source, roi, roi_source, win_rate, trade_count,
 			 volume, gross_profit, gross_loss, profit_factor, avg_trade_pnl,
 			 long_count, long_wins, short_count, short_wins, max_drawdown_pct,
 			 avg_holding_time_sec, last_trade_at, data_status, is_partial, calculation_version)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26)
 		ON CONFLICT (venue_id, wallet_address, period) DO UPDATE SET
 			as_of = EXCLUDED.as_of, pnl = EXCLUDED.pnl, realized_pnl = EXCLUDED.realized_pnl,
-			roi = EXCLUDED.roi,
+			pnl_source = EXCLUDED.pnl_source, roi = EXCLUDED.roi, roi_source = EXCLUDED.roi_source,
 			win_rate = EXCLUDED.win_rate, trade_count = EXCLUDED.trade_count,
 			volume = EXCLUDED.volume, gross_profit = EXCLUDED.gross_profit,
 			gross_loss = EXCLUDED.gross_loss, profit_factor = EXCLUDED.profit_factor,
@@ -227,7 +235,7 @@ func (r *Repository) UpsertPeriodMetrics(ctx context.Context, m *PeriodMetrics) 
 			last_trade_at = EXCLUDED.last_trade_at, data_status = EXCLUDED.data_status,
 			is_partial = EXCLUDED.is_partial,
 			calculation_version = EXCLUDED.calculation_version, updated_at = NOW()`,
-		m.VenueID, m.WalletAddress, m.Period, m.AsOf, m.PnL, m.RealizedPnL, m.ROI, m.WinRate,
+		m.VenueID, m.WalletAddress, m.Period, m.AsOf, m.PnL, m.RealizedPnL, m.PnLSource, m.ROI, m.ROISource, m.WinRate,
 		m.TradeCount, m.Volume, m.GrossProfit, m.GrossLoss, m.ProfitFactor,
 		m.AvgTradePnL, m.LongCount, m.LongWins, m.ShortCount, m.ShortWins,
 		m.MaxDrawdownPct, m.AvgHoldingTimeSec, m.LastTradeAt, string(m.DataStatus),
@@ -239,8 +247,9 @@ func (r *Repository) UpsertPeriodMetrics(ctx context.Context, m *PeriodMetrics) 
 func (r *Repository) GetPeriodMetrics(ctx context.Context, venueID uuid.UUID, addr, period string) (*PeriodMetrics, error) {
 	var m PeriodMetrics
 	var status string
+	var pnlSource, roiSource *string
 	err := r.pool.QueryRow(ctx, `
-		SELECT p.venue_id, v.code, p.wallet_address, p.period, p.as_of, p.pnl, p.realized_pnl, p.roi,
+		SELECT p.venue_id, v.code, p.wallet_address, p.period, p.as_of, p.pnl, p.realized_pnl, p.pnl_source, p.roi, p.roi_source,
 			p.win_rate, p.trade_count, p.volume, p.gross_profit, p.gross_loss,
 			p.profit_factor, p.avg_trade_pnl, p.long_count, p.long_wins,
 			p.short_count, p.short_wins, p.max_drawdown_pct, p.avg_holding_time_sec,
@@ -248,11 +257,17 @@ func (r *Repository) GetPeriodMetrics(ctx context.Context, venueID uuid.UUID, ad
 		FROM trader_period_metrics p JOIN venues v ON v.id = p.venue_id
 		WHERE p.venue_id = $1 AND p.wallet_address = $2 AND p.period = $3`,
 		venueID, addr, period,
-	).Scan(&m.VenueID, &m.Venue, &m.WalletAddress, &m.Period, &m.AsOf, &m.PnL, &m.RealizedPnL,
-		&m.ROI, &m.WinRate, &m.TradeCount, &m.Volume, &m.GrossProfit, &m.GrossLoss,
+	).Scan(&m.VenueID, &m.Venue, &m.WalletAddress, &m.Period, &m.AsOf, &m.PnL, &m.RealizedPnL, &pnlSource, &m.ROI, &roiSource,
+		&m.WinRate, &m.TradeCount, &m.Volume, &m.GrossProfit, &m.GrossLoss,
 		&m.ProfitFactor, &m.AvgTradePnL, &m.LongCount, &m.LongWins, &m.ShortCount,
 		&m.ShortWins, &m.MaxDrawdownPct, &m.AvgHoldingTimeSec, &m.LastTradeAt,
 		&status, &m.IsPartial, &m.CalculationVersion)
+	if pnlSource != nil {
+		m.PnLSource = *pnlSource
+	}
+	if roiSource != nil {
+		m.ROISource = *roiSource
+	}
 	if err != nil {
 		if err == pgx.ErrNoRows {
 			return nil, nil
@@ -680,19 +695,27 @@ func (r *Repository) searchRaw(ctx context.Context, query string, args []any) ([
 	for rows.Next() {
 		var m PeriodMetrics
 		var status string
+		var pnlSource, roiSource *string
 		if err := rows.Scan(&m.VenueID, &m.Venue, &m.WalletAddress, &m.DisplayName,
-			&m.Period, &m.AsOf, &m.PnL, &m.RealizedPnL, &m.ROI, &m.WinRate, &m.TradeCount, &m.Volume,
+			&m.Period, &m.AsOf, &m.PnL, &m.RealizedPnL, &pnlSource, &m.ROI, &roiSource, &m.WinRate, &m.TradeCount, &m.Volume,
 			&m.GrossProfit, &m.GrossLoss, &m.ProfitFactor, &m.AvgTradePnL,
 			&m.LongCount, &m.LongWins, &m.ShortCount, &m.ShortWins, &m.MaxDrawdownPct,
 			&m.AvgHoldingTimeSec, &m.LastTradeAt, &status, &m.IsPartial,
 			&m.CalculationVersion); err != nil {
 			return nil, err
 		}
+		if pnlSource != nil {
+			m.PnLSource = *pnlSource
+		}
+		if roiSource != nil {
+			m.ROISource = *roiSource
+		}
 		m.DataStatus = DataStatus(status)
 		out = append(out, &m)
 	}
 	return out, rows.Err()
 }
+
 // GetWalletCycleState loads state for a market.
 func (r *Repository) GetWalletCycleState(ctx context.Context, venueID uuid.UUID, addr, market string) (*WalletCycleState, error) {
 	var s WalletCycleState
@@ -808,6 +831,7 @@ func (r *Repository) LoadTradesForDay(ctx context.Context, venueID uuid.UUID, ad
 	}
 	return out, rows.Err()
 }
+
 // DeleteWalletCycleState deletes cycle state for a market.
 func (r *Repository) DeleteWalletCycleState(ctx context.Context, venueID uuid.UUID, addr, market string) error {
 	_, err := r.pool.Exec(ctx, `DELETE FROM trader_wallet_cycle_state WHERE venue_id=$1 AND wallet_address=$2 AND market=$3`, venueID, addr, market)

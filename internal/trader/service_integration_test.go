@@ -61,7 +61,7 @@ func searchFixture(t *testing.T) (*Service, *Repository, *stubGroups, uuid.UUID,
 		if err := repo.UpsertPeriodMetrics(context.Background(), &PeriodMetrics{
 			VenueID: venueID, WalletAddress: addr, Period: Period30D, AsOf: time.Now().UTC(),
 			PnL: pnls[i], WinRate: wrs[i], Volume: vols[i], TradeCount: tcp,
-			LastTradeAt: &lt, DataStatus: DataReady, CalculationVersion: 1,
+			LastTradeAt: &lt, DataStatus: DataReady, CalculationVersion: CurrentCalculationVersion,
 		}); err != nil {
 			t.Fatalf("period: %v", err)
 		}

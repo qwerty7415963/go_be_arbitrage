@@ -54,14 +54,14 @@ func DefaultSyncOptions() SyncOptions {
 	o := SyncOptions{
 		FullLookback:             365 * 24 * time.Hour,
 		PurgeRetention:           60 * 24 * time.Hour,
-		StaleAfter:              24 * time.Hour,
-		LBRefFresh:              24 * time.Hour,
-		WalletTimeout:           10 * time.Minute,
-		Workers:                 1,
-		ColdAfter:               7 * 24 * time.Hour,
-		ColdInterval:            24 * time.Hour,
-		PortfolioInterval:       24 * time.Hour,
-		IncrementalOverlap:      5 * time.Minute,
+		StaleAfter:               24 * time.Hour,
+		LBRefFresh:               24 * time.Hour,
+		WalletTimeout:            10 * time.Minute,
+		Workers:                  1,
+		ColdAfter:                7 * 24 * time.Hour,
+		ColdInterval:             24 * time.Hour,
+		PortfolioInterval:        24 * time.Hour,
+		IncrementalOverlap:       5 * time.Minute,
 		IncrementalCanaryPercent: 100,
 	}
 	if v := os.Getenv("ARBITRAGE_WALLET_EVENTS_INCREMENTAL"); v != "" {
@@ -506,12 +506,14 @@ func (s *SyncService) recalcAll(ctx context.Context, addr string, now time.Time,
 		status = DataStale
 		asOf = *lastSuccess
 	}
+	var errs []error
 	for _, period := range []string{Period1D, Period7D, Period30D, PeriodALL} {
 		if err := s.recalcPeriod(ctx, addr, period, now, partial, status, asOf); err != nil {
-			return err
+			log.Printf("recalcPeriod %s failed for %s: %v", period, addr, err)
+			errs = append(errs, err)
 		}
 	}
-	return nil
+	return errors.Join(errs...)
 }
 
 func (s *SyncService) recalcPeriod(ctx context.Context, addr, period string, now time.Time, partial bool, status DataStatus, asOf time.Time) error {
@@ -523,6 +525,7 @@ func (s *SyncService) recalcPeriod(ctx context.Context, addr, period string, now
 	m := &PeriodMetrics{
 		VenueID: s.venueID, WalletAddress: addr, Period: period,
 		AsOf: asOf.UTC(), DataStatus: status, IsPartial: partial,
+		PnLSource: "computed", ROISource: "fallback",
 		CalculationVersion: CurrentCalculationVersion,
 	}
 	if len(days) == 0 {
@@ -561,12 +564,12 @@ func (s *SyncService) recalcPeriod(ctx context.Context, addr, period string, now
 	// realized sum (spec Â§9). RealizedPnL always carries the computed sum
 	// for reconciliation.
 	m.RealizedPnL = &pnl
-	m.PnL = s.resolvePnL(ctx, addr, period, &pnl, now)
+	m.PnL, m.PnLSource = s.resolvePnL(ctx, addr, period, &pnl, now)
 	m.Volume = &volume
 	m.GrossProfit = &gp
 	m.GrossLoss = &gl
 	m.WinRate = WinRatePct(wins, losses)
-	m.ProfitFactor = ProfitFactor(&gp, &gl)
+	m.ProfitFactor = ProfitFactor(&gp, &gl, losses, trades)
 	m.AvgTradePnL = AvgTradePnL(&pnl, trades)
 	m.AvgHoldingTimeSec = AvgHoldingSec(holdSum, holdN)
 	m.LastTradeAt = lastTrade
@@ -578,7 +581,7 @@ func (s *SyncService) recalcPeriod(ctx context.Context, addr, period string, now
 		sc += d.ShortCount
 	}
 	m.LongWins, m.ShortWins, m.LongCount, m.ShortCount = &lw, &sw, &lc, &sc
-	m.ROI = s.resolveROI(ctx, addr, period, &pnl, &volume, now)
+	m.ROI, m.ROISource = s.resolveROI(ctx, addr, period, &pnl, &volume, now)
 	if curve, err := s.repo.ListEquityDaily(ctx, s.venueID, addr, from, now); err == nil {
 		m.MaxDrawdownPct = MaxDrawdownPct(curve)
 	}
@@ -587,31 +590,31 @@ func (s *SyncService) recalcPeriod(ctx context.Context, addr, period string, now
 
 // resolveROI applies the passthrough rule (spec v1.1 D4): fresh leaderboard
 // window ROI wins; otherwise the documented v1 fallback estimate.
-func (s *SyncService) resolveROI(ctx context.Context, addr, period string, pnl, volume *float64, now time.Time) *float64 {
+func (s *SyncService) resolveROI(ctx context.Context, addr, period string, pnl, volume *float64, now time.Time) (*float64, string) {
 	window, ok := LBWindowForPeriod[period]
 	if ok {
 		if ref, err := s.repo.GetLeaderboardRef(ctx, s.venueID, addr, window); err == nil &&
 			ref != nil && ref.ROI != nil && now.Sub(ref.FetchedAt) <= s.opts.LBRefFresh {
 			v := *ref.ROI * 100
-			return &v
+			return &v, "leaderboard"
 		}
 	}
-	return FallbackROIPct(pnl, volume)
+	return FallbackROIPct(pnl, volume), "fallback"
 }
 
 // resolvePnL mirrors resolveROI for display PnL (spec Â§9: period PnL shown by
 // the configured source). Fresh leaderboard window PnL wins; otherwise the
 // computed realized sum.
-func (s *SyncService) resolvePnL(ctx context.Context, addr, period string, realized *float64, now time.Time) *float64 {
+func (s *SyncService) resolvePnL(ctx context.Context, addr, period string, realized *float64, now time.Time) (*float64, string) {
 	window, ok := LBWindowForPeriod[period]
 	if ok {
 		if ref, err := s.repo.GetLeaderboardRef(ctx, s.venueID, addr, window); err == nil &&
 			ref != nil && ref.PnL != nil && now.Sub(ref.FetchedAt) <= s.opts.LBRefFresh {
 			v := *ref.PnL
-			return &v
+			return &v, "leaderboard"
 		}
 	}
-	return realized
+	return realized, "computed"
 }
 
 // dailyPositionSnapshot upserts today's position snapshot (idempotent).
@@ -909,7 +912,7 @@ func (s *SyncService) recomputeAffectedIncremental(ctx context.Context, addr str
 			}
 			continue
 		}
-		// no state and fills exist handled by init; if no state and no st, apply from empty over market fills? 
+		// no state and fills exist handled by init; if no state and no st, apply from empty over market fills?
 		if st == nil {
 			fills, err := s.repo.LoadBufferFillsByMarket(ctx, s.venueID, addr, market)
 			if err != nil {
@@ -966,7 +969,7 @@ func (s *SyncService) recomputeAffectedIncremental(ctx context.Context, addr str
 		}
 		// merge newly closed trades for this day (dedup)
 		for _, t := range newClosed {
-			if t.CloseTime.UTC().Truncate(24*time.Hour).Equal(day) {
+			if t.CloseTime.UTC().Truncate(24 * time.Hour).Equal(day) {
 				dup := false
 				for _, e := range dayTrades {
 					if e.Market == t.Market && e.OpenTime.Equal(t.OpenTime) && e.CloseTime.Equal(t.CloseTime) && e.Fills == t.Fills {
@@ -1013,14 +1016,14 @@ func (s *SyncService) persistCycleState(ctx context.Context, venueID uuid.UUID, 
 		st.CloseQty = cs.Open.CloseQty
 		st.CloseNotional = cs.Open.CloseNotional
 	}
-  	if fills == nil {
-  		fills, _ = s.repo.LoadBufferFillsByMarket(ctx, venueID, addr, market)
-  	}
-  	mt, tid := maxFillCursor(fills)
-  	if !mt.IsZero() {
-  		t := mt.UTC()
-  		st.LastFilledAt = &t
-  		st.LastFilledTID = tid
-  	}
-  	return s.repo.UpdateWalletCycleState(ctx, st)
+	if fills == nil {
+		fills, _ = s.repo.LoadBufferFillsByMarket(ctx, venueID, addr, market)
+	}
+	mt, tid := maxFillCursor(fills)
+	if !mt.IsZero() {
+		t := mt.UTC()
+		st.LastFilledAt = &t
+		st.LastFilledTID = tid
+	}
+	return s.repo.UpdateWalletCycleState(ctx, st)
 }

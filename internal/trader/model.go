@@ -29,7 +29,7 @@ const DefaultVenue = "hyperliquid"
 
 // CurrentCalculationVersion stamps every period_metrics row. Bump on any
 // metric-formula change so readers can tell estimates apart (spec v1.1 D4).
-const CurrentCalculationVersion = 1
+const CurrentCalculationVersion = 2
 
 // Calculation v1 ROI fallback, used only when no fresh leaderboard window
 // maps to the requested period (see LBWindowForPeriod). Formula (documented,
@@ -88,13 +88,13 @@ type RegistryEntry struct {
 
 // WalletEventState is persisted incremental state for wallet event projection.
 type WalletEventState struct {
-	VenueID      uuid.UUID
+	VenueID       uuid.UUID
 	WalletAddress string
-	Coin         string
-	NetPosition  float64
-	LastFilledAt *time.Time
+	Coin          string
+	NetPosition   float64
+	LastFilledAt  *time.Time
 	LastFilledTID *int64
-	UpdatedAt    time.Time
+	UpdatedAt     time.Time
 }
 
 // WalletCycleState is persisted incremental state for trade reconstruction.
@@ -171,7 +171,9 @@ type PeriodMetrics struct {
 	AsOf               time.Time  `json:"metrics_as_of"`
 	PnL                *float64   `json:"pnl"`
 	RealizedPnL        *float64   `json:"realized_pnl"`
+	PnLSource          string     `json:"pnl_source,omitempty"`
 	ROI                *float64   `json:"roi"`
+	ROISource          string     `json:"roi_source,omitempty"`
 	WinRate            *float64   `json:"win_rate"`
 	TradeCount         *int64     `json:"trade_count"`
 	Volume             *float64   `json:"volume"`

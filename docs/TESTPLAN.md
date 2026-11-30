@@ -1548,39 +1548,9 @@ Endpoint: GET /v1/traders/overview/buckets/:kind/:id (+ /wallets, /markets). Pub
 | BD-E-01 | bucket detail endpoints | 200 with seeded data |
 | E2E-BD-06 | wallet no trades vs trades | "—" / correct % |
 
-### 19.24 Trader Position Sync (contract manual sync)
+### 19.24 Trader Position Sync (removed)
 
-Endpoint: POST /v1/admin/traders/sync-positions. Admin (JWT + admin role).
-
-#### Unit (internal/trader/sync_test.go)
-
-| ID | Case | Expected |
-|----|------|----------|
-| PS-U-01 | SyncPositions nil positions | error "positions not configured" |
-| PS-U-02 | SyncPositions fetch success | ReplacePositions + daily snapshot written |
-| PS-U-03 | SyncPositions fetch failure | error returned, no replace |
-
-#### Handler (internal/trader/handler_test.go)
-
-| ID | Case | Expected |
-|----|------|----------|
-| PS-H-01 | no JWT | 401 |
-| PS-H-02 | non-admin | 403 |
-| PS-H-03 | invalid body | 400 |
-| PS-H-04 | nil sync | 503 |
-| PS-H-05 | success | 200 with counts |
-
-#### Integration (//go:build integration)
-
-| ID | Case | Expected |
-|----|------|----------|
-| PS-I-01 | stub fetcher | trader_positions + trader_position_snapshot_daily rows written |
-
-#### E2E (//go:build e2e)
-
-| ID | Case | Expected |
-|----|------|----------|
-| PS-E-01 | admin login -> POST sync-positions | 200 with counts |
+Endpoint `POST /v1/admin/traders/sync-positions` was removed. Position sync now runs only through the background sync worker.
 ### 19.25 Asset Logo Registry (Phase 1)
 
 #### Unit (internal/assetlogo/*_test.go, internal/assetlogo/providers/*_test.go)
@@ -1924,3 +1894,33 @@ BE localize error messages per Accept-Language (Method B). See plans/wallet-tabs
 |------|----------|----------|
 | TG-I-01 | GroupStats freshness + win/loss counts | populated |
 | TG-I-02 | Positions wallet liquidation fields | populated |
+
+## Realtime Alert Delivery (Phase 3)
+
+### Unit
+- RT-U1 SubscriptionBudget total calculation.
+- RT-U2 SubscriptionBudget validation near 1000.
+- RT-U3 FillKey includes venue/wallet/coin/tid/time.
+- RT-U4 SelectPriorityWallets tier + tie-break.
+- RT-U5 Coalescer no drop on bucket expiry.
+
+### Handler
+- RT-H1 GET /v1/admin/realtime/status returns 200 for admin.
+
+### Integration
+- RT-I1 notify_fill_cursor migration up/down.
+
+## Phase 4 Metric Correctness
+
+### Unit
+- P4-U1 recalcAll continues through period errors and returns joined error.
+- P4-U2 ProfitFactor requires >=10 trades and >=1 loss (trader and tradergroup).
+- P4-U3 WinRatePct/FallbackROIPct boundary values.
+- P4-U4 TWRChain cash-flow-adjusted equality (group list vs detail).
+- P4-U5 Orphan cycle documented current behavior (TestReconstruct_OrphanCycle_CurrentBehavior).
+- P4-U6 Shadow compare incremental vs full reconstruction (TestShadowCompare_FullVsIncremental).
+
+### Integration
+- P4-I1 PeriodMetrics pnl_source/roi_source roundtrip.
+- P4-I2 GroupStats ROI coverage and WindowDays.
+- P4-I3 Group list/detail consistency with cash flows.

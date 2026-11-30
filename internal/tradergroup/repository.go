@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"math"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -13,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/qwerty7415963/go_be_arbitrage/internal/domain"
+	"github.com/qwerty7415963/go_be_arbitrage/internal/hyperliquid"
 	"github.com/qwerty7415963/go_be_arbitrage/internal/notify"
 	"github.com/qwerty7415963/go_be_arbitrage/internal/trader"
 )
@@ -30,6 +32,7 @@ type Repository struct {
 	cursorSecret    []byte
 	transferFetcher func(ctx context.Context, venueCode, addr string, days int) (*trader.TransfersPage, error)
 	transferCache   sync.Map
+	fundingFetcher  func(ctx context.Context, venueCode, addr string, startMs, endMs int64) ([]hyperliquid.FundingUpdate, error)
 	notifyRepo      *notify.Repository
 }
 
@@ -277,6 +280,7 @@ func (r *Repository) List(ctx context.Context, userID uuid.UUID, params ListGrou
 		end   *float64
 	}{}
 	latestEquityEnd := map[walletKey]*float64{}
+	equityInWindow := map[walletKey]bool{}
 
 	if len(allKeys) > 0 {
 		vids, addrs := splitKeys(allKeys)
@@ -444,20 +448,35 @@ func (r *Repository) List(ctx context.Context, userID uuid.UUID, params ListGrou
 
 	// period from date
 	now := time.Now().UTC()
+	days := 30
 	var fromDate time.Time
 	switch params.Period {
 	case trader.Period1D:
+		days = 1
 		fromDate = now.AddDate(0, 0, -1)
 	case trader.Period7D:
+		days = 7
 		fromDate = now.AddDate(0, 0, -7)
 	case trader.Period30D:
+		days = 30
 		fromDate = now.AddDate(0, 0, -30)
 	case "90D":
+		days = 90
 		fromDate = now.AddDate(0, 0, -90)
 	case trader.PeriodALL:
-		fromDate = now.AddDate(-2, 0, 0)
+		days = 400
+		fromDate = now.AddDate(0, 0, -400)
 	}
 	fromDay := fromDate.Truncate(24 * time.Hour)
+	toDay := now.Truncate(24 * time.Hour)
+
+	for k, days := range equityDays {
+		for _, d := range days {
+			if d.start != nil && d.end != nil && !d.date.Before(fromDay) && !d.date.After(toDay) {
+				equityInWindow[k] = true
+			}
+		}
+	}
 
 	items := make([]*GroupListItem, 0, len(groups))
 	for _, g := range groups {
@@ -510,6 +529,8 @@ func (r *Repository) List(ctx context.Context, userID uuid.UUID, params ListGrou
 			end   float64
 			has   bool
 		}{}
+		dayFlow := map[time.Time]float64{}
+		flowsOK := true
 
 		for _, wl := range wallets {
 			k := wl
@@ -601,6 +622,17 @@ func (r *Repository) List(ctx context.Context, userID uuid.UUID, params ListGrou
 					dayAgg[d.date] = entry
 				}
 			}
+			// ledger cash flows
+			if r.transferFetcher != nil {
+				cf, ok := r.walletCashFlows(ctx, k, days)
+				if !ok {
+					flowsOK = false
+				} else {
+					for d, v := range cf {
+						dayFlow[d] += v
+					}
+				}
+			}
 		}
 
 		// anyStale: newest member data >24h
@@ -610,17 +642,25 @@ func (r *Repository) List(ctx context.Context, userID uuid.UUID, params ListGrou
 				anyStale = true
 			}
 		}
+		allHaveEquity := true
+		for _, wl := range wallets {
+			if !equityInWindow[wl] {
+				allHaveEquity = false
+				break
+			}
+		}
 
 		// build points
 		var points []TWREquityPoint
 		for d, v := range dayAgg {
-			if d.Before(fromDay) {
+			if d.Before(fromDay) || d.After(toDay) {
 				continue
 			}
 			if !v.has {
 				continue
 			}
-			pt := TWREquityPoint{Date: d, Start: v.start, End: v.end, Valid: v.start > 0}
+			end := v.end - dayFlow[d]
+			pt := TWREquityPoint{Date: d, Start: v.start, End: end, Valid: v.start > 0}
 			points = append(points, pt)
 		}
 		roi := TWRChain(points)
@@ -644,8 +684,13 @@ func (r *Repository) List(ctx context.Context, userID uuid.UUID, params ListGrou
 			v := float64(winSum) / float64(totalCnt)
 			item.WinRate = &v
 		}
-		item.ROI = roi
+		if allHaveEquity && flowsOK {
+			item.ROI = roi
+		} else {
+			item.ROI = nil
+		}
 		item.DataStatus = DeriveGroupStatus(memberCount, membersWithData, allReady, anyStale)
+		item.WindowDays = days
 
 		if params.Status != "" && item.DataStatus != params.Status {
 			continue
@@ -1662,6 +1707,7 @@ func (r *Repository) Stats(ctx context.Context, groupID, userID uuid.UUID, perio
 
 	stats := &GroupStats{
 		Period:             period,
+		WindowDays:         days,
 		From:               fromDay,
 		To:                 toDay,
 		EvaluatedAt:        now,
@@ -1716,6 +1762,8 @@ func (r *Repository) Stats(ctx context.Context, groupID, userID uuid.UUID, perio
 	var winSum, lossSum, beSum int64
 	hasWinDen := false
 	hasUnrealized := false
+	var fundingSum float64
+	hasFunding := false
 	var gpSum, glSum float64
 	hasGL := false
 
@@ -1977,6 +2025,20 @@ func (r *Repository) Stats(ctx context.Context, groupID, userID uuid.UUID, perio
 			openPosSum += positionsCount[k]
 		}
 		hasEquity := equityInWindow[k]
+		if r.fundingFetcher != nil {
+			code := venueCodes[k.venueID]
+			if code != "" {
+				updates, err := r.fundingFetcher(ctx, code, k.addr, fromDay.UnixMilli(), now.UnixMilli())
+				if err == nil {
+					for _, u := range updates {
+						if amt, err := strconv.ParseFloat(strings.TrimSpace(u.Delta.Usdc), 64); err == nil {
+							fundingSum += amt
+							hasFunding = true
+						}
+					}
+				}
+			}
+		}
 		fullData := hasWalletData && hasEquity
 		// sync
 		ss := syncStatus[k]
@@ -2149,6 +2211,10 @@ func (r *Repository) Stats(ctx context.Context, groupID, userID uuid.UUID, perio
 		v := realizedSum
 		stats.RealizedPnL = &v
 	}
+	if hasFunding {
+		v := fundingSum
+		stats.Funding = &v
+	}
 	allHaveEquity := true
 	for _, wl := range wallets {
 		if !equityInWindow[wl] {
@@ -2187,6 +2253,7 @@ func (r *Repository) Stats(ctx context.Context, groupID, userID uuid.UUID, perio
 	}
 	stats.MissingWallets = missing
 	stats.MembersWithData = membersWithData
+	stats.ROICoverage = ROICoverage{WithData: membersWithData, Total: memberCount}
 	stats.Partial = missing > 0 || !allReady || anyStale
 	stats.DataStatus = DeriveGroupStatus(memberCount, membersWithData, allReady, anyStale)
 	return stats, nil
@@ -3028,6 +3095,12 @@ func (r *Repository) WithCursorSecret(secret []byte) *Repository {
 // WithTransferFetcher configures the on-demand transfer fetcher.
 func (r *Repository) WithTransferFetcher(fn func(ctx context.Context, venueCode, addr string, days int) (*trader.TransfersPage, error)) *Repository {
 	r.transferFetcher = fn
+	return r
+}
+
+// WithFundingFetcher configures the on-demand funding fetcher.
+func (r *Repository) WithFundingFetcher(fn func(ctx context.Context, venueCode, addr string, startMs, endMs int64) ([]hyperliquid.FundingUpdate, error)) *Repository {
+	r.fundingFetcher = fn
 	return r
 }
 

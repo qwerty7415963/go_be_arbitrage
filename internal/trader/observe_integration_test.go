@@ -25,7 +25,7 @@ func TestRepo_StaleCount(t *testing.T) {
 		}
 		if err := repo.UpsertPeriodMetrics(ctx, &PeriodMetrics{
 			VenueID: venueID, WalletAddress: addr, Period: Period30D,
-			AsOf: now.Add(offset), DataStatus: status, CalculationVersion: 1,
+			AsOf: now.Add(offset), DataStatus: status, CalculationVersion: CurrentCalculationVersion,
 		}); err != nil {
 			t.Fatalf("period: %v", err)
 		}
