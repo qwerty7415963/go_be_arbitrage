@@ -202,6 +202,7 @@ func backoffDelay(retry int) time.Duration {
 	}
 	return d
 }
+
 // LoadBufferFillsByMarket returns staged fills for one market oldest-first.
 func (r *Repository) LoadBufferFillsByMarket(ctx context.Context, venueID uuid.UUID, addr, market string) ([]Fill, error) {
 	rows, err := r.pool.Query(ctx, `

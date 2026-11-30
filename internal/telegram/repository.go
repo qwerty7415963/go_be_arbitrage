@@ -413,4 +413,6 @@ func (r *Repository) CreateCodeCtx(ctx context.Context, lc *LinkCode) error {
 func (r *Repository) ConsumeCodeCtx(ctx context.Context, code string) (*LinkCode, error) {
 	return r.ConsumeCode(ctx, code)
 }
-func (r *Repository) UpdateLocale(ctx context.Context, userID uuid.UUID, locale Locale) error { return r.UpdateTelegramLocale(ctx, userID, locale) }
+func (r *Repository) UpdateLocale(ctx context.Context, userID uuid.UUID, locale Locale) error {
+	return r.UpdateTelegramLocale(ctx, userID, locale)
+}

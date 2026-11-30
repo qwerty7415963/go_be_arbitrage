@@ -48,7 +48,7 @@ func NewService(repo RepositoryInterface, loggers ...*logger.Logger) *Service {
 		perpCacheTTL:     5 * time.Minute,
 		perpCacheVal:     []string{"xyz"},
 		overviewCacheTTL: 5 * time.Minute,
-		overviewCacheVal:  DefaultOverviewSnapshotInterval,
+		overviewCacheVal: DefaultOverviewSnapshotInterval,
 	}
 	if len(loggers) > 0 {
 		s.log = loggers[0]
@@ -223,6 +223,7 @@ func (s *Service) SetPerpDexes(ctx context.Context, dexes []string, userID uuid.
 	s.mu.Unlock()
 	return nil
 }
+
 // OverviewSnapshotInterval returns the configured interval.
 func (s *Service) OverviewSnapshotInterval(ctx context.Context) (time.Duration, error) {
 	s.mu.Lock()
@@ -278,8 +279,8 @@ func (s *Service) GetAdminSettings(ctx context.Context) (AdminSettings, error) {
 	dexes, _ := s.GetPerpDexes(ctx)
 	interval, _ := s.OverviewSnapshotInterval(ctx)
 	return AdminSettings{
-		MaxWalletsPerUser:              maxWallets,
-		PerpDexes:                     dexes,
+		MaxWalletsPerUser:               maxWallets,
+		PerpDexes:                       dexes,
 		OverviewSnapshotIntervalSeconds: int(interval.Seconds()),
 	}, nil
 }

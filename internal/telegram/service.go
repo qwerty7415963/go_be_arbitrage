@@ -192,4 +192,6 @@ func ParseLocale(v interface{}) Locale {
 		return ""
 	}
 }
-func (s *Service) UpdateTelegramLocale(ctx context.Context, userID uuid.UUID, locale Locale) error { return s.UpdateLocale(ctx, userID, locale) }
+func (s *Service) UpdateTelegramLocale(ctx context.Context, userID uuid.UUID, locale Locale) error {
+	return s.UpdateLocale(ctx, userID, locale)
+}

@@ -186,7 +186,7 @@ func (h *Handler) Unlink(c *gin.Context) {
 	}
 	c.Status(http.StatusNoContent)
 }
-func (h *Handler) UpdateLocale(c *gin.Context) { h.UpdateSettings(c) }
-func (h *Handler) Settings(c *gin.Context)      { h.UpdateSettings(c) }
-func (h *Handler) PatchSettings(c *gin.Context){ h.UpdateSettings(c) }
+func (h *Handler) UpdateLocale(c *gin.Context)     { h.UpdateSettings(c) }
+func (h *Handler) Settings(c *gin.Context)         { h.UpdateSettings(c) }
+func (h *Handler) PatchSettings(c *gin.Context)    { h.UpdateSettings(c) }
 func (h *Handler) TelegramSettings(c *gin.Context) { h.UpdateSettings(c) }

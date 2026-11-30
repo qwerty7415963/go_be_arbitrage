@@ -29,9 +29,9 @@ type PerpDexSettings struct {
 
 // AdminSettings is the typed view of all admin-configurable settings.
 type AdminSettings struct {
-	MaxWalletsPerUser             int      `json:"max_wallets_per_user"`
-	PerpDexes                     []string `json:"perp_dexes"`
-	OverviewSnapshotIntervalSeconds int     `json:"overview_snapshot_interval_seconds"`
+	MaxWalletsPerUser               int      `json:"max_wallets_per_user"`
+	PerpDexes                       []string `json:"perp_dexes"`
+	OverviewSnapshotIntervalSeconds int      `json:"overview_snapshot_interval_seconds"`
 }
 
 const (

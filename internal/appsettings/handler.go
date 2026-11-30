@@ -26,8 +26,8 @@ type updatePerpDexesRequest struct {
 }
 
 type updateAdminSettingsRequest struct {
-	MaxWalletsPerUser              *int      `json:"max_wallets_per_user"`
-	PerpDexes                      *[]string `json:"perp_dexes"`
+	MaxWalletsPerUser               *int      `json:"max_wallets_per_user"`
+	PerpDexes                       *[]string `json:"perp_dexes"`
 	OverviewSnapshotIntervalSeconds *int      `json:"overview_snapshot_interval_seconds"`
 }
 
@@ -159,6 +159,7 @@ func (h *Handler) UpdatePerpDexes(c *gin.Context) {
 		Data:    PerpDexSettings{Dexes: req.Dexes},
 	})
 }
+
 // GetAdminSettings godoc
 // @Summary      Get admin settings
 // @Description  Get all admin-configurable settings. Requires JWT + admin role.
