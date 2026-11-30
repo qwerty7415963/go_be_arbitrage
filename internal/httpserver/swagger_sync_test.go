@@ -163,8 +163,6 @@ var expectedSecured = []string{
 	"GET /v1/trader-groups/{id}/stats",
 	"GET /v1/trader-groups/{id}/exposure",
 	"GET /v1/trader-groups/{id}/performance",
-	// admin traders (JWT + admin role)
-	"POST /v1/admin/traders/sync-positions",
 	// admin asset logos (JWT + admin role)
 	"POST /v1/admin/assets/logos/refresh",
 	"GET /v1/admin/assets/logos",

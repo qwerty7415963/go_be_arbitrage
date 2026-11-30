@@ -152,6 +152,8 @@ definitions:
     type: object
   auth.RegisterRequest:
     properties:
+      captcha_token:
+        type: string
       email:
         type: string
       password:
@@ -2123,12 +2125,16 @@ definitions:
         type: string
       pnl:
         type: number
+      pnl_source:
+        type: string
       profit_factor:
         type: number
       realized_pnl:
         type: number
       roi:
         type: number
+      roi_source:
+        type: string
       short_count:
         type: integer
       short_wins:
@@ -2343,43 +2349,6 @@ definitions:
         items:
           $ref: '#/definitions/trader.SpotBalanceDTO'
         type: array
-    type: object
-  trader.SyncPositionsError:
-    properties:
-      error:
-        type: string
-      wallet:
-        type: string
-    type: object
-  trader.SyncPositionsRequest:
-    properties:
-      bucket:
-        type: string
-      kind:
-        type: string
-      limit:
-        type: integer
-      period:
-        type: string
-      venue:
-        type: string
-      wallets:
-        items:
-          type: string
-        type: array
-    type: object
-  trader.SyncPositionsResponse:
-    properties:
-      errors:
-        items:
-          $ref: '#/definitions/trader.SyncPositionsError'
-        type: array
-      failed:
-        type: integer
-      requested:
-        type: integer
-      synced:
-        type: integer
     type: object
   trader.TraderOverview:
     properties:
@@ -2619,6 +2588,8 @@ definitions:
         type: string
       from:
         type: string
+      funding:
+        type: number
       loss_count:
         type: integer
       max_drawdown_pct:
@@ -2641,6 +2612,8 @@ definitions:
         type: number
       roi:
         type: number
+      roi_coverage:
+        $ref: '#/definitions/tradergroup.ROICoverage'
       to:
         type: string
       total_notional:
@@ -2659,6 +2632,8 @@ definitions:
         type: integer
       win_rate:
         type: number
+      window_days:
+        type: integer
     type: object
   tradergroup.Member:
     properties:
@@ -2814,6 +2789,13 @@ definitions:
         type: array
       totals:
         $ref: '#/definitions/tradergroup.PositionTotals'
+    type: object
+  tradergroup.ROICoverage:
+    properties:
+      total:
+        type: integer
+      with_data:
+        type: integer
     type: object
   tradergroup.UpdateGroupRequest:
     properties:
@@ -3566,71 +3548,6 @@ paths:
       summary: Update Telegram settings
       tags:
       - admin-telegram
-  /v1/admin/traders/sync-positions:
-    post:
-      consumes:
-      - application/json
-      description: Fetches, persists and snapshots positions for the resolved wallets.
-      parameters:
-      - description: venue, kind, bucket, period, limit, wallets
-        in: body
-        name: request
-        required: true
-        schema:
-          $ref: '#/definitions/trader.SyncPositionsRequest'
-      produces:
-      - application/json
-      responses:
-        "200":
-          description: OK
-          schema:
-            allOf:
-            - $ref: '#/definitions/api.Response'
-            - properties:
-                data:
-                  $ref: '#/definitions/trader.SyncPositionsResponse'
-              type: object
-        "400":
-          description: Bad Request
-          schema:
-            allOf:
-            - $ref: '#/definitions/api.Response'
-            - properties:
-                error:
-                  $ref: '#/definitions/api.ErrorBody'
-              type: object
-        "401":
-          description: Unauthorized
-          schema:
-            allOf:
-            - $ref: '#/definitions/api.Response'
-            - properties:
-                error:
-                  $ref: '#/definitions/api.ErrorBody'
-              type: object
-        "403":
-          description: Forbidden
-          schema:
-            allOf:
-            - $ref: '#/definitions/api.Response'
-            - properties:
-                error:
-                  $ref: '#/definitions/api.ErrorBody'
-              type: object
-        "503":
-          description: Service Unavailable
-          schema:
-            allOf:
-            - $ref: '#/definitions/api.Response'
-            - properties:
-                error:
-                  $ref: '#/definitions/api.ErrorBody'
-              type: object
-      security:
-      - BearerAuth: []
-      summary: Manually sync trader positions (admin)
-      tags:
-      - traders
   /v1/assets/logos/{assetId}:
     get:
       description: Serve a stored asset logo file.

@@ -776,129 +776,6 @@ const docTemplate = `{
                 }
             }
         },
-        "/v1/admin/traders/sync-positions": {
-            "post": {
-                "security": [
-                    {
-                        "BearerAuth": []
-                    }
-                ],
-                "description": "Fetches, persists and snapshots positions for the resolved wallets.",
-                "consumes": [
-                    "application/json"
-                ],
-                "produces": [
-                    "application/json"
-                ],
-                "tags": [
-                    "traders"
-                ],
-                "summary": "Manually sync trader positions (admin)",
-                "parameters": [
-                    {
-                        "description": "venue, kind, bucket, period, limit, wallets",
-                        "name": "request",
-                        "in": "body",
-                        "required": true,
-                        "schema": {
-                            "$ref": "#/definitions/trader.SyncPositionsRequest"
-                        }
-                    }
-                ],
-                "responses": {
-                    "200": {
-                        "description": "OK",
-                        "schema": {
-                            "allOf": [
-                                {
-                                    "$ref": "#/definitions/api.Response"
-                                },
-                                {
-                                    "type": "object",
-                                    "properties": {
-                                        "data": {
-                                            "$ref": "#/definitions/trader.SyncPositionsResponse"
-                                        }
-                                    }
-                                }
-                            ]
-                        }
-                    },
-                    "400": {
-                        "description": "Bad Request",
-                        "schema": {
-                            "allOf": [
-                                {
-                                    "$ref": "#/definitions/api.Response"
-                                },
-                                {
-                                    "type": "object",
-                                    "properties": {
-                                        "error": {
-                                            "$ref": "#/definitions/api.ErrorBody"
-                                        }
-                                    }
-                                }
-                            ]
-                        }
-                    },
-                    "401": {
-                        "description": "Unauthorized",
-                        "schema": {
-                            "allOf": [
-                                {
-                                    "$ref": "#/definitions/api.Response"
-                                },
-                                {
-                                    "type": "object",
-                                    "properties": {
-                                        "error": {
-                                            "$ref": "#/definitions/api.ErrorBody"
-                                        }
-                                    }
-                                }
-                            ]
-                        }
-                    },
-                    "403": {
-                        "description": "Forbidden",
-                        "schema": {
-                            "allOf": [
-                                {
-                                    "$ref": "#/definitions/api.Response"
-                                },
-                                {
-                                    "type": "object",
-                                    "properties": {
-                                        "error": {
-                                            "$ref": "#/definitions/api.ErrorBody"
-                                        }
-                                    }
-                                }
-                            ]
-                        }
-                    },
-                    "503": {
-                        "description": "Service Unavailable",
-                        "schema": {
-                            "allOf": [
-                                {
-                                    "$ref": "#/definitions/api.Response"
-                                },
-                                {
-                                    "type": "object",
-                                    "properties": {
-                                        "error": {
-                                            "$ref": "#/definitions/api.ErrorBody"
-                                        }
-                                    }
-                                }
-                            ]
-                        }
-                    }
-                }
-            }
-        },
         "/v1/assets/logos/{assetId}": {
             "get": {
                 "description": "Serve a stored asset logo file.",
@@ -11809,6 +11686,9 @@ const docTemplate = `{
                 "password"
             ],
             "properties": {
+                "captcha_token": {
+                    "type": "string"
+                },
                 "email": {
                     "type": "string"
                 },
@@ -14708,6 +14588,9 @@ const docTemplate = `{
                 "pnl": {
                     "type": "number"
                 },
+                "pnl_source": {
+                    "type": "string"
+                },
                 "profit_factor": {
                     "type": "number"
                 },
@@ -14716,6 +14599,9 @@ const docTemplate = `{
                 },
                 "roi": {
                     "type": "number"
+                },
+                "roi_source": {
+                    "type": "string"
                 },
                 "short_count": {
                     "type": "integer"
@@ -15042,63 +14928,6 @@ const docTemplate = `{
                     "items": {
                         "$ref": "#/definitions/trader.SpotBalanceDTO"
                     }
-                }
-            }
-        },
-        "trader.SyncPositionsError": {
-            "type": "object",
-            "properties": {
-                "error": {
-                    "type": "string"
-                },
-                "wallet": {
-                    "type": "string"
-                }
-            }
-        },
-        "trader.SyncPositionsRequest": {
-            "type": "object",
-            "properties": {
-                "bucket": {
-                    "type": "string"
-                },
-                "kind": {
-                    "type": "string"
-                },
-                "limit": {
-                    "type": "integer"
-                },
-                "period": {
-                    "type": "string"
-                },
-                "venue": {
-                    "type": "string"
-                },
-                "wallets": {
-                    "type": "array",
-                    "items": {
-                        "type": "string"
-                    }
-                }
-            }
-        },
-        "trader.SyncPositionsResponse": {
-            "type": "object",
-            "properties": {
-                "errors": {
-                    "type": "array",
-                    "items": {
-                        "$ref": "#/definitions/trader.SyncPositionsError"
-                    }
-                },
-                "failed": {
-                    "type": "integer"
-                },
-                "requested": {
-                    "type": "integer"
-                },
-                "synced": {
-                    "type": "integer"
                 }
             }
         },
@@ -15467,6 +15296,9 @@ const docTemplate = `{
                 "from": {
                     "type": "string"
                 },
+                "funding": {
+                    "type": "number"
+                },
                 "loss_count": {
                     "type": "integer"
                 },
@@ -15500,6 +15332,9 @@ const docTemplate = `{
                 "roi": {
                     "type": "number"
                 },
+                "roi_coverage": {
+                    "$ref": "#/definitions/tradergroup.ROICoverage"
+                },
                 "to": {
                     "type": "string"
                 },
@@ -15526,6 +15361,9 @@ const docTemplate = `{
                 },
                 "win_rate": {
                     "type": "number"
+                },
+                "window_days": {
+                    "type": "integer"
                 }
             }
         },
@@ -15763,6 +15601,17 @@ const docTemplate = `{
                 },
                 "totals": {
                     "$ref": "#/definitions/tradergroup.PositionTotals"
+                }
+            }
+        },
+        "tradergroup.ROICoverage": {
+            "type": "object",
+            "properties": {
+                "total": {
+                    "type": "integer"
+                },
+                "with_data": {
+                    "type": "integer"
                 }
             }
         },
