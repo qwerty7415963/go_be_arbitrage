@@ -68,6 +68,11 @@ type UserStream struct {
 	conns    []*userStreamConn
 	lastSend time.Time
 
+	pending    map[string]int
+	acks       map[string]chan struct{}
+	errs       map[string]error
+	ackTimeout time.Duration
+
 	reconnects    atomic.Int64
 	droppedFrames atomic.Int64
 	frames        atomic.Int64
@@ -80,6 +85,9 @@ func NewUserStream(args ...any) *UserStream {
 		Endpoint: DefaultUserStreamURL,
 		Addr:     DefaultUserStreamURL,
 		active:   map[string]bool{},
+		pending:  map[string]int{},
+		acks:     map[string]chan struct{}{},
+		errs:     map[string]error{},
 	}
 	for _, a := range args {
 		switch v := a.(type) {
@@ -183,6 +191,13 @@ func (us *UserStream) callDial(ctx context.Context) (any, error) {
 	return conn, err
 }
 
+// SetAckTimeout enables subscription ack waiting. Zero disables it (legacy/tests).
+func (us *UserStream) SetAckTimeout(d time.Duration) {
+	us.mu.Lock()
+	defer us.mu.Unlock()
+	us.ackTimeout = d
+}
+
 func (us *UserStream) Subscribe(ctx context.Context, addr string) error {
 	if ctx == nil {
 		ctx = context.Background()
@@ -191,6 +206,15 @@ func (us *UserStream) Subscribe(ctx context.Context, addr string) error {
 	us.mu.Lock()
 	if us.active == nil {
 		us.active = map[string]bool{}
+	}
+	if us.pending == nil {
+		us.pending = map[string]int{}
+	}
+	if us.acks == nil {
+		us.acks = map[string]chan struct{}{}
+	}
+	if us.errs == nil {
+		us.errs = map[string]error{}
 	}
 	if us.active[addr] {
 		us.mu.Unlock()
@@ -221,10 +245,45 @@ func (us *UserStream) Subscribe(ctx context.Context, addr string) error {
 	conn.subs[addr] = true
 	conn.mu.Unlock()
 	us.active[addr] = true
+	us.pending[addr] = 2
+	ack := make(chan struct{}, 1)
+	us.acks[addr] = ack
+	delete(us.errs, addr)
 	us.mu.Unlock()
 
 	us.sendSubscribe(conn, addr)
-	return nil
+
+	us.mu.Lock()
+	timeout := us.ackTimeout
+	us.mu.Unlock()
+	if timeout <= 0 {
+		us.mu.Lock()
+		delete(us.pending, addr)
+		delete(us.acks, addr)
+		delete(us.errs, addr)
+		us.mu.Unlock()
+		return nil
+	}
+
+	select {
+	case <-ack:
+		us.mu.Lock()
+		delete(us.acks, addr)
+		delete(us.pending, addr)
+		err := us.errs[addr]
+		delete(us.errs, addr)
+		us.mu.Unlock()
+		return err
+	case <-time.After(timeout):
+		us.mu.Lock()
+		us.errs[addr] = fmt.Errorf("subscription ack timeout")
+		delete(us.pending, addr)
+		delete(us.acks, addr)
+		us.mu.Unlock()
+		return fmt.Errorf("subscription ack timeout")
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }
 
 func (us *UserStream) Unsubscribe(addr string) error {
@@ -382,6 +441,11 @@ func (us *UserStream) reconnect(ctx context.Context, addrs []string) {
 		us.conns = append(us.conns, conn)
 		for _, a := range toSub {
 			conn.subs[a] = true
+			us.pending[a] = 2
+			if us.acks[a] == nil {
+				us.acks[a] = make(chan struct{}, 1)
+			}
+			delete(us.errs, a)
 		}
 		us.mu.Unlock()
 		go us.readLoop(ctx, conn)
@@ -413,6 +477,55 @@ func (us *UserStream) dispatch(raw []byte, conn *userStreamConn) {
 		return
 	}
 	switch env.Channel {
+	case "subscriptionResponse":
+		var resp struct {
+			Data struct {
+				User         string `json:"user"`
+				Subscription struct {
+					User string `json:"user"`
+				} `json:"subscription"`
+			} `json:"data"`
+		}
+		if err := json.Unmarshal(raw, &resp); err != nil {
+			return
+		}
+		addr := resp.Data.User
+		if addr == "" {
+			addr = resp.Data.Subscription.User
+		}
+		addr = strings.ToLower(strings.TrimSpace(addr))
+		if addr == "" {
+			return
+		}
+		us.mu.Lock()
+		if us.pending[addr] > 0 {
+			us.pending[addr]--
+			if us.pending[addr] <= 0 {
+				if ch, ok := us.acks[addr]; ok {
+					select {
+					case ch <- struct{}{}:
+					default:
+					}
+				}
+				delete(us.pending, addr)
+			}
+		}
+		us.mu.Unlock()
+		return
+	case "error":
+		// Best-effort: fail all pending subscriptions.
+		us.mu.Lock()
+		for addr, ch := range us.acks {
+			us.errs[addr] = fmt.Errorf("subscription error: %s", string(env.Data))
+			select {
+			case ch <- struct{}{}:
+			default:
+			}
+			delete(us.pending, addr)
+			delete(us.acks, addr)
+		}
+		us.mu.Unlock()
+		return
 	case "userFills":
 		var msg WsUserFillsMsg
 		if err := json.Unmarshal(env.Data, &msg); err != nil {

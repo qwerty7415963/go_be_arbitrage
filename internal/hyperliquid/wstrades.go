@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -150,6 +151,74 @@ func parseTradeFillFrame(raw []byte) (fills []WSTradeFill, handled bool, err err
 	return fills, true, nil
 }
 
+// handleSubscriptionFrame updates per-coin ack/error state.
+func (s *TradeStream) handleSubscriptionFrame(raw []byte) {
+	var env struct {
+		Channel string          `json:"channel"`
+		Data    json.RawMessage `json:"data"`
+	}
+	if err := json.Unmarshal(raw, &env); err != nil {
+		return
+	}
+	switch env.Channel {
+	case "subscriptionResponse":
+		var resp struct {
+			Data struct {
+				Coin         string `json:"coin"`
+				Subscription struct {
+					Coin string `json:"coin"`
+				} `json:"subscription"`
+			} `json:"data"`
+		}
+		if err := json.Unmarshal(raw, &resp); err != nil {
+			return
+		}
+		coin := resp.Data.Coin
+		if coin == "" {
+			coin = resp.Data.Subscription.Coin
+		}
+		coin = strings.ToUpper(strings.TrimSpace(coin))
+		if coin == "" {
+			return
+		}
+		s.mu.Lock()
+		s.coinState[coin] = "acknowledged"
+		delete(s.coinErr, coin)
+		s.mu.Unlock()
+	case "error":
+		// Best-effort coin extraction; otherwise mark all pending coins failed.
+		coin := ""
+		var obj struct {
+			Data struct {
+				Coin         string `json:"coin"`
+				Subscription struct {
+					Coin string `json:"coin"`
+				} `json:"subscription"`
+			} `json:"data"`
+		}
+		if err := json.Unmarshal(raw, &obj); err == nil {
+			coin = obj.Data.Coin
+			if coin == "" {
+				coin = obj.Data.Subscription.Coin
+			}
+		}
+		coin = strings.ToUpper(strings.TrimSpace(coin))
+		s.mu.Lock()
+		if coin != "" {
+			s.coinState[coin] = "failed"
+			s.coinErr[coin] = string(env.Data)
+		} else {
+			for c, st := range s.coinState {
+				if st == "pending" {
+					s.coinState[c] = "failed"
+					s.coinErr[c] = string(env.Data)
+				}
+			}
+		}
+		s.mu.Unlock()
+	}
+}
+
 // TradeStream maintains public-trades subscriptions and streams buyer/seller
 // pairs to onTrades. One instance serves one venue. onFills (optional) receives
 // the richer fill-level view of the same frames for realtime activity.
@@ -163,6 +232,8 @@ type TradeStream struct {
 	mu         sync.Mutex
 	coins      []string
 	subscribed map[string]bool
+	coinState  map[string]string
+	coinErr    map[string]string
 	sender     func(v any) error // set while connected; stubbed in unit tests
 
 	frames     atomic.Int64
@@ -181,7 +252,7 @@ func NewTradeStream(wsURL string, maxCoins int, onTrades func([]WSTradeEvent)) *
 	}
 	return &TradeStream{
 		wsURL: wsURL, maxCoins: maxCoins, onTrades: onTrades,
-		subscribed: map[string]bool{}, logf: log.Printf,
+		subscribed: map[string]bool{}, coinState: map[string]string{}, coinErr: map[string]string{}, logf: log.Printf,
 	}
 }
 
@@ -214,6 +285,19 @@ func (s *TradeStream) Stats() TradeStreamStats {
 	}
 }
 
+func (s *TradeStream) FailedCoins() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := []string{}
+	for c, st := range s.coinState {
+		if st == "failed" {
+			out = append(out, c)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
 // SetCoins replaces the subscription universe (BE-009: over-cap refused and
 // counted, never partially applied).
 func (s *TradeStream) SetCoins(coins []string) error {
@@ -224,6 +308,11 @@ func (s *TradeStream) SetCoins(coins []string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.coins = append([]string(nil), coins...)
+	for _, c := range s.coins {
+		if _, ok := s.coinState[c]; !ok {
+			s.coinState[c] = "pending"
+		}
+	}
 	return nil
 }
 
@@ -244,10 +333,13 @@ func (s *TradeStream) RefreshCoins(coins []string) ([]string, error) {
 	}
 	s.coins = append([]string(nil), coins...)
 	for _, c := range added {
+		s.coinState[c] = "pending"
 		if err := s.send(map[string]any{
 			"method":       "subscribe",
 			"subscription": map[string]any{"type": "trades", "coin": c},
 		}); err != nil {
+			s.coinState[c] = "failed"
+			s.coinErr[c] = err.Error()
 			return added, err
 		}
 		s.subscribed[c] = true
@@ -272,10 +364,13 @@ func (s *TradeStream) subscribeAll() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for _, c := range s.coins {
+		s.coinState[c] = "pending"
 		if err := s.send(map[string]any{
 			"method":       "subscribe",
 			"subscription": map[string]any{"type": "trades", "coin": c},
 		}); err != nil {
+			s.coinState[c] = "failed"
+			s.coinErr[c] = err.Error()
 			return err
 		}
 		s.subscribed[c] = true
@@ -330,6 +425,10 @@ func (s *TradeStream) connect(ctx context.Context) error {
 	s.mu.Lock()
 	s.sender = conn.WriteJSON
 	s.subscribed = map[string]bool{}
+	for _, c := range s.coins {
+		s.coinState[c] = "pending"
+		delete(s.coinErr, c)
+	}
 	s.mu.Unlock()
 	defer func() {
 		s.mu.Lock()
@@ -359,6 +458,7 @@ func (s *TradeStream) connect(ctx context.Context) error {
 		}
 		_ = conn.SetReadDeadline(time.Now().Add(90 * time.Second))
 		s.frames.Add(1)
+		s.handleSubscriptionFrame(raw)
 		events, handled, err := parseTradeFrame(raw)
 		if err != nil {
 			s.logf("hyperliquid ws: frame error: %v", err)

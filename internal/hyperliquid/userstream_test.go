@@ -66,6 +66,13 @@ func TestUserStream_SubscribeUnsubscribe(t *testing.T) {
 	_ = 0
 
 	ctx := context.Background()
+	go func() {
+		time.Sleep(10 * time.Millisecond)
+		b1, _ := json.Marshal(map[string]any{"channel": "subscriptionResponse", "data": map[string]any{"subscription": map[string]any{"type": "userFills", "user": "0xabc"}}})
+		conn.readCh <- b1
+		b2, _ := json.Marshal(map[string]any{"channel": "subscriptionResponse", "data": map[string]any{"subscription": map[string]any{"type": "orderUpdates", "user": "0xabc"}}})
+		conn.readCh <- b2
+	}()
 	if err := us.Subscribe(ctx, "0xabc"); err != nil {
 		t.Fatal(err)
 	}
@@ -144,6 +151,13 @@ func TestUserStream_DispatchAndReconnect(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
+	go func() {
+		time.Sleep(10 * time.Millisecond)
+		b1, _ := json.Marshal(map[string]any{"channel": "subscriptionResponse", "data": map[string]any{"subscription": map[string]any{"type": "userFills", "user": "0xdef"}}})
+		conn.readCh <- b1
+		b2, _ := json.Marshal(map[string]any{"channel": "subscriptionResponse", "data": map[string]any{"subscription": map[string]any{"type": "orderUpdates", "user": "0xdef"}}})
+		conn.readCh <- b2
+	}()
 	if err := us.Subscribe(ctx, "0xdef"); err != nil {
 		t.Fatal(err)
 	}

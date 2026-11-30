@@ -19,6 +19,7 @@ import (
 	"github.com/qwerty7415963/go_be_arbitrage/internal/market"
 	"github.com/qwerty7415963/go_be_arbitrage/internal/opportunity"
 	"github.com/qwerty7415963/go_be_arbitrage/internal/orderbook"
+	"github.com/qwerty7415963/go_be_arbitrage/internal/realtime"
 	"github.com/qwerty7415963/go_be_arbitrage/internal/reconciliation"
 	"github.com/qwerty7415963/go_be_arbitrage/internal/risk"
 	"github.com/qwerty7415963/go_be_arbitrage/internal/storage"
@@ -56,7 +57,7 @@ func (s *Server) SetupRoutes(
 	assetLogoHandler *assetlogo.Handler,
 ) {
 	s.SetupPublicRoutes(healthHandler, instrumentHandler, marketHandler, orderbookHandler, unifiedHandler, authService, authHandler, web3Handler, fundingArbitrageHandler, opportunityHandler, traderHandler, traderGroupHandler, traderFollowHandler, telegramHandler, assetLogoHandler)
-	s.SetupAdminRoutes(venueHandler, instrumentHandler, marketHandler, orderbookHandler, storageHandler, authService, strategyHandler, riskHandler, executionHandler, reconciliationHandler, traderHandler, appSettingsHandler, assetLogoHandler)
+	s.SetupAdminRoutes(venueHandler, instrumentHandler, marketHandler, orderbookHandler, storageHandler, authService, strategyHandler, riskHandler, executionHandler, reconciliationHandler, traderHandler, appSettingsHandler, assetLogoHandler, nil)
 }
 
 func (s *Server) trustedProxies() []string {
@@ -210,6 +211,7 @@ func (s *Server) SetupAdminRoutes(
 	traderHandler *trader.Handler,
 	appSettingsHandler *appsettings.Handler,
 	assetLogoHandler *assetlogo.Handler,
+	realtimeHandler *realtime.Handler,
 ) {
 	s.adminEngine.Use(middleware.RequestID())
 	s.adminEngine.Use(middleware.Logger(s.logger))
@@ -287,6 +289,11 @@ func (s *Server) SetupAdminRoutes(
 				adminAssetLogos.POST("/refresh", assetLogoHandler.RefreshLogos)
 				adminAssetLogos.GET("", assetLogoHandler.ListLogos)
 			}
+		}
+
+		// Realtime status (admin)
+		if realtimeHandler != nil {
+			v1.GET("/admin/realtime/status", realtimeHandler.Status)
 		}
 
 		// Storage & Audit

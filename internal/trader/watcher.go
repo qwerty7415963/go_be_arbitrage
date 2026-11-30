@@ -25,6 +25,7 @@ const (
 	ConnResync       ConnectionState = "RESYNC"
 	ConnReconcile    ConnectionState = "RECONCILE"
 	ConnLive         ConnectionState = "LIVE"
+	ConnFailed       ConnectionState = "FAILED"
 )
 
 // Wallet event envelope types (contract §2: normalized backend WS events).
@@ -167,6 +168,9 @@ type WatcherManager struct {
 	observers    []func(WalletEvent)
 	observerCh   chan WalletEvent
 	observerDrop int64
+
+	// priority wallets use user-specific WS feeds; all others use public path.
+	priority map[string]bool
 }
 
 // NewWatcherManager builds the per-address watcher set. hub must be non-nil
@@ -187,6 +191,7 @@ func NewWatcherManager(hub *ActivityHub, live OnDemandClient, upstream UpstreamD
 		watchers:   map[string]*WalletWatcher{},
 		gate:       make(chan struct{}, gateSize),
 		observerCh: make(chan WalletEvent, 1024),
+		priority:   map[string]bool{},
 	}
 	go m.runObserver()
 	return m
@@ -212,6 +217,29 @@ func (m *WatcherManager) WithService(s activityProvider) *WatcherManager {
 	m.service = s
 	m.mu.Unlock()
 	return m
+}
+
+// SetPriorityWallets sets wallets allowed to use user-specific WS feeds.
+func (m *WatcherManager) SetPriorityWallets(wallets []string) {
+	if m == nil {
+		return
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.priority = map[string]bool{}
+	for _, w := range wallets {
+		m.priority[strings.ToLower(strings.TrimSpace(w))] = true
+	}
+}
+
+// IsPriority reports whether wallet may use user-specific WS feeds.
+func (m *WatcherManager) IsPriority(wallet string) bool {
+	if m == nil {
+		return false
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.priority[strings.ToLower(strings.TrimSpace(wallet))]
 }
 
 // AddObserver registers an observer invoked from emit after fan-out to
@@ -243,6 +271,10 @@ func (m *WatcherManager) Retain(addr string) error {
 		return nil
 	}
 	addr = strings.ToLower(strings.TrimSpace(addr))
+	// Non-priority wallets use the public trades path; no user-specific WS.
+	if !m.IsPriority(addr) {
+		return nil
+	}
 	m.mu.Lock()
 	w, ok := m.watchers[addr]
 	if !ok {
@@ -513,15 +545,25 @@ func (m *WatcherManager) Unsubscribe(c *ActivityClient) {
 // wallet.position.updated on the REST snapshot (positions have no WS stream).
 func (m *WatcherManager) bootstrap(wallet string, w *WalletWatcher) {
 	m.setState(w, ConnReconnect, "", nil)
-	// Upstream 4-feed subscribe (exactly once per watcher lifetime).
-	if m.upstream != nil {
-		_ = m.upstream.Subscribe(context.Background(), wallet)
-		m.mu.Lock()
-		m.upstreamSubscribes++
-		w.mu.Lock()
-		w.upstreamSubscribeCalls++
-		w.mu.Unlock()
-		m.mu.Unlock()
+	// Upstream user-specific subscribe only for priority wallets.
+	if m.upstream != nil && m.IsPriority(wallet) {
+		if err := m.upstream.Subscribe(context.Background(), wallet); err != nil {
+			m.mu.Lock()
+			m.upstreamSubscribes++
+			m.mu.Unlock()
+			w.mu.Lock()
+			w.upstreamSubscribeCalls++
+			w.mu.Unlock()
+			m.setState(w, ConnFailed, "upstream_subscribe_failed", err.Error())
+			// Continue with REST bootstrap; public path still works.
+		} else {
+			m.mu.Lock()
+			m.upstreamSubscribes++
+			w.mu.Lock()
+			w.upstreamSubscribeCalls++
+			w.mu.Unlock()
+			m.mu.Unlock()
+		}
 	}
 	m.setState(w, ConnResync, "", nil)
 	// Concurrency gate around the REST resync (never block teardown on full).

@@ -87,6 +87,7 @@ func TestRepo_Watcher_OrderCreatedOnceShared(t *testing.T) {
 	}
 	up := &countingUpstream{}
 	mgr := NewWatcherManager(NewActivityHub(), live, up, 4)
+	mgr.SetPriorityWallets([]string{"0xeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"})
 	wallet := "0xeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
 
 	const subs = 10

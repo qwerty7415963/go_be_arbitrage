@@ -16,9 +16,10 @@ type CoalesceKey struct {
 
 // Coalescer collapses Intents sharing (wallet, coin, dir) within a window.
 type Coalescer struct {
-	window  time.Duration
-	mu      sync.Mutex
-	buckets map[string]*coalesceBucket
+	window   time.Duration
+	maxFills int
+	mu       sync.Mutex
+	buckets  map[string][]*coalesceBucket
 }
 
 type coalesceBucket struct {
@@ -29,15 +30,20 @@ type coalesceBucket struct {
 
 func NewCoalescer(args ...interface{}) *Coalescer {
 	w := 3 * time.Second
+	maxF := 50
 	for _, a := range args {
 		switch v := a.(type) {
 		case time.Duration:
 			if v > 0 {
 				w = v
 			}
+		case int:
+			if v > 0 {
+				maxF = v
+			}
 		}
 	}
-	return &Coalescer{window: w, buckets: map[string]*coalesceBucket{}}
+	return &Coalescer{window: w, maxFills: maxF, buckets: map[string][]*coalesceBucket{}}
 }
 
 func coalesceKeyOf(i Intent) CoalesceKey {
@@ -66,24 +72,31 @@ func (c *Coalescer) Add(i Intent) {
 	k := coalesceKeyOf(i)
 	bk := k.Wallet + "|" + k.Coin + "|" + k.Dir
 	now := time.Now()
-	b, ok := c.buckets[bk]
-	if ok && now.Sub(b.first) < c.window {
-		b.items = append(b.items, i)
-		return
+	bs := c.buckets[bk]
+	// append to last bucket if still within window and under max
+	if len(bs) > 0 {
+		last := bs[len(bs)-1]
+		if now.Sub(last.first) < c.window && len(last.items) < c.maxFills {
+			last.items = append(last.items, i)
+			return
+		}
 	}
-	c.buckets[bk] = &coalesceBucket{key: k, first: now, items: []Intent{i}}
+	// new bucket (never drops old ones)
+	c.buckets[bk] = append(bs, &coalesceBucket{key: k, first: now, items: []Intent{i}})
 }
 
 func (c *Coalescer) Flush() []Intent {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	out := []Intent{}
-	for k, b := range c.buckets {
-		if len(b.items) == 0 {
-			continue
+	for bk, bs := range c.buckets {
+		for _, b := range bs {
+			if len(b.items) == 0 {
+				continue
+			}
+			out = append(out, coalesceItems(b.key, b.items))
 		}
-		out = append(out, coalesceItems(b.key, b.items))
-		delete(c.buckets, k)
+		delete(c.buckets, bk)
 	}
 	return out
 }
@@ -92,19 +105,29 @@ func (c *Coalescer) FlushExpired(now time.Time) []Intent {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	out := []Intent{}
-	for k, b := range c.buckets {
-		if len(b.items) == 0 {
-			continue
+	for bk, bs := range c.buckets {
+		remaining := []*coalesceBucket{}
+		for _, b := range bs {
+			if len(b.items) == 0 {
+				continue
+			}
+			if now.Sub(b.first) >= c.window {
+				out = append(out, coalesceItems(b.key, b.items))
+			} else {
+				remaining = append(remaining, b)
+			}
 		}
-		if now.Sub(b.first) >= c.window {
-			out = append(out, coalesceItems(b.key, b.items))
-			delete(c.buckets, k)
+		if len(remaining) == 0 {
+			delete(c.buckets, bk)
+		} else {
+			c.buckets[bk] = remaining
 		}
 	}
 	return out
 }
 
 func coalesceItems(k CoalesceKey, items []Intent) Intent {
+	// unchanged implementation
 	if len(items) == 0 {
 		return Intent{}
 	}

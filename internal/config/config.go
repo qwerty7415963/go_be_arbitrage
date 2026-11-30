@@ -17,6 +17,7 @@ type Config struct {
 	WS               WSConfig       `yaml:"ws"`
 	CORS             CORSConfig     `yaml:"cors"`
 	Telegram         TelegramConfig `yaml:"telegram"`
+	Realtime         RealtimeConfig `yaml:"realtime"`
 	LogoDir          string         `yaml:"logo_dir"`
 	LogoRefreshDays  int            `yaml:"logo_refresh_days"`
 	LogoNegativeDays int            `yaml:"logo_negative_days"`
@@ -114,6 +115,20 @@ type TelegramConfig struct {
 	AppPublicURL string `yaml:"app_public_url"`
 }
 
+type RealtimeConfig struct {
+	FillNotifyEnabled  bool          `yaml:"fill_notify_enabled"`
+	PriorityWallets    int           `yaml:"priority_wallets"`
+	CoalesceWindow     time.Duration `yaml:"coalesce_window"`
+	CoalesceMaxFills   int           `yaml:"coalesce_max_fills"`
+	RestConcurrency    int           `yaml:"rest_concurrency"`
+	RestWeightBudget   int           `yaml:"rest_weight_budget"`
+	GapLookback        time.Duration `yaml:"gap_lookback"`
+	FillRestOverlap    time.Duration `yaml:"fill_rest_overlap"`
+	WSSubscriptionWarn int           `yaml:"ws_subscription_warn"`
+	WSSubscriptionMax  int           `yaml:"ws_subscription_max"`
+	TradesCoinCap      int           `yaml:"trades_coin_cap"`
+}
+
 func Load() (*Config, error) {
 	cfg := &Config{
 		Server: ServerConfig{
@@ -161,6 +176,19 @@ func Load() (*Config, error) {
 			BotToken:     getEnv("TELEGRAM_BOT_TOKEN", ""),
 			BotUsername:  getEnv("TELEGRAM_BOT_USERNAME", ""),
 			AppPublicURL: getEnv("APP_PUBLIC_URL", "http://localhost:3000"),
+		},
+		Realtime: RealtimeConfig{
+			FillNotifyEnabled:  getEnvBool("ARBITRAGE_REALTIME_FILL_NOTIFY_ENABLED", false),
+			PriorityWallets:    getEnvInt("ARBITRAGE_REALTIME_PRIORITY_WALLETS", 8),
+			CoalesceWindow:     getEnvDuration("ARBITRAGE_REALTIME_COALESCE_WINDOW", time.Second),
+			CoalesceMaxFills:   getEnvInt("ARBITRAGE_REALTIME_COALESCE_MAX_FILLS", 50),
+			RestConcurrency:    getEnvInt("ARBITRAGE_REALTIME_REST_CONCURRENCY", 2),
+			RestWeightBudget:   getEnvInt("ARBITRAGE_REALTIME_REST_WEIGHT_BUDGET", 900),
+			GapLookback:        getEnvDuration("ARBITRAGE_REALTIME_GAP_LOOKBACK", 6*time.Hour),
+			FillRestOverlap:    getEnvDuration("ARBITRAGE_REALTIME_FILL_REST_OVERLAP", 2*time.Minute),
+			WSSubscriptionWarn: getEnvInt("ARBITRAGE_WS_SUBSCRIPTION_WARN", 900),
+			WSSubscriptionMax:  getEnvInt("ARBITRAGE_WS_SUBSCRIPTION_MAX", 1000),
+			TradesCoinCap:      getEnvInt("ARBITRAGE_TRADES_COIN_CAP", 300),
 		},
 		LogoDir:          getEnv("ARBITRAGE_LOGO_DIR", "./data/logos"),
 		LogoRefreshDays:  getEnvInt("ARBITRAGE_LOGO_REFRESH_DAYS", 30),
@@ -335,6 +363,49 @@ func (c *Config) Validate() error {
 	}
 	if c.TurnstileExpectedHostnames == nil {
 		c.TurnstileExpectedHostnames = c.Captcha.TurnstileExpectedHostnames
+	}
+	// Realtime validation (contract section 11).
+	if c.Realtime.FillNotifyEnabled {
+		p := c.Realtime.PriorityWallets
+		if p < 0 || p >= 10 {
+			return fmt.Errorf("invalid realtime priority wallets: %d", p)
+		}
+		n := c.Realtime.TradesCoinCap
+		if n < 0 {
+			return fmt.Errorf("invalid realtime trades coin cap: %d", n)
+		}
+		total := n + 2*p
+		if total >= 1000 {
+			return fmt.Errorf("realtime subscription total %d >= 1000", total)
+		}
+		if c.Realtime.WSSubscriptionWarn < 0 || c.Realtime.WSSubscriptionMax <= 0 || c.Realtime.WSSubscriptionWarn >= c.Realtime.WSSubscriptionMax {
+			return fmt.Errorf("invalid realtime subscription warn/max: %d/%d", c.Realtime.WSSubscriptionWarn, c.Realtime.WSSubscriptionMax)
+		}
+		if c.Realtime.WSSubscriptionMax > 1000 {
+			return fmt.Errorf("realtime subscription max exceeds 1000: %d", c.Realtime.WSSubscriptionMax)
+		}
+		if c.Realtime.RestConcurrency < 1 {
+			return fmt.Errorf("invalid realtime rest concurrency: %d", c.Realtime.RestConcurrency)
+		}
+		if c.Realtime.RestWeightBudget < 1 || c.Realtime.RestWeightBudget > 1200 {
+			return fmt.Errorf("invalid realtime rest weight budget: %d", c.Realtime.RestWeightBudget)
+		}
+		if c.Realtime.CoalesceMaxFills < 1 {
+			return fmt.Errorf("invalid realtime coalesce max fills: %d", c.Realtime.CoalesceMaxFills)
+		}
+	}
+	// defaults
+	if c.Realtime.PriorityWallets < 0 {
+		c.Realtime.PriorityWallets = 0
+	}
+	if c.Realtime.TradesCoinCap <= 0 {
+		c.Realtime.TradesCoinCap = 300
+	}
+	if c.Realtime.WSSubscriptionWarn <= 0 {
+		c.Realtime.WSSubscriptionWarn = 900
+	}
+	if c.Realtime.WSSubscriptionMax <= 0 {
+		c.Realtime.WSSubscriptionMax = 1000
 	}
 	return nil
 }

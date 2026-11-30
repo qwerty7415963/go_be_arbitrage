@@ -26,6 +26,7 @@ import (
 	"github.com/qwerty7415963/go_be_arbitrage/internal/notify"
 	"github.com/qwerty7415963/go_be_arbitrage/internal/opportunity"
 	"github.com/qwerty7415963/go_be_arbitrage/internal/orderbook"
+	"github.com/qwerty7415963/go_be_arbitrage/internal/realtime"
 	"github.com/qwerty7415963/go_be_arbitrage/internal/reconciliation"
 	"github.com/qwerty7415963/go_be_arbitrage/internal/risk"
 	"github.com/qwerty7415963/go_be_arbitrage/internal/storage"
@@ -72,6 +73,7 @@ type App struct {
 	hlClient           *hyperliquid.Client
 	hlLive             *hyperliquid.LiveClient
 	watcherManager     *trader.WatcherManager
+	realtimeMatcher    *realtime.Matcher
 	wsStream           *hyperliquid.TradeStream
 	wsHarvest          *trader.WSHarvestService
 	telegramService    *telegram.Service
@@ -272,6 +274,9 @@ func New(cfg *config.Config) (*App, error) {
 		hlLive = hyperliquid.NewLiveClient("", 12*time.Second, 200*time.Millisecond, 4)
 		traderService.WithOnDemand(hlLive, trader.NewOnDemandCache(trader.LiveCacheTTL))
 		appSettingsService.WithPerpDexFetcher(hlLive)
+		traderGroupRepo.WithFundingFetcher(func(ctx context.Context, venueCode, addr string, startMs, endMs int64) ([]hyperliquid.FundingUpdate, error) {
+			return hlLive.FetchUserFunding(ctx, addr, startMs, endMs)
+		})
 		// WS-D: one refcounted WalletWatcher per watched address (first
 		// browser subscriber creates the 4-feed upstream watcher + REST
 		// bootstrap RESYNCâ†’RECONCILEâ†’LIVE; last unsubscribe tears it down).
@@ -280,6 +285,7 @@ func New(cfg *config.Config) (*App, error) {
 		// existing transport; the global harvest feed stays for the scanner.
 		userStreamSink := &trader.HyperliquidUserStreamSink{}
 		userStream := hyperliquid.NewUserStream("wss://api.hyperliquid.xyz/ws", userStreamSink)
+		userStream.SetAckTimeout(5 * time.Second)
 		watcherManager = trader.NewWatcherManager(activityHub, hlLive, userStream, 4)
 		watcherManager = watcherManager.WithPositionProvider(func(ctx context.Context, wallet string) (*trader.PositionSnapshotDTO, error) {
 			var dexes []string
@@ -345,13 +351,25 @@ func New(cfg *config.Config) (*App, error) {
 		fundingArbitrageCache,
 	)
 
-	if traderSyncSvc != nil {
-		traderHandler.WithSync(traderSyncSvc)
-	}
+	realtimeTracker := realtime.NewTracker()
+	realtimeTracker.Enabled = cfg.Realtime.FillNotifyEnabled
+	realtimeTracker.SubscriptionWarn = cfg.Realtime.WSSubscriptionWarn
+	realtimeTracker.SubscriptionLimit = cfg.Realtime.WSSubscriptionMax
+	realtimeHandler := realtime.NewHandler(realtimeTracker)
 
+	var realtimeMatcher *realtime.Matcher
+	if cfg.Realtime.FillNotifyEnabled && hlLive != nil && notifyDispatcher != nil {
+		realtimeMatcher = realtime.NewMatcher(cfg.Realtime, hlLive, notifyRepo, notifyDispatcher, realtimeTracker, watcherManager, wsStream)
+		if wsStream != nil {
+			wsStream.SetOnFills(func(fills []hyperliquid.WSTradeFill) {
+				traderActivitySvc.Submit(fills)
+				realtimeMatcher.Submit(fills)
+			})
+		}
+	}
 	httpServer := httpserver.New(cfg, log)
 	httpServer.SetupPublicRoutes(healthHandler, instrumentHandler, marketHandler, orderbookHandler, unifiedHandler, authService, authHandler, web3Handler, fundingArbitrageHandler, opportunityHandler, traderHandler, traderGroupHandler, traderFollowHandler, telegramHandler, assetLogoHandler)
-	httpServer.SetupAdminRoutes(venueHandler, instrumentHandler, marketHandler, orderbookHandler, storageHandler, authService, strategyHandler, riskHandler, executionHandler, reconciliationHandler, traderHandler, appSettingsHandler, assetLogoHandler)
+	httpServer.SetupAdminRoutes(venueHandler, instrumentHandler, marketHandler, orderbookHandler, storageHandler, authService, strategyHandler, riskHandler, executionHandler, reconciliationHandler, traderHandler, appSettingsHandler, assetLogoHandler, realtimeHandler)
 
 	return &App{
 		config:             cfg,
@@ -380,6 +398,7 @@ func New(cfg *config.Config) (*App, error) {
 		hlClient:           hlClient,
 		hlLive:             hlLive,
 		watcherManager:     watcherManager,
+		realtimeMatcher:    realtimeMatcher,
 		wsStream:           wsStream,
 		wsHarvest:          wsHarvest,
 		telegramService:    telegramService,
@@ -608,6 +627,9 @@ func (a *App) Run() error {
 		}()
 	}
 
+	if a.realtimeMatcher != nil {
+		go a.realtimeMatcher.Start(ctx)
+	}
 	if a.telegramBot != nil {
 		go a.telegramBot.Start(ctx)
 	}

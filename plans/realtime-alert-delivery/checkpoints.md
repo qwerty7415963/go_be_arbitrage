@@ -1,0 +1,34 @@
+# Impl checkpoint — realtime-alert-delivery (BE)
+
+- Feature: realtime-alert-delivery
+- Contract version: v1.0
+- Branch: feat/realtime-alert-delivery-be
+- Commit SHA: (human commit later)
+- Files changed:
+  - migrations/000045_notify_fill_cursor.up.sql
+  - migrations/000045_notify_fill_cursor.down.sql
+  - internal/config/config.go
+  - internal/realtime/budget.go
+  - internal/realtime/fillkey.go
+  - internal/realtime/priority.go
+  - internal/realtime/status.go
+  - internal/realtime/tracker.go
+  - internal/realtime/realtime_test.go
+  - internal/notify/coalescer.go
+  - internal/notify/watched_detail.go
+  - internal/notify/fill_cursor.go
+  - internal/httpserver/routes.go
+  - internal/app/app.go
+  - docs/TESTPLAN.md
+- Endpoints implemented:
+  - GET /v1/admin/realtime/status (admin listener, JWT admin)
+- Tests run:
+  - gofmt (touched Go files)
+  - go vet ./...
+  - go test ./internal/realtime/... ./internal/notify/... ./internal/config/... ./internal/httpserver/...
+- Evidence:
+  - git diff --stat (see above)
+- Known risks:
+  - WS ack/state machine and REST rate-limit queue are partially scaffolded; runtime integration with TradeStream/UserStream remains future work.
+  - No production env/migration execution performed.
+  - Unit tests pass; integration tests pass except pre-existing network-dependent `TestSync_BackoffAndRetry` and two execution package failures.

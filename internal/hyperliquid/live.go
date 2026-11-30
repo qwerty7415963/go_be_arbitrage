@@ -245,6 +245,26 @@ func (l *LiveClient) FetchLedgerUpdates(ctx context.Context, address string, sta
 	return l.inner.FetchLedgerUpdates(ctx2, address, startTimeMs)
 }
 
+// FetchUserFillsDetailed fetches raw userFillsByTime rows (including dir/oid/
+// crossed/startPosition) for realtime enrichment. Bounded by the window timeout.
+func (l *LiveClient) FetchUserFillsDetailed(ctx context.Context, address string, startMs, endMs int64) ([]Fill, bool, error) {
+	release, err := l.acquire(ctx)
+	if err != nil {
+		return nil, false, err
+	}
+	defer release()
+	var fills []Fill
+	var truncated bool
+	err = l.doWithRetry(ctx, func() error {
+		ctx2, cancel := l.windowCtx(ctx)
+		defer cancel()
+		var e error
+		fills, truncated, e = l.inner.FetchAll(ctx2, address, startMs, endMs)
+		return e
+	})
+	return fills, truncated, err
+}
+
 // FetchFillsWindow implements the 30d fills fetch for live activity (§1.2)
 // and live performance (§1.7): userFillsByTime over [startMs, endMs] with the
 // venue's subdivision + truncated flag. Bounded by the window timeout; ctx
