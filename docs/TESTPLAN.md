@@ -1221,6 +1221,7 @@ change.
 | MD-U-06 | aggregate total failure | every dex errors | error, empty non-nil rows |
 | MD-U-07 | aggregate all-nil field | both dexes return empty strings | field nil |
 | MD-U-08 | aggregate concurrency bound | 11 dexes | at most 4 in flight at any time |
+| MD-U-09 | aggregate default-dex failure | default errors, named dex ok (empty) | error (never a `ready` empty snapshot; prevents spurious $0 header on bootstrap) |
 
 #### Integration (//go:build integration)
 
@@ -1731,6 +1732,7 @@ Endpoint: GET /v1/traders/{wallet}/positions?venue=hyperliquid&sort=coin&dir=asc
 | POS-WS-03 | TestWatcher_PositionRefresh_ErrorKeepsLast | no emit, last retained |
 | POS-WS-04 | TestWatcher_PositionUpdated_BootstrapFullSnapshot | full DTO on bootstrap |
 | POS-WS-05 | TestWatcher_Teardown_StopsPositionTimer | no refresh after teardown |
+| POS-WS-07 | TestWatcher_Bootstrap_ProviderErrorSkipsEmptyPositions | provider error at bootstrap emits no `wallet.bootstrap.positions` (never a fabricated empty `ready`) |
 
 #### Unit (internal/trader/positions_tpsl_test.go)
 | ID | Case | Expected |

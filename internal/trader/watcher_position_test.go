@@ -155,6 +155,23 @@ func TestWatcher_PositionUpdated_BootstrapFullSnapshot(t *testing.T) {
 	_ = c
 }
 
+func TestWatcher_Bootstrap_ProviderErrorSkipsEmptyPositions(t *testing.T) {
+	mgr := NewWatcherManager(NewActivityHub(), nil, nil, 4)
+	mgr.WithPositionProvider(func(ctx context.Context, w string) (*PositionSnapshotDTO, error) {
+		return nil, errors.New("boom")
+	})
+
+	wallet := "0xffffffffffffffffffffffffffffffffffffffff"
+	c := mgr.Subscribe(wallet)
+	evs := drainRawEvents(c)
+
+	for _, e := range evs {
+		if e.Type == "wallet.bootstrap.positions" {
+			t.Fatalf("must not fabricate an empty positions bootstrap on provider error, got %s", e.Data)
+		}
+	}
+}
+
 func TestWatcher_Teardown_StopsPositionTimer(t *testing.T) {
 	mgr := NewWatcherManager(NewActivityHub(), nil, nil, 4)
 	wallet := "0xeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"

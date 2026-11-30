@@ -212,6 +212,14 @@ func fetchPositionsForDexes(ctx context.Context, client perpDexClient, addr stri
 	}
 	wg.Wait()
 
+	// The default (main) dex carries the account value and the primary
+	// positions. If it failed, merging only the other dexes yields an
+	// incomplete view that looks like an empty wallet, so surface the error
+	// instead of returning a "ready" empty snapshot.
+	if errs[0] != nil {
+		return nil, errs[0]
+	}
+
 	success := 0
 	snap := &PositionSnapshot{AsOf: now, Positions: []Position{}}
 	var avSum, ntlSum, marginSum float64

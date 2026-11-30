@@ -1036,10 +1036,12 @@ func (m *WatcherManager) emitBootstrapChannels(wallet string, w *WalletWatcher, 
 			}
 			cancel()
 		}
-		if pos == nil {
-			pos = &PositionSnapshotDTO{Positions: []PositionDTO{}, DataStatus: DataReady}
+		// When the provider is unavailable or errored, skip the emit instead of
+		// fabricating an empty "ready" snapshot: a false empty would overwrite
+		// the client's last good positions (spurious $0 header on bootstrap).
+		if pos != nil {
+			m.emit(wallet, "wallet.bootstrap.positions", pos, w.state)
 		}
-		m.emit(wallet, "wallet.bootstrap.positions", pos, w.state)
 	}
 	// orders
 	if w.channelEnabled("orders") {
