@@ -30,8 +30,6 @@ type Tracker struct {
 	RestQueueDepth              int
 	RestWeightUsed1m            int
 	Rest429Total                int64
-	GapBackfillsTotal           int64
-	GapBackfillFailuresTotal    int64
 
 	FailedCoinSubscriptions []string
 	FailedPriorityWallets   []string
@@ -66,8 +64,6 @@ func (t *Tracker) RealtimeStatus() Status {
 		RestQueueDepth:              t.RestQueueDepth,
 		RestWeightUsed1m:            t.RestWeightUsed1m,
 		Rest429Total:                t.Rest429Total,
-		GapBackfillsTotal:           t.GapBackfillsTotal,
-		GapBackfillFailuresTotal:    t.GapBackfillFailuresTotal,
 		FailedCoinSubscriptions:     append([]string{}, t.FailedCoinSubscriptions...),
 		FailedPriorityWallets:       append([]string{}, t.FailedPriorityWallets...),
 	}

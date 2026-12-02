@@ -146,6 +146,38 @@ func TestValidate(t *testing.T) {
 	}
 }
 
+func TestValidate_RealtimeAlwaysOn(t *testing.T) {
+	base := func() *Config {
+		return &Config{
+			Server:   ServerConfig{Port: 8080},
+			Database: DatabaseConfig{Host: "localhost", Name: "testdb"},
+			Auth:     AuthConfig{JWTSecret: "0123456789abcdef0123456789abcdef"},
+			Realtime: RealtimeConfig{PriorityWallets: 8, TradesCoinCap: 300},
+		}
+	}
+
+	good := base()
+	if err := good.Validate(); err != nil {
+		t.Fatalf("valid realtime config (no flag) rejected: %v", err)
+	}
+	if good.Realtime.RestConcurrency == 0 || good.Realtime.CoalesceMaxFills == 0 {
+		t.Fatal("expected realtime defaults to be applied")
+	}
+
+	tooManyPriority := base()
+	tooManyPriority.Realtime.PriorityWallets = 10
+	if err := tooManyPriority.Validate(); err == nil {
+		t.Fatal("expected priority>=10 to fail without a feature flag")
+	}
+
+	tooManySubs := base()
+	tooManySubs.Realtime.TradesCoinCap = 996
+	tooManySubs.Realtime.PriorityWallets = 8
+	if err := tooManySubs.Validate(); err == nil {
+		t.Fatal("expected N+2P>=1000 to fail without a feature flag")
+	}
+}
+
 func TestDSN(t *testing.T) {
 	cfg := &Config{
 		Database: DatabaseConfig{

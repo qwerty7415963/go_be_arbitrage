@@ -157,6 +157,52 @@ func TestMapUserFills_PreservesDirClosedPnl(t *testing.T) {
 	}
 }
 
+func TestWatcher_CloseDurationFromFillHistory(t *testing.T) {
+	mgr := NewWatcherManager(NewActivityHub(), nil, nil, 4)
+	wallet := "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	c := mgr.Subscribe(wallet)
+	_ = drainRawEvents(c)
+
+	open := time.Date(2026, 12, 2, 10, 0, 0, 0, time.UTC)
+	partial := open.Add(time.Hour)
+	closeAt := open.Add(2 * time.Hour)
+	openFill := FillDTO{Coin: "BTC", Side: "BUY", Dir: "Open Long", Size: 1, Price: 100, Time: open, Tid: 1, StartPosition: "0"}
+	partialFill := FillDTO{Coin: "BTC", Side: "SELL", Dir: "Close Long", Size: 0.5, Price: 110, Time: partial, Tid: 2, StartPosition: "1"}
+	closeFill := FillDTO{Coin: "BTC", Side: "SELL", Dir: "Close Long", Size: 0.5, Price: 120, Time: closeAt, Tid: 3, StartPosition: "0.5"}
+
+	mgr.RecordFill(wallet, openFill)
+	mgr.RecordFill(wallet, partialFill)
+	mgr.RecordFill(wallet, closeFill)
+
+	got, ok := mgr.CloseDurationForFill(wallet, closeFill)
+	if !ok || got != 7200 {
+		t.Fatalf("duration=%d ok=%v want 7200", got, ok)
+	}
+}
+
+func TestWatcher_CloseDurationShortAndUnknown(t *testing.T) {
+	mgr := NewWatcherManager(NewActivityHub(), nil, nil, 4)
+	wallet := "0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	c := mgr.Subscribe(wallet)
+	_ = drainRawEvents(c)
+
+	open := time.Date(2026, 12, 2, 10, 0, 0, 0, time.UTC)
+	closeAt := open.Add(90 * time.Minute)
+	mgr.RecordFill(wallet, FillDTO{Coin: "ETH", Side: "SELL", Dir: "Open Short", Size: 2, Price: 50, Time: open, Tid: 1, StartPosition: "0"})
+	closeFill := FillDTO{Coin: "ETH", Side: "BUY", Dir: "Close Short", Size: 2, Price: 45, Time: closeAt, Tid: 2, StartPosition: "-2"}
+	mgr.RecordFill(wallet, closeFill)
+
+	got, ok := mgr.CloseDurationForFill(wallet, closeFill)
+	if !ok || got != 5400 {
+		t.Fatalf("short duration=%d ok=%v want 5400", got, ok)
+	}
+
+	unknown := FillDTO{Coin: "SOL", Side: "SELL", Dir: "Close Long", Size: 1, Price: 10, Time: closeAt, Tid: 3, StartPosition: "1"}
+	if _, ok := mgr.CloseDurationForFill(wallet, unknown); ok {
+		t.Fatal("missing opener must be unknown")
+	}
+}
+
 // B2 envelope: OnFill emits wallet.fill.created whose data carries dir +
 // closedPnl (watcher path, not the legacy {type:activity} harvest path).
 func TestWatcher_OnFillEmitsDirClosedPnl(t *testing.T) {

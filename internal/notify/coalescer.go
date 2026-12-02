@@ -136,13 +136,23 @@ func coalesceItems(k CoalesceKey, items []Intent) Intent {
 	}
 	totalSize := 0.0
 	weightedPrice := 0.0
+	totalEntryNotional := 0.0
+	entrySize := 0.0
 	totalPnL := 0.0
 	totalFees := 0.0
+	var latestClose time.Time
 	for _, it := range items {
+		if t, ok := timeValue(it.Data["time"]); ok && t.After(latestClose) {
+			latestClose = t
+		}
 		sz := toFloatAny(it.Data["size"])
 		pr := toFloatAny(it.Data["price"])
 		totalSize += sz
 		weightedPrice += sz * pr
+		if entry := toFloatAny(it.Data["entry"]); entry > 0 {
+			totalEntryNotional += sz * entry
+			entrySize += sz
+		}
 		totalPnL += toFloatAny(it.Data["closed_pnl"])
 		if v := toFloatAny(it.Data["pnl"]); v != 0 && totalPnL == 0 {
 			totalPnL += v
@@ -162,11 +172,21 @@ func coalesceItems(k CoalesceKey, items []Intent) Intent {
 	}
 	merged.Data["size"] = totalSize
 	merged.Data["price"] = avgPrice
+	merged.Data["notional"] = weightedPrice
+	merged.Data["exit"] = avgPrice
 	merged.Data["closed_pnl"] = totalPnL
 	merged.Data["pnl"] = totalPnL
-	merged.Data["net"] = totalPnL
+	merged.Data["net"] = totalPnL - totalFees
 	merged.Data["fee"] = totalFees
 	merged.Data["fees"] = totalFees
+	if !latestClose.IsZero() {
+		merged.Data["time"] = latestClose
+	}
+	if entrySize > 0 {
+		merged.Data["entry"] = totalEntryNotional / entrySize
+	} else {
+		delete(merged.Data, "entry")
+	}
 	merged.DedupKey = items[0].DedupKey
 	return merged
 }

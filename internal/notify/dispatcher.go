@@ -22,12 +22,17 @@ type DispatchMeta struct {
 	Wallet string
 }
 
+type CloseDurationProvider interface {
+	CloseDurationForFill(wallet string, fill trader.FillDTO) (int64, bool)
+}
+
 type Dispatcher struct {
-	repo         *Repository
-	coalescer    *Coalescer
-	appPublicURL string
-	events       chan trader.WalletEvent
-	mu           sync.Mutex
+	repo             *Repository
+	coalescer        *Coalescer
+	appPublicURL     string
+	events           chan trader.WalletEvent
+	durationProvider CloseDurationProvider
+	mu               sync.Mutex
 }
 
 func NewDispatcher(args ...interface{}) *Dispatcher {
@@ -52,6 +57,8 @@ func NewDispatcher(args ...interface{}) *Dispatcher {
 			}
 		case *telegram.Service:
 			// no-op; service used for config only
+		case CloseDurationProvider:
+			d.durationProvider = v
 		}
 	}
 	return d
@@ -132,6 +139,7 @@ func (d *Dispatcher) Dispatch(ctx context.Context, intent Intent, meta DispatchM
 			return nil
 		}
 	}
+	d.enrichCloseDuration(&intent)
 	wallet := intent.Wallet
 	if meta.Wallet != "" {
 		wallet = meta.Wallet
@@ -158,6 +166,7 @@ func (d *Dispatcher) Dispatch(ctx context.Context, intent Intent, meta DispatchM
 	}
 	data["group"] = group
 	data["who"] = who
+	data["wallet"] = wallet
 	data["link"] = link
 
 	body := telegram.RenderMessage(intent.Kind, locale, data)
@@ -178,6 +187,53 @@ func (d *Dispatcher) Dispatch(ctx context.Context, intent Intent, meta DispatchM
 		return err
 	}
 	return nil
+}
+
+func (d *Dispatcher) enrichCloseDuration(intent *Intent) {
+	if d == nil || d.durationProvider == nil || intent == nil || intent.Data == nil {
+		return
+	}
+	if intent.Kind != "position_closed" {
+		return
+	}
+	if _, ok := intent.Data["duration"]; ok {
+		return
+	}
+	coin, _ := intent.Data["coin"].(string)
+	if coin == "" {
+		return
+	}
+	closeTime, ok := timeValue(intent.Data["time"])
+	if !ok {
+		return
+	}
+	dir, _ := intent.Data["dir"].(string)
+	startPosition, _ := intent.Data["start_position"].(string)
+	fill := trader.FillDTO{
+		Coin:          coin,
+		Dir:           dir,
+		Time:          closeTime,
+		StartPosition: startPosition,
+	}
+	if sec, ok := d.durationProvider.CloseDurationForFill(intent.Wallet, fill); ok {
+		intent.Data["duration"] = sec
+	}
+}
+
+func timeValue(v any) (time.Time, bool) {
+	switch x := v.(type) {
+	case time.Time:
+		return x, true
+	case *time.Time:
+		if x != nil {
+			return *x, true
+		}
+	case string:
+		if t, err := time.Parse(time.RFC3339Nano, x); err == nil {
+			return t, true
+		}
+	}
+	return time.Time{}, false
 }
 
 func (d *Dispatcher) dispatchCoalesced(ctx context.Context, intent Intent) error {

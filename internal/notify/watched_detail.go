@@ -27,10 +27,10 @@ func (r *Repository) WatchedWalletDetails(ctx context.Context) ([]WatchedWalletD
 		WITH group_rows AS (
 			SELECT m.venue_id, m.wallet_address, MIN(m.added_at) AS added_at,
 			       BOOL_OR(g.notify_enabled) AS group_notify,
-			       EXISTS (
+			       BOOL_OR(EXISTS (
 			         SELECT 1 FROM group_alerts ga
 			         WHERE ga.group_id = m.group_id AND ga.enabled = TRUE AND ga.notify_telegram = TRUE
-			       ) AS has_alert
+			       )) AS has_alert
 			FROM trader_group_members m
 			JOIN trader_groups g ON g.id = m.group_id
 			JOIN telegram_bindings b ON b.user_id = g.user_id AND b.status = 'active'

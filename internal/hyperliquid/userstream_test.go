@@ -213,6 +213,97 @@ func TestUserStream_DispatchAndReconnect(t *testing.T) {
 
 var latestConn *fakeUSConn
 
+func TestUserStream_UserFillsSnapshotIgnored(t *testing.T) {
+	fills := make(chan Fill, 4)
+	us := NewUserStream()
+	us.Sink = &usSinkAdapter{fills: fills, orders: make(chan WsOrderUpdate, 1)}
+	conn := &userStreamConn{stream: us, subs: map[string]bool{"0xabc": true}}
+
+	snapshot, _ := json.Marshal(map[string]any{
+		"channel": "userFills",
+		"data": map[string]any{
+			"isSnapshot": true,
+			"user":       "0xabc",
+			"fills": []map[string]any{{
+				"coin": "BTC", "side": "B", "sz": "1", "px": "50000",
+				"time": time.Now().UnixMilli(), "dir": "Open Long",
+				"closedPnl": "0", "tid": 11,
+			}},
+		},
+	})
+	us.dispatch(snapshot, conn)
+	select {
+	case f := <-fills:
+		t.Fatalf("snapshot fill delivered: %+v", f)
+	default:
+	}
+	if got := us.snapshotsIgnored.Load(); got != 1 {
+		t.Fatalf("snapshots ignored=%d, want 1", got)
+	}
+
+	live, _ := json.Marshal(map[string]any{
+		"channel": "userFills",
+		"data": map[string]any{
+			"isSnapshot": false,
+			"user":       "0xabc",
+			"fills": []map[string]any{{
+				"coin": "ETH", "side": "A", "sz": "2", "px": "3000",
+				"time": time.Now().UnixMilli(), "dir": "Close Long",
+				"closedPnl": "1", "tid": 12,
+			}},
+		},
+	})
+	us.dispatch(live, conn)
+	select {
+	case f := <-fills:
+		if f.Coin != "ETH" || f.Tid != 12 {
+			t.Fatalf("unexpected live fill: %+v", f)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("live fill not delivered")
+	}
+}
+
+func TestUserStream_OrderUpdatesSnapshotIgnored(t *testing.T) {
+	orders := make(chan WsOrderUpdate, 4)
+	us := NewUserStream()
+	us.Sink = &usSinkAdapter{fills: make(chan Fill, 1), orders: orders}
+	conn := &userStreamConn{stream: us, subs: map[string]bool{"0xabc": true}}
+
+	snapshot, _ := json.Marshal(map[string]any{
+		"channel": "orderUpdates",
+		"data": []map[string]any{{
+			"isSnapshot": true,
+			"order":      map[string]any{"coin": "BTC", "side": "B", "limitPx": "50000", "sz": "1", "oid": 1},
+			"status":     "open",
+		}},
+	})
+	us.dispatch(snapshot, conn)
+	select {
+	case o := <-orders:
+		t.Fatalf("snapshot order delivered: %+v", o)
+	default:
+	}
+
+	live, _ := json.Marshal(map[string]any{
+		"channel": "orderUpdates",
+		"data": []map[string]any{{
+			"isSnapshot": false,
+			"order":      map[string]any{"coin": "BTC", "side": "B", "limitPx": "50000", "sz": "1", "oid": 2},
+			"status":     "open",
+		}},
+	})
+	us.dispatch(live, conn)
+	select {
+	case o := <-orders:
+		if o.Order.Oid != 2 {
+			t.Fatalf("unexpected order: %+v", o)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("live order not delivered")
+	}
+}
+
 type usSinkAdapter struct {
 	fills  chan Fill
 	orders chan WsOrderUpdate

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log"
 	"math/rand"
 	"reflect"
 	"strings"
@@ -23,18 +24,20 @@ const (
 
 // UserStreamStats is a point-in-time snapshot.
 type UserStreamStats struct {
-	Connections         int
-	ActiveConnections   int
-	Subscriptions       int
-	ActiveSubscriptions int
-	Active              int
-	Subs                int
-	Reconnects          int64
-	ReconnectCount      int64
-	DroppedFrames       int64
-	Dropped             int64
-	Frames              int64
-	Messages            int64
+	Connections               int
+	ActiveConnections         int
+	Subscriptions             int
+	ActiveSubscriptions       int
+	Active                    int
+	Subs                      int
+	Reconnects                int64
+	ReconnectCount            int64
+	DroppedFrames             int64
+	Dropped                   int64
+	Frames                    int64
+	Messages                  int64
+	SnapshotsIgnored          int64
+	UserFillsSnapshotsIgnored int64
 }
 
 type userStreamConn struct {
@@ -73,9 +76,10 @@ type UserStream struct {
 	errs       map[string]error
 	ackTimeout time.Duration
 
-	reconnects    atomic.Int64
-	droppedFrames atomic.Int64
-	frames        atomic.Int64
+	reconnects       atomic.Int64
+	droppedFrames    atomic.Int64
+	frames           atomic.Int64
+	snapshotsIgnored atomic.Int64
 }
 
 func NewUserStream(args ...any) *UserStream {
@@ -531,6 +535,11 @@ func (us *UserStream) dispatch(raw []byte, conn *userStreamConn) {
 		if err := json.Unmarshal(env.Data, &msg); err != nil {
 			return
 		}
+		if msg.IsSnapshot != nil && *msg.IsSnapshot {
+			us.snapshotsIgnored.Add(1)
+			log.Printf("hyperliquid: userfills_snapshots_ignored fills=%d", len(msg.Fills))
+			return
+		}
 		addr := msg.User
 		if addr == "" {
 			conn.mu.Lock()
@@ -562,6 +571,10 @@ func (us *UserStream) dispatch(raw []byte, conn *userStreamConn) {
 		}
 		conn.mu.Unlock()
 		for _, u := range updates {
+			if u.IsSnapshot {
+				us.snapshotsIgnored.Add(1)
+				continue
+			}
 			if len(targets) == 1 {
 				us.callSinkOrder(targets[0], u)
 			} else if len(targets) > 1 {
@@ -622,18 +635,20 @@ func (us *UserStream) Stats() UserStreamStats {
 	subs := len(us.active)
 	us.mu.Unlock()
 	return UserStreamStats{
-		Connections:         conns,
-		ActiveConnections:   conns,
-		Subscriptions:       subs,
-		ActiveSubscriptions: subs,
-		Active:              subs,
-		Subs:                subs,
-		Reconnects:          us.reconnects.Load(),
-		ReconnectCount:      us.reconnects.Load(),
-		DroppedFrames:       us.droppedFrames.Load(),
-		Dropped:             us.droppedFrames.Load(),
-		Frames:              us.frames.Load(),
-		Messages:            us.frames.Load(),
+		Connections:               conns,
+		ActiveConnections:         conns,
+		Subscriptions:             subs,
+		ActiveSubscriptions:       subs,
+		Active:                    subs,
+		Subs:                      subs,
+		Reconnects:                us.reconnects.Load(),
+		ReconnectCount:            us.reconnects.Load(),
+		DroppedFrames:             us.droppedFrames.Load(),
+		Dropped:                   us.droppedFrames.Load(),
+		Frames:                    us.frames.Load(),
+		Messages:                  us.frames.Load(),
+		SnapshotsIgnored:          us.snapshotsIgnored.Load(),
+		UserFillsSnapshotsIgnored: us.snapshotsIgnored.Load(),
 	}
 }
 
