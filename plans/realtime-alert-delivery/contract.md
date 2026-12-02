@@ -1,27 +1,30 @@
-# Realtime Alert Delivery — Phase 3 Contract v1.0
+# Realtime Alert Delivery — Phase 3 Contract v1.1
 
-> **Status:** Approved — v1.0  
-> **Date:** 2026-11-29  
+> **Status:** Approved — v1.1  
+> **Date:** 2026-12-02  
 > **Canonical:** `go_be_arbitrage/plans/realtime-alert-delivery/contract.md`  
 > **Mirror:** `FE_arbitrage/plans/realtime-alert-delivery/contract.md` (byte-identical)  
 > **Change control:** any change requires human approval + version bump + mirror sync. Workers are read-only on this file.  
-> **Implementation gate:** contract is frozen; no production config/migration and no code until a separate Phase 3 work order is issued.
+> **Implementation gate:** v1.1 is approved; implementation is authorized by the Phase 3 v1.1 work order.
 
 ## 1. Scope & precedence
 
 ### 1.1 Goal
 
-Deliver fill notifications for **all** followed/group wallets without requiring one user-specific Hyperliquid WebSocket subscription per wallet, while reserving the small user-specific subscription budget for order/cancel/TP-SL visibility on a priority subset.
+Deliver **live** fill notifications for all followed/group wallets without one user-specific Hyperliquid WebSocket subscription per wallet. Reserve the small user-specific subscription budget for order/cancel/TP-SL visibility on a priority subset.
+
+Realtime fill notify is **always on** for every environment. There is no `ARBITRAGE_REALTIME_FILL_NOTIFY_ENABLED` feature flag.
 
 ### 1.2 In scope
 
 - Public `trades` WS detection using `users: [buyer, seller]`.
 - Notify watched-set matching for group/follow Telegram targets.
 - One REST enrichment per wallet per coalesced fill batch.
+- Live-only fill delivery: no historical replay and no downtime gap recovery.
 - Priority user-subscription group for `userFills` + `orderUpdates`.
 - Subscription budget, ack/error detection, counters, and admin status.
-- Gap backfill after reconnect/restart using bounded REST `userFillsByTime`.
-- Feature flag, rollback, test plan.
+- Ignore `userFills` snapshots so subscribing/reconnecting does not emit old fills.
+- Always-on configuration with no fill-notify feature flag.
 
 ### 1.3 Out of scope
 
@@ -29,15 +32,16 @@ Deliver fill notifications for **all** followed/group wallets without requiring 
 - No new public API; no new FE screen.
 - No replacement of the group-alert evaluator. Group threshold/event alerts remain DB-driven.
 - No order/cancel/TP-SL notifications for wallets outside the priority group.
-- No replay of the entire public market after disconnect.
-- No production config/migration execution in this phase.
+- No gap backfill, cursor table, or historical notification replay.
+- No recovery of fills that happened while the notifier was down.
 - No increase of `ARBITRAGE_INCREMENTAL_CANARY_PERCENT`.
 
 ### 1.4 Dependencies
 
-- Phase 1 alert watermark/outbox correctness must be approved and deployed before enabling this in production.
-- Phase 2 outbox retry/dead-letter semantics must be approved; this contract uses `telegram_outbox` dedup but does not redefine its retry policy.
-- If Phase 1/2 are not live, Phase 3 may be implemented behind `ARBITRAGE_REALTIME_FILL_NOTIFY_ENABLED=false` for tests only.
+- An active Telegram binding is required for a user to receive Telegram messages.
+- Telegram bot token and username must be configured for the notifier to start.
+- The Hyperliquid live client must be available to build the realtime matcher.
+- Phase 1 alert watermark/outbox correctness and Phase 2 outbox retry/dead-letter semantics remain prerequisites for production.
 
 ### 1.5 Precedence
 
@@ -50,14 +54,14 @@ Hard rules > `AGENTS.md` > this contract > task instructions.
 | Public `trades` channel | `TradeStream` subscribes one public trade feed per coin; `DefaultMaxCoins=300`; comment records universe ~234. |
 | `trades` payload | `WsTrade.users` is `[buyer, seller]`; confirmed by official docs and `parseTradeFrame`/`parseTradeFillFrame`. |
 | `TradeStream.onFills` | Exists and is wired to `WSActivityService`; that service filters by `ActivityHub.IsWatched` = browser subscribers only, not notify targets. |
-| User WS feeds | `UserStream` currently sends `userFills` + `orderUpdates`; only 2 feeds. |
-| 4-feed constant | `WalletSubscriptionSet` lists `userFills/orderUpdates/userFundings/userNonFundingLedgerUpdates` but is not used by `UserStream`. |
-| Subscribe ack | `Subscribe` sends frames, returns `nil`, and does not wait for ack. |
+| User WS feeds | `UserStream` sends `userFills` + `orderUpdates`; only 2 feeds. |
+| Subscription ack | `Subscribe` sends frames and waits within the configured ack timeout. |
 | Error frame | `TradeStream` logs `channel:"error"`; `UserStream.dispatch` ignores it. |
-| Watcher state | `WatcherManager.bootstrap` ignores `Subscribe` error and can set `ConnLive` without ack. |
+| Watcher state | `WatcherManager.bootstrap` can set `ConnLive` without a successful ack. |
 | Subscription total | No aggregate counter or startup budget check below 1000. |
 | Telegram wallet cap | `telegram_max_wallets_per_user` default `50`, range 1..1000; this is a per-user group cap, not a WS user cap. |
-| Priority group | Does not exist yet. |
+| Priority group | Exists (`internal/realtime/priority.go`); `P=8`. |
+| Historical gap implementation | Removed in v1.1; legacy `notify_fill_cursor` table is dropped. |
 
 ## 3. Definitions
 
@@ -65,6 +69,7 @@ Hard rules > `AGENTS.md` > this contract > task instructions.
 - **Priority wallet**: a wallet selected for user-specific `userFills` + `orderUpdates` feeds. Priority count is `P`.
 - **Public fill path**: detection from `trades` for every notify-watched wallet; fill detail comes from one REST call.
 - **Priority path**: direct `userFills`/`orderUpdates` for the priority subset; includes order/cancel/TP-SL.
+- **Live-only**: only fills observed after the matcher starts are delivered. Startup, restart, and resubscribe do not query or replay historical fills.
 - **Fill identity**:
   ```text
   fill_key = venue_id | wallet_address | coin | tid | trade_time_ms
@@ -74,9 +79,8 @@ Hard rules > `AGENTS.md` > this contract > task instructions.
   ```text
   user_id | fill_key
   ```
-  One Telegram outbox row per user per fill key. Current `user:<uid>:fill:<tid>` keys are legacy and must not be used for new public-path rows.
+  One Telegram outbox row per user per fill key.
 - **Exactly once**: at most one successful Telegram delivery per `user_id | fill_key`; duplicates are suppressed by the unique outbox dedup key.
-- **Gap**: interval between the last cursor `(trade_time, tid)` and reconnect/bootstrap time.
 
 ## 4. Data flow
 
@@ -90,7 +94,7 @@ Hard rules > `AGENTS.md` > this contract > task instructions.
 6. For each wallet batch, enqueue one REST job to fetch `userFillsByTime`.
 7. Filter the REST result to the exact `fill_key`; map to the existing `WalletEvent`/`Intent` shape.
 8. Dispatch through the existing `Coalescer` → `Dispatcher` → `telegram_outbox` path.
-9. Advance the wallet cursor only after every current target is inserted or dedup-suppressed.
+9. Do not persist or advance a fill cursor. Every live batch is independent.
 
 The public path must never create one user-specific subscription per watched wallet.
 
@@ -98,24 +102,33 @@ The public path must never create one user-specific subscription per watched wal
 
 - Priority wallets use exactly two user-specific feeds: `userFills` and `orderUpdates`.
 - `userFills` supplies fill details directly (`dir`, `closedPnl`, `fee`, `oid`, `crossed`); it is the preferred source for priority fills.
-- `orderUpdates` supplies order placement/cancel/TP-SL state.
+- `orderUpdates` supplies live order placement/cancel/TP-SL state.
 - Priority fill notifications use the same `fill_key` and outbox dedup as the public path; the public matcher must not create a duplicate row.
-- Priority selection: `P=8`; see §4.5 for ordering.
+- Priority selection: `P=8`; see §4.6 for ordering.
 
-### 4.3 Browser watchers
+### 4.3 Snapshot handling
+
+- `userFills` frames with `isSnapshot=true` are ignored for both browser fan-out and Telegram notify.
+- Browser bootstrap continues to use the REST snapshot (`wallet.bootstrap.*`), which is not a notify event.
+- Reconnect/resubscribe snapshots are also ignored; fills missed while disconnected are not recovered.
+- `orderUpdates` must not emit historical notifications. If the upstream sends an initial snapshot, the implementation must filter it before it reaches the notifier.
+
+### 4.4 Browser watchers
 
 - Browser `WalletWatcher` must not create an extra user-specific subscription unless the wallet is in the priority set.
 - Non-priority browser wallets receive public-path fill activity; they do not receive order/cancel/TP-SL realtime events.
 - This is a known product limitation and must be explicit in the FE-facing contract/limitation section.
 
-### 4.4 Known limitations
+### 4.5 Known limitations
 
 - Outside priority: fill notification only; no order/cancel/TP-SL.
 - Public-path fill notification waits for one REST enrichment call; latency depends on REST budget.
-- No historical market replay; gap recovery is per-wallet REST only.
+- No historical market replay. Fills during server downtime are **lost** and are not backfilled.
 - If REST cannot return the exact fill after bounded retries, no incomplete notification is sent; the event is counted and logged.
+- A fill that occurs immediately before a user follows/enables notify can still be delivered if the target set is evaluated after the follow commit. The window is bounded by the coalescing window plus REST enrichment latency.
+- Multiple users may follow the same wallet at different times; later followers receive only fills observed after they become an active target.
 
-### 4.5 Priority selection (D6 confirmed)
+### 4.6 Priority selection (D6 confirmed)
 
 `P = 8`. The priority set is a deterministic prefix of the notify-watched set:
 
@@ -134,36 +147,36 @@ Browser watchers never occupy priority slots. They use the public fill path; the
 
 ## 5. Schema and migration
 
-### 5.1 New table
+### 5.1 No cursor table
 
-```sql
-CREATE TABLE IF NOT EXISTS notify_fill_cursor (
-    venue_id UUID NOT NULL,
-    wallet_address TEXT NOT NULL CHECK (wallet_address = lower(wallet_address)),
-    last_trade_time TIMESTAMPTZ NULL,
-    last_coin TEXT NULL,
-    last_tid BIGINT NULL,
-    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    PRIMARY KEY (venue_id, wallet_address),
-    FOREIGN KEY (venue_id, wallet_address)
-        REFERENCES trader_registry (venue_id, wallet_address) ON DELETE CASCADE
-);
-```
+- Realtime fill delivery is live-only. No `notify_fill_cursor` table is used.
+- Add migration `000047_drop_notify_fill_cursor`:
+  ```sql
+  -- up
+  DROP TABLE IF EXISTS notify_fill_cursor;
 
-- Small table; no alteration of `trader_wallet_event`, `trader_fill_buffer`, or `trader_trades`.
-- Down migration: `DROP TABLE IF EXISTS notify_fill_cursor;`
-- No partition needed.
-- No retention worker required in Phase 3; cursor rows cascade with registry.
+  -- down
+  CREATE TABLE IF NOT EXISTS notify_fill_cursor (
+      venue_id UUID NOT NULL,
+      wallet_address TEXT NOT NULL CHECK (wallet_address = lower(wallet_address)),
+      last_trade_time TIMESTAMPTZ NULL,
+      last_coin TEXT NULL,
+      last_tid BIGINT NULL,
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      PRIMARY KEY (venue_id, wallet_address),
+      FOREIGN KEY (venue_id, wallet_address)
+          REFERENCES trader_registry (venue_id, wallet_address) ON DELETE CASCADE
+  );
+  CREATE INDEX IF NOT EXISTS idx_notify_fill_cursor_updated
+      ON notify_fill_cursor (updated_at);
+  ```
+- Do not edit migration `000045`; it remains historical. `000047` drops its table for new deployments.
+- Down migration exists only for rollback; it does not restore old cursor rows.
 
-### 5.2 Cursor semantics
+### 5.2 No historical seeding
 
-- Cursor is per `(venue_id, wallet_address)`, not per user.
-- Ordering key: `(last_trade_time, last_coin, last_tid)`.
-- On first watch with no cursor: initialize to `max(relationship_start, now - GAP_LOOKBACK)`; no full history.
-- On restart: replay from cursor for every notify-watched wallet.
-- On normal processing: advance only after all current target outbox inserts commit or are dedup-suppressed.
-- If one target insert fails, keep the old cursor and retry; successful targets are protected by outbox dedup.
-- If no target currently exists, advance cursor without writing outbox rows.
+- No startup seeding, cursor initialization, or relationship-based lookback.
+- A user who follows/enables notify starts receiving only live fills from that point onward.
 
 ## 6. Subscription budget
 
@@ -180,7 +193,7 @@ Rules:
 - `N` current observed universe: ~234; existing hard cap `300`.
 - `TOTAL` must be `< 1000`; warn at `900`.
 - No browser watcher may add user-specific feeds outside the priority set.
-- Startup validation must fail startup with a structured error if `TOTAL >= 1000` or `P >= 10` while realtime is enabled; no silent partial subscribe.
+- Startup validation must fail startup with a structured error if `TOTAL >= 1000` or `P >= 10`; no silent partial subscribe.
 - At runtime, if `N` grows and exceeds the configured coin cap, refuse the additional coins, increment a counter, and log; existing subscriptions remain.
 - User-specific unique users must be counted once per address even if both feeds are active.
 - No code may set `ConnLive` for a feed that has not received a subscription ack.
@@ -209,6 +222,7 @@ Current static examples:
 - `Subscribe` must expose a failure/ack result; `WatcherManager.bootstrap` must not set `ConnLive` on send-only success.
 - Failure states: `rejected` (server error), `timeout` (no ack), `transport` (dial/read).
 - Count `unique_users` and `priority_subscriptions`; never exceed `P < 10`; `P=8` by contract.
+- On reconnect, user feeds may send a new `userFills` snapshot; ignore it per §4.3.
 
 ## 8. REST enrichment and weight budget
 
@@ -221,27 +235,18 @@ Every public-path fill needs exact REST data: `dir`, `closedPnl`, `fee`, `oid`, 
 - Never send an incomplete fill (missing `closedPnl`/fee/dir) unless a contract-defined degraded message is approved.
 - REST work runs in a bounded queue, not on the WS read goroutine.
 - Weight budget: official Hyperliquid REST limit is 1200 weight/min/IP; `userFillsByTime` has weight 20 plus additional weight per 20 returned items.
-- Internal budget: `900` weight/min, concurrency `2`, gap lookback `6h`, fill overlap `2m`; queue waits when budget is exhausted.
+- Internal budget: `900` weight/min, concurrency `2`, fill overlap `2m`; queue waits when budget is exhausted.
 - `429` must not block the WS loop; requeue with `retry_after` and count.
 
-## 9. Gap backfill
+## 9. No gap recovery
 
-On bootstrap, reconnect, or process restart:
+Realtime fill delivery intentionally has no gap recovery.
 
-1. Read `notify_fill_cursor` for every notify-watched wallet.
-2. If cursor exists, query `userFillsByTime` from `(last_trade_time - overlap)` to now.
-3. Filter fills after `(last_trade_time, last_coin, last_tid)`.
-4. Map and dispatch through the same path as live fills.
-5. Advance cursor after target inserts.
-6. If no cursor, initialize from follow/member creation time within the configured max lookback.
-7. If gap exceeds max lookback, process the bounded window, set `partial_gap=true`, and log/count; do not replay the whole market.
-8. Do not replay public `trades` history; use per-wallet REST only.
-
-Crash safety:
-
-- Outbox dedup makes replay idempotent.
-- Cursor must not advance before the target outbox insert; otherwise a crash can lose a notification.
-- If cursor advances after outbox and the process crashes before the next fill, replay dedup suppresses duplicates.
+1. Matcher startup does not read a cursor and does not query historical fills.
+2. Matcher restart does not query fills that happened while the process was down.
+3. Reconnect does not replay missed public trades.
+4. No `notify_fill_cursor` table, no `GAP_LOOKBACK`, no partial-gap state.
+5. Fills missed during downtime are dropped; this is an accepted product limitation.
 
 ## 10. Admin status API
 
@@ -262,8 +267,8 @@ Response (admin listener, JWT admin):
   "subscription_limit": 1000,
   "notify_watched_wallets": 50,
   "priority_unique_users": 8,
-  "last_trade_at": "2026-11-29T10:00:00Z",
-  "last_fill_processed_at": "2026-11-29T10:00:01Z",
+  "last_trade_at": "2026-12-02T10:00:00Z",
+  "last_fill_processed_at": "2026-12-02T10:00:01Z",
   "fills_matched_total": 1234,
   "fills_enriched_total": 1200,
   "fills_enrichment_dropped_total": 2,
@@ -271,34 +276,35 @@ Response (admin listener, JWT admin):
   "rest_queue_depth": 0,
   "rest_weight_used_1m": 320,
   "rest_429_total": 0,
-  "gap_backfills_total": 3,
-  "gap_backfill_failures_total": 0,
   "failed_coin_subscriptions": [],
   "failed_priority_wallets": []
 }
 ```
 
 - `/health` and `/ready` unchanged.
-- No FE screen is required for Phase 3; admin status is operational.
-- Public realtime status/limitation badges, if needed, require a separate public API contract.
+- No FE screen is required; admin status is operational.
+- Gap counters are removed in v1.1.
 
 ## 11. Configuration and feature flags
 
-All defaults are off/safe; production env is not changed by this contract.
+Realtime fill notify is always on. There is no fill-notify master flag.
 
 | Env | Default | Meaning |
 |---|---|---|
-| `ARBITRAGE_REALTIME_FILL_NOTIFY_ENABLED` | `false` | master flag; false = current behavior |
 | `ARBITRAGE_REALTIME_PRIORITY_WALLETS` | `8` | priority count; must be `<10` |
 | `ARBITRAGE_REALTIME_COALESCE_WINDOW` | `1s` | per-wallet REST coalescing |
 | `ARBITRAGE_REALTIME_COALESCE_MAX_FILLS` | `50` | max fill hints per REST batch |
-| `ARBITRAGE_REALTIME_REST_CONCURRENCY` | `2` | enrichment/gap worker concurrency |
+| `ARBITRAGE_REALTIME_REST_CONCURRENCY` | `2` | enrichment worker concurrency |
 | `ARBITRAGE_REALTIME_REST_WEIGHT_BUDGET` | `900` | per-minute REST weight budget below 1200 |
-| `ARBITRAGE_REALTIME_GAP_LOOKBACK` | `6h` | max gap backfill |
-| `ARBITRAGE_REALTIME_FILL_REST_OVERLAP` | `2m` | query overlap around cursor/hint |
+| `ARBITRAGE_REALTIME_FILL_REST_OVERLAP` | `2m` | query overlap around a live fill hint |
 | `ARBITRAGE_WS_SUBSCRIPTION_WARN` | `900` | warn counter threshold |
 | `ARBITRAGE_WS_SUBSCRIPTION_MAX` | `1000` | hard limit |
 | `ARBITRAGE_TRADES_COIN_CAP` | `300` | existing `DefaultMaxCoins`; may remain code constant |
+
+Removed in v1.1:
+
+- `ARBITRAGE_REALTIME_FILL_NOTIFY_ENABLED`
+- `ARBITRAGE_REALTIME_GAP_LOOKBACK`
 
 Startup validation:
 
@@ -306,8 +312,8 @@ Startup validation:
 - `F=2` (`userFills`, `orderUpdates`).
 - `N + 2P < 1000`.
 - `WARN < MAX <= 1000`.
-- invalid config while realtime enabled: fail startup with structured error; never start with a partial/silent subscription set.
-- invalid config while realtime disabled: start normally and log that realtime is off.
+- Invalid realtime config fails startup with a structured error.
+- If Telegram bot credentials are missing, the notifier does not start and startup logs a warning; the rest of the app still starts.
 
 ## 12. Error handling and observability
 
@@ -320,8 +326,8 @@ Required counters/log fields:
 - `trades_frames`, `trades_fill_hints`
 - `fills_matched`, `fills_enriched`, `fills_dropped`, `fills_deduped`
 - `rest_queue_depth`, `rest_weight_used_1m`, `rest_429`
-- `gap_backfills`, `gap_backfill_failures`
 - `last_trade_at`, `last_fill_processed_at`
+- `userfills_snapshots_ignored`
 
 Logs must not contain full wallet addresses beyond the existing shortened/structured convention; no secrets.
 
@@ -334,43 +340,52 @@ Logs must not contain full wallet addresses beyond the existing shortened/struct
 - Subscription budget calculator: `N`, `P`, `F`, warn/hard limit.
 - Ack/error state machine: no `Live` without ack.
 - Coalescer: one REST job per wallet batch; no drop on bucket expiry.
+- `userFills` with `isSnapshot=true` emits no fill to sinks; live frame still emits.
+- Matcher startup performs no historical REST query.
+- Matcher live batch dispatches exactly the hinted fill; no cursor read/write.
 
 ### Integration (test DB + fake Telegram sender/WS)
 
 - 50 watched wallets: public trade frames produce one outbox row per user/fill; no per-user subscription.
 - Buyer and seller both watched: two targets; self-trade one target.
 - Priority wallet: order update and fill; non-priority: fill only.
+- Follow after matcher start: only fills observed after the follow produce outbox rows.
+- Restart with existing follow: no outbox rows for fills that happened while the process was down.
+- `userFills` snapshot on subscribe/reconnect: no outbox rows.
 - REST 429: retries respect `retry_after`; no loss.
 - REST returns missing tid: bounded retry then counted drop; no incomplete message.
-- Crash between outbox insert and cursor update: replay produces no duplicate.
-- Cursor gap: fills from cursor to now delivered once.
 - Subscription near 1000: no new subscription; counter/log; existing feeds remain.
+- Migration `000047` up/down: table dropped and recreated.
 
-### Acceptance (Phase 3)
+### Acceptance (Phase 3 v1.1)
 
-- 50 simulated watched wallets: every fill produces exactly one notification without per-wallet user subscriptions.
+- 50 simulated watched wallets: every live fill produces exactly one notification without per-wallet user subscriptions.
+- No notification is produced for historical fills at startup or after restart.
+- Follow a wallet mid-run: only subsequent fills notify.
 - Near 1000 subscriptions: no extra subscription; warning/counter, no silent failure.
-- Close browser / restart process: fills during the gap are backfilled exactly once.
-- No production DB/env/migration touched in test.
+- Downtime gaps are not replayed; this is documented and accepted.
 
 ## 14. Rollout and rollback
 
-1. Implement behind `ARBITRAGE_REALTIME_FILL_NOTIFY_ENABLED=false`.
+1. Deploy v1.1 with realtime notify always on.
 2. Test DB + fake WS/REST/Telegram gates.
 3. Staging/test with a small priority group `P=2`.
 4. Human approves production enable; increase `P` stepwise only after counters are clean.
-5. Rollback: set flag false; keep `notify_fill_cursor` table dormant; no destructive down migration unless approved.
-6. Do not increase canary or change production config in this phase.
+5. Rollback: revert the v1.1 code/migration; there is no fill-notify runtime flag.
+6. Emergency stop: remove Telegram bot credentials and restart (notifier does not start).
 
-## 15. D6 resolution (human confirmed 2026-11-29)
+## 15. D6 resolution (updated 2026-12-02)
 
 1. Priority count: `8`.
 2. Priority ordering: active Telegram group alert first; then remaining notify-watched wallets by oldest follow/membership time; wallet address as final tie-breaker.
 3. Browser watchers: do not consume priority slots and do not create user-specific feeds outside the priority set.
-4. REST: `900` weight/min, concurrency `2`, gap lookback `6h`, fill overlap `2m`; honor `retry_after` on 429.
+4. REST: `900` weight/min, concurrency `2`, fill overlap `2m`; honor `retry_after` on 429.
 5. Coalescing: `1s` window, max `50` fills per REST job.
 6. Priority feeds: `userFills + orderUpdates`.
+7. No gap recovery, no cursor table, no historical replay.
+8. Realtime fill notify is always on; no master feature flag.
 
 ## 16. Version
 
-- v1.0 — Approved, 2026-11-29. Contract frozen; implementation still requires a separate Phase 3 work order.
+- v1.0 — Approved, 2026-11-29. Initial signed contract.
+- v1.1 — Approved, 2026-12-02. Always-on; remove feature flag, gap backfill, and `notify_fill_cursor`; ignore `userFills` snapshots; live-only delivery.

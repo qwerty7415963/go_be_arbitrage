@@ -1307,6 +1307,19 @@ change.
 | TG-U-14 | coalescing | 3 fills in 3s | 1 intent, summed size, weighted price |
 | TG-U-15 | dedup | same dedup key twice | one outbox row |
 | TG-U-20 | supervisor diff | enable/disable group | Retain/Release |
+| TG-U-21 | TP/SL close layout | close fill data + wallet/link | title `COIN SIDE`; full wallet is the only link; entry/exit/size/net/duration lines; no fee/Following/`Xem ví` |
+| TG-U-22 | group line | group `Alpha` vs `Following` | `Nhóm: Alpha` shown; `Following` omitted |
+| TG-U-23 | missing close fields | no entry/exit/duration | rendered as `—`, no raw `{placeholder}` |
+| TG-U-24 | close number formatting | net `-0.2668`, fee `0.00464`, size `116` | `-$0.27`, size `116`, no `-$-…` |
+| TG-U-25 | mapper close entry/net | close long/short fills | `net=closedPnl-fee`; entry derived from exit, size, side |
+| TG-U-26 | coalescer close totals | multiple close fills | merged size/price, `net=sum(closedPnl)-sum(fee)`, weighted entry; latest close time |
+| TG-U-27 | close duration from fill history | opener + partial/close fills in watcher snapshot | duration = close time - cycle open time; unknown opener => `—` |
+| TG-U-28 | common event layout | position opened, limit, close limit, canceled, TP set, SL set | action/coin/side title; group only when real; full wallet link; label-value rows; no `who`/`Following`/`Xem ví` |
+| TG-U-29 | order event rows | limit/close limit/canceled data | `Giá đặt`, `KL`, `Giá trị`, `Thời gian`; value = size × price |
+| TG-U-30 | TP/SL set rows | trigger + optional limit price | value = size × trigger; `Giá giới hạn` only when limit > 0 |
+| TG-U-31 | event missing values | missing price/size/time/link | `—` or omitted link; no raw `{placeholder}` |
+| TG-U-32 | event locale labels | VI/EN for 6 event kinds | same layout, localized titles and labels |
+| TG-U-33 | close regression | TP/SL close data | existing close layout/tests remain unchanged |
 
 #### Integration (//go:build integration)
 
@@ -1897,7 +1910,7 @@ BE localize error messages per Accept-Language (Method B). See plans/wallet-tabs
 | TG-I-01 | GroupStats freshness + win/loss counts | populated |
 | TG-I-02 | Positions wallet liquidation fields | populated |
 
-## Realtime Alert Delivery (Phase 3)
+## Realtime Alert Delivery (Phase 3, contract v1.1)
 
 ### Unit
 - RT-U1 SubscriptionBudget total calculation.
@@ -1905,12 +1918,21 @@ BE localize error messages per Accept-Language (Method B). See plans/wallet-tabs
 - RT-U3 FillKey includes venue/wallet/coin/tid/time.
 - RT-U4 SelectPriorityWallets tier + tie-break.
 - RT-U5 Coalescer no drop on bucket expiry.
+- RT-U6 `userFills` with `isSnapshot=true` emits no fill to sinks; live frame still emits (userfills_snapshots_ignored counter increments).
+- RT-U7 `orderUpdates` snapshot rows are filtered before notifier dispatch; live order updates still emit.
+- RT-U8 Matcher start performs no historical REST query and enables the tracker when constructed (no feature flag).
+- RT-U9 Live hinted fill batch dispatches exactly the hinted fill once; no cursor read/write.
+- RT-U10 Realtime config validation always runs with no fill-notify flag; invalid P>=10 or N+2P>=1000 fails startup.
+- RT-U11 Close duration is enriched from watcher fill history; public matcher records enriched fills into the snapshot without emitting duplicate events.
 
 ### Handler
-- RT-H1 GET /v1/admin/realtime/status returns 200 for admin.
+- RT-H1 GET /v1/admin/realtime/status returns 200 for admin and no gap counter fields.
 
 ### Integration
-- RT-I1 notify_fill_cursor migration up/down.
+- RT-I1 Migration 000047 up/down drops and recreates `notify_fill_cursor`.
+- RT-I2 Follow after matcher start: only fills observed after the follow produce outbox rows.
+- RT-I3 Restart with existing follow: no outbox rows for fills that happened while the process was down.
+- RT-I4 `userFills` snapshot on subscribe/reconnect produces no outbox rows.
 
 ## Phase 4 Metric Correctness
 

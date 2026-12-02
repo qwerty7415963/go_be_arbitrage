@@ -747,9 +747,142 @@ func (m *WatcherManager) emit(wallet, evtType string, data any, state Connection
 	}
 }
 
+// RecordFill updates the in-memory fill history without emitting events.
+// The public-trade matcher uses it so close notifications can derive the
+// position open time from the same snapshot the user-fill stream maintains.
+func (m *WatcherManager) RecordFill(wallet string, fill FillDTO) {
+	if m == nil {
+		return
+	}
+	m.mu.Lock()
+	w, ok := m.watchers[strings.ToLower(strings.TrimSpace(wallet))]
+	m.mu.Unlock()
+	if !ok {
+		return
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if fill.Tid != 0 {
+		for _, f := range w.snapshot.Fills {
+			if f.Tid == fill.Tid && strings.EqualFold(f.Coin, fill.Coin) {
+				return
+			}
+		}
+	}
+	w.snapshot.Fills = append([]FillDTO{fill}, w.snapshot.Fills...)
+	if len(w.snapshot.Fills) > 500 {
+		w.snapshot.Fills = w.snapshot.Fills[:500]
+	}
+}
+
+// CloseDurationForFill derives how long the position being closed was open.
+// It walks the snapshot backwards from the close fill to the fill that opened
+// the current position cycle. Unknown history returns false.
+func (m *WatcherManager) CloseDurationForFill(wallet string, close FillDTO) (int64, bool) {
+	if m == nil {
+		return 0, false
+	}
+	m.mu.Lock()
+	w, ok := m.watchers[strings.ToLower(strings.TrimSpace(wallet))]
+	m.mu.Unlock()
+	if !ok {
+		return 0, false
+	}
+	w.mu.Lock()
+	fills := append([]FillDTO(nil), w.snapshot.Fills...)
+	w.mu.Unlock()
+	return closeDurationSec(fills, close)
+}
+
+func closeDurationSec(fills []FillDTO, close FillDTO) (int64, bool) {
+	if close.Time.IsZero() {
+		return 0, false
+	}
+	before, ok := parseFloat(close.StartPosition)
+	if !ok {
+		dir := strings.ToLower(strings.TrimSpace(close.Dir))
+		switch {
+		case strings.Contains(dir, "long"):
+			before = 1
+		case strings.Contains(dir, "short"):
+			before = -1
+		default:
+			return 0, false
+		}
+	}
+	if before == 0 {
+		return 0, false
+	}
+	targetSign := 1
+	if before < 0 {
+		targetSign = -1
+	}
+	var openedAt time.Time
+	for _, f := range fills {
+		if !strings.EqualFold(strings.TrimSpace(f.Coin), strings.TrimSpace(close.Coin)) {
+			continue
+		}
+		if !fillBefore(f, close) {
+			continue
+		}
+		start, ok := parseFloat(f.StartPosition)
+		if !ok {
+			continue
+		}
+		delta, ok := signedFillSize(f)
+		if !ok {
+			continue
+		}
+		after := start + delta
+		if after == 0 {
+			continue
+		}
+		afterSign := 1
+		if after < 0 {
+			afterSign = -1
+		}
+		if afterSign != targetSign {
+			continue
+		}
+		startSign := 0
+		if start > 0 {
+			startSign = 1
+		} else if start < 0 {
+			startSign = -1
+		}
+		if startSign == targetSign {
+			continue
+		}
+		if f.Time.After(openedAt) {
+			openedAt = f.Time
+		}
+	}
+	if openedAt.IsZero() || openedAt.After(close.Time) {
+		return 0, false
+	}
+	return int64(close.Time.Sub(openedAt) / time.Second), true
+}
+
+func fillBefore(f, close FillDTO) bool {
+	if f.Time.Before(close.Time) {
+		return true
+	}
+	return f.Time.Equal(close.Time) && f.Tid < close.Tid
+}
+
+func signedFillSize(f FillDTO) (float64, bool) {
+	switch normalizeSideForOrder(f.Side) {
+	case "BUY":
+		return f.Size, true
+	case "SELL":
+		return -f.Size, true
+	}
+	return 0, false
+}
+
 // OnFill ingests one upstream fill (userFills WS): appends to the snapshot
 // buffer and emits wallet.fill.created + wallet.activity.created (when the
-// fill closes a cycle — best-effort via single-coin reconstruct) + state.
+// fill closes a cycle �?" best-effort via single-coin reconstruct) + state.
 func (m *WatcherManager) OnFill(wallet string, fill FillDTO) {
 	m.mu.Lock()
 	w, ok := m.watchers[strings.ToLower(strings.TrimSpace(wallet))]

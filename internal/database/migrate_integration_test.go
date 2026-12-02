@@ -164,6 +164,47 @@ func TestMigrate_Version(t *testing.T) {
 	}
 }
 
+// TestMigrate_000047_NotifyFillCursorUpDown verifies the v1.1 drop migration:
+// up removes the legacy cursor table, down recreates it, re-up removes it.
+func TestMigrate_000047_NotifyFillCursorUpDown(t *testing.T) {
+	url := setupMigrateTestDB(t)
+	if _, err := RunMigrate(url, []string{"up"}); err != nil {
+		t.Fatalf("migrate up: %v", err)
+	}
+
+	host, port := migrateEnv(t)
+	ctx := context.Background()
+	pool, err := pgxpool.New(ctx, fmt.Sprintf("postgres://test:test@%s:%s/%s?sslmode=disable", host, port, migrateTestDBName))
+	if err != nil {
+		t.Fatalf("connect to migrated db: %v", err)
+	}
+	defer pool.Close()
+
+	exists := func() bool {
+		var ok bool
+		if err := pool.QueryRow(ctx, "SELECT to_regclass('notify_fill_cursor') IS NOT NULL").Scan(&ok); err != nil {
+			t.Fatalf("check notify_fill_cursor: %v", err)
+		}
+		return ok
+	}
+
+	if exists() {
+		t.Fatal("notify_fill_cursor should be dropped after up")
+	}
+	if _, err := RunMigrate(url, []string{"down", "1"}); err != nil {
+		t.Fatalf("migrate down 000047: %v", err)
+	}
+	if !exists() {
+		t.Fatal("notify_fill_cursor should be recreated by down")
+	}
+	if _, err := RunMigrate(url, []string{"up"}); err != nil {
+		t.Fatalf("migrate up after down: %v", err)
+	}
+	if exists() {
+		t.Fatal("notify_fill_cursor should be dropped again after re-up")
+	}
+}
+
 // MIG-02: down rolls back the last migration (and older ones), up re-applies
 func TestMigrate_Down(t *testing.T) {
 	url := setupMigrateTestDB(t)

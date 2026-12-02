@@ -3,6 +3,7 @@ package notify
 import (
 	"encoding/json"
 	"fmt"
+	"math"
 	"reflect"
 	"strings"
 	"time"
@@ -186,20 +187,34 @@ func mapFill(wallet string, ev trader.WalletEvent) (Intent, bool) {
 	dir := strings.TrimSpace(f.Dir)
 	lower := strings.ToLower(dir)
 	data := map[string]any{
-		"coin":       strings.ToUpper(strings.TrimSpace(f.Coin)),
-		"side":       strings.ToUpper(strings.TrimSpace(f.Side)),
-		"size":       f.Size,
-		"price":      f.Price,
-		"notional":   f.Size * f.Price,
-		"closed_pnl": f.ClosedPnl,
-		"pnl":        f.ClosedPnl,
-		"net":        f.ClosedPnl,
-		"fee":        f.Fee,
-		"fees":       f.Fee,
-		"tid":        f.Tid,
-		"dir":        dir,
-		"time":       f.Time,
-		"timestamp":  f.Time,
+		"coin":           strings.ToUpper(strings.TrimSpace(f.Coin)),
+		"side":           strings.ToUpper(strings.TrimSpace(f.Side)),
+		"size":           f.Size,
+		"price":          f.Price,
+		"exit":           f.Price,
+		"notional":       f.Size * f.Price,
+		"closed_pnl":     f.ClosedPnl,
+		"pnl":            f.ClosedPnl,
+		"net":            f.ClosedPnl - f.Fee,
+		"fee":            f.Fee,
+		"fees":           f.Fee,
+		"tid":            f.Tid,
+		"dir":            dir,
+		"start_position": f.StartPosition,
+		"time":           f.Time,
+		"timestamp":      f.Time,
+	}
+	if strings.HasPrefix(lower, "close") && f.Size > 0 {
+		var entry float64
+		switch {
+		case strings.EqualFold(f.Side, "SELL"):
+			entry = f.Price - f.ClosedPnl/f.Size
+		case strings.EqualFold(f.Side, "BUY"):
+			entry = f.Price + f.ClosedPnl/f.Size
+		}
+		if entry > 0 && !math.IsNaN(entry) && !math.IsInf(entry, 0) {
+			data["entry"] = entry
+		}
 	}
 	if strings.HasPrefix(lower, "open") {
 		return Intent{Kind: "position_opened", DedupKey: fmt.Sprintf("user:%s:fill:%d", ev.UserID, f.Tid), Data: data, Wallet: wallet, UserID: ev.UserID}, true

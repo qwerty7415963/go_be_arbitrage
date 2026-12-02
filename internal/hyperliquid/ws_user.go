@@ -38,11 +38,14 @@ type WsUserFundingsMsg struct {
 	Fundings   []WsUserFundingMsg `json:"fundings"`
 }
 
-// WsOrderUpdate is one order state on the orderUpdates channel.
+// WsOrderUpdate is one order state on the orderUpdates channel. IsSnapshot
+// marks historical bootstrap rows (upstream sends none today) so the stream
+// can drop them before notifier dispatch.
 type WsOrderUpdate struct {
 	Order           OpenOrder `json:"order"`
 	Status          string    `json:"status"`
 	StatusTimestamp int64     `json:"statusTimestamp"`
+	IsSnapshot      bool      `json:"isSnapshot"`
 }
 
 // WsLedgerMsg is the userNonFundingLedgerUpdates payload.

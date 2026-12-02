@@ -26,8 +26,6 @@ type Status struct {
 	RestQueueDepth              int      `json:"rest_queue_depth"`
 	RestWeightUsed1m            int      `json:"rest_weight_used_1m"`
 	Rest429Total                int64    `json:"rest_429_total"`
-	GapBackfillsTotal           int64    `json:"gap_backfills_total"`
-	GapBackfillFailuresTotal    int64    `json:"gap_backfill_failures_total"`
 	FailedCoinSubscriptions     []string `json:"failed_coin_subscriptions"`
 	FailedPriorityWallets       []string `json:"failed_priority_wallets"`
 }

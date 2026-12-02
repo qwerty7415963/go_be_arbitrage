@@ -330,7 +330,7 @@ func New(cfg *config.Config) (*App, error) {
 
 	// Notify (contract v1.4 phase C)
 	notifySupervisor = notify.NewSupervisor(watcherManager, telegramService, notifyRepo)
-	notifyDispatcher = notify.NewDispatcher(notifyRepo, cfg.Telegram.AppPublicURL)
+	notifyDispatcher = notify.NewDispatcher(notifyRepo, cfg.Telegram.AppPublicURL, watcherManager)
 	var notifySender *telegram.Sender
 	if telegramBot != nil {
 		notifySender = telegram.NewSender(cfg.Telegram.BotToken)
@@ -352,13 +352,12 @@ func New(cfg *config.Config) (*App, error) {
 	)
 
 	realtimeTracker := realtime.NewTracker()
-	realtimeTracker.Enabled = cfg.Realtime.FillNotifyEnabled
 	realtimeTracker.SubscriptionWarn = cfg.Realtime.WSSubscriptionWarn
 	realtimeTracker.SubscriptionLimit = cfg.Realtime.WSSubscriptionMax
 	realtimeHandler := realtime.NewHandler(realtimeTracker)
 
 	var realtimeMatcher *realtime.Matcher
-	if cfg.Realtime.FillNotifyEnabled && hlLive != nil && notifyDispatcher != nil {
+	if hlLive != nil && notifyDispatcher != nil && telegramBot != nil {
 		realtimeMatcher = realtime.NewMatcher(cfg.Realtime, hlLive, notifyRepo, notifyDispatcher, realtimeTracker, watcherManager, wsStream)
 		if wsStream != nil {
 			wsStream.SetOnFills(func(fills []hyperliquid.WSTradeFill) {
@@ -366,7 +365,10 @@ func New(cfg *config.Config) (*App, error) {
 				realtimeMatcher.Submit(fills)
 			})
 		}
+	} else if telegramBot == nil {
+		log.Warn("realtime fill notifier disabled: missing telegram bot credentials")
 	}
+	realtimeTracker.Enabled = realtimeMatcher != nil
 	httpServer := httpserver.New(cfg, log)
 	httpServer.SetupPublicRoutes(healthHandler, instrumentHandler, marketHandler, orderbookHandler, unifiedHandler, authService, authHandler, web3Handler, fundingArbitrageHandler, opportunityHandler, traderHandler, traderGroupHandler, traderFollowHandler, telegramHandler, assetLogoHandler)
 	httpServer.SetupAdminRoutes(venueHandler, instrumentHandler, marketHandler, orderbookHandler, storageHandler, authService, strategyHandler, riskHandler, executionHandler, reconciliationHandler, traderHandler, appSettingsHandler, assetLogoHandler, realtimeHandler)

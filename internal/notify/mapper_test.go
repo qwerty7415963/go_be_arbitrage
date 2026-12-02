@@ -55,18 +55,47 @@ func TestMapper_PositionOpened(t *testing.T) {
 }
 
 func TestMapper_PositionClosedTP(t *testing.T) {
-	ev := trader.WalletEvent{Type: trader.EvtFillCreated, Wallet: "0xabc", Data: trader.FillDTO{Coin: "ETH", Side: "SELL", Dir: "Close Long", Size: 2, Price: 55, ClosedPnl: 10, Tid: 11}}
+	ev := trader.WalletEvent{Type: trader.EvtFillCreated, Wallet: "0xabc", Data: trader.FillDTO{Coin: "ETH", Side: "SELL", Dir: "Close Long", Size: 2, Price: 55, ClosedPnl: 10, Fee: 1, Tid: 11, StartPosition: "2"}}
 	it, ok := MapWalletEvent(ev)
 	if !ok || it.Kind != "position_closed" {
 		t.Fatalf("got %+v", it)
 	}
+	if got := toFloatAny(it.Data["net"]); got != 9 {
+		t.Fatalf("net=%v want 9", got)
+	}
+	if got := toFloatAny(it.Data["entry"]); got != 50 {
+		t.Fatalf("entry=%v want 50", got)
+	}
+	if got := toFloatAny(it.Data["exit"]); got != 55 {
+		t.Fatalf("exit=%v want 55", got)
+	}
+	if got, _ := it.Data["start_position"].(string); got != "2" {
+		t.Fatalf("start_position=%v want 2", it.Data["start_position"])
+	}
 }
 
 func TestMapper_PositionClosedSL(t *testing.T) {
-	ev := trader.WalletEvent{Type: trader.EvtFillCreated, Wallet: "0xabc", Data: trader.FillDTO{Coin: "ETH", Side: "SELL", Dir: "Close Long", Size: 2, Price: 45, ClosedPnl: -5, Tid: 12}}
+	ev := trader.WalletEvent{Type: trader.EvtFillCreated, Wallet: "0xabc", Data: trader.FillDTO{Coin: "ETH", Side: "SELL", Dir: "Close Long", Size: 2, Price: 45, ClosedPnl: -5, Fee: 0.5, Tid: 12}}
 	it, ok := MapWalletEvent(ev)
 	if !ok || it.Kind != "position_closed" {
 		t.Fatalf("got %+v", it)
+	}
+	if got := toFloatAny(it.Data["net"]); got != -5.5 {
+		t.Fatalf("net=%v want -5.5", got)
+	}
+	if got := toFloatAny(it.Data["entry"]); got != 47.5 {
+		t.Fatalf("entry=%v want 47.5", got)
+	}
+}
+
+func TestMapper_PositionClosedShortEntry(t *testing.T) {
+	ev := trader.WalletEvent{Type: trader.EvtFillCreated, Wallet: "0xabc", Data: trader.FillDTO{Coin: "ETH", Side: "BUY", Dir: "Close Short", Size: 2, Price: 45, ClosedPnl: 10, Tid: 13}}
+	it, ok := MapWalletEvent(ev)
+	if !ok || it.Kind != "position_closed" {
+		t.Fatalf("got %+v", it)
+	}
+	if got := toFloatAny(it.Data["entry"]); got != 50 {
+		t.Fatalf("entry=%v want 50", got)
 	}
 }
 

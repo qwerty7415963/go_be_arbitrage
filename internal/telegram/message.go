@@ -2,8 +2,10 @@ package telegram
 
 import (
 	"fmt"
+	"math"
 	"reflect"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -24,37 +26,13 @@ const (
 var placeholderRe = regexp.MustCompile(`\{[^}]+\}`)
 
 var templates = map[string]map[Locale]string{
-	MsgLimitPlaced: {
-		LocaleVI: "🟢 <b>ĐẶT LỆNH LIMIT</b> tại <i>{group}</i>\n{who}\n{COIN} {SIDE} đặt {size} @ ${price}\nGiá trị ≈ ${notional} lúc {HH:MM DD/MM}\n<a href=\"{link}\">Xem ví →</a>",
-		LocaleEN: "🟢 <b>LIMIT ORDER PLACED</b> in <i>{group}</i>\n{who}\n{COIN} {SIDE} placed {size} @ ${price}\nValue ≈ ${notional} at {HH:MM DD/MM}\n<a href=\"{link}\">View wallet →</a>",
-	},
-	MsgCloseLimitPlaced: {
-		LocaleVI: "🟢 <b>ĐẶT LỆNH ĐÓNG</b> tại <i>{group}</i>\n{who}\n{COIN} {SIDE} đóng {size} @ ${price}\nGiá trị ≈ ${notional} lúc {HH:MM DD/MM}\n<a href=\"{link}\">Xem ví →</a>",
-		LocaleEN: "🟢 <b>CLOSE ORDER PLACED</b> in <i>{group}</i>\n{who}\n{COIN} {SIDE} closing {size} @ ${price}\nValue ≈ ${notional} at {HH:MM DD/MM}\n<a href=\"{link}\">View wallet →</a>",
-	},
-	MsgOrderCanceled: {
-		LocaleVI: "🔴 <b>HỦY LỆNH</b> tại <i>{group}</i>\n{who}\n{COIN} lệnh {size} @ ${price} đã hủy\n{HH:MM DD/MM} <a href=\"{link}\">Xem ví →</a>",
-		LocaleEN: "🔴 <b>ORDER CANCELED</b> in <i>{group}</i>\n{who}\n{COIN} order {size} @ ${price} canceled\n{HH:MM DD/MM} <a href=\"{link}\">View wallet →</a>",
-	},
-	MsgPositionOpened: {
-		LocaleVI: "🔵 <b>MỞ VỊ THẾ</b> tại <i>{group}</i>\n{who}\n{COIN} {SIDE} mở {size} @ ${price}\nGiá trị ≈ ${notional} lúc {HH:MM DD/MM}\n<a href=\"{link}\">Xem ví →</a>",
-		LocaleEN: "🔵 <b>POSITION OPENED</b> in <i>{group}</i>\n{who}\n{COIN} {SIDE} opened {size} @ ${price}\nValue ≈ ${notional} at {HH:MM DD/MM}\n<a href=\"{link}\">View wallet →</a>",
-	},
 	MsgTakeProfit: {
-		LocaleVI: "✅ <b>CHỐT LỜI</b> tại <i>{group}</i>\n{who}\n{COIN} {SIDE} {size}\nVào ${entry} → Ra ${exit}\nPnL ròng <b>+${net}</b> (phí ${fees})\nGiờ {duration} <a href=\"{link}\">Xem ví →</a>",
-		LocaleEN: "✅ <b>TAKE PROFIT</b> in <i>{group}</i>\n{who}\n{COIN} {SIDE} {size}\nEntry ${entry} → Exit ${exit}\nNet PnL <b>+${net}</b> (fees ${fees})\nDuration {duration} <a href=\"{link}\">View wallet →</a>",
+		LocaleVI: "✅ <b>CHỐT LỜI</b> — {COIN} {SIDE}\n{group_line}<a href=\"{link}\">{wallet}</a>\nGiá vào: {entry}\nGiá ra: {exit}\nKL: {size} · PnL ròng: <b>{net}</b>\nThời gian: {duration}",
+		LocaleEN: "✅ <b>TAKE PROFIT</b> — {COIN} {SIDE}\n{group_line}<a href=\"{link}\">{wallet}</a>\nEntry: {entry}\nExit: {exit}\nSize: {size} · Net PnL: <b>{net}</b>\nDuration: {duration}",
 	},
 	MsgStopLoss: {
-		LocaleVI: "❌ <b>CẮT LỖ</b> tại <i>{group}</i>\n{who}\n{COIN} {SIDE} {size}\nVào ${entry} → Ra ${exit}\nPnL ròng <b>-${net}</b> (phí ${fees})\nGiờ {duration} <a href=\"{link}\">Xem ví →</a>",
-		LocaleEN: "❌ <b>STOP LOSS</b> in <i>{group}</i>\n{who}\n{COIN} {SIDE} {size}\nEntry ${entry} → Exit ${exit}\nNet PnL <b>-${net}</b> (fees ${fees})\nDuration {duration} <a href=\"{link}\">View wallet →</a>",
-	},
-	MsgTPPlaced: {
-		LocaleVI: "🎯 <b>ĐẶT CHỐT LỜI (TP)</b> tại <i>{group}</i>\n{who}\n{COIN} {SIDE} đặt TP ${trigger} (mark ${mark})",
-		LocaleEN: "🎯 <b>TAKE PROFIT SET</b> in <i>{group}</i>\n{who}\n{COIN} {SIDE} TP ${trigger} (mark ${mark})",
-	},
-	MsgSLPlaced: {
-		LocaleVI: "🛡️ <b>ĐẶT CẮT LỖ (SL)</b> tại <i>{group}</i>\n{who}\n{COIN} {SIDE} đặt SL ${trigger} (mark ${mark})",
-		LocaleEN: "🛡️ <b>STOP LOSS SET</b> in <i>{group}</i>\n{who}\n{COIN} {SIDE} SL ${trigger} (mark ${mark})",
+		LocaleVI: "❌ <b>CẮT LỖ</b> — {COIN} {SIDE}\n{group_line}<a href=\"{link}\">{wallet}</a>\nGiá vào: {entry}\nGiá ra: {exit}\nKL: {size} · PnL ròng: <b>{net}</b>\nThời gian: {duration}",
+		LocaleEN: "❌ <b>STOP LOSS</b> — {COIN} {SIDE}\n{group_line}<a href=\"{link}\">{wallet}</a>\nEntry: {entry}\nExit: {exit}\nSize: {size} · Net PnL: <b>{net}</b>\nDuration: {duration}",
 	},
 }
 
@@ -102,6 +80,10 @@ func toMap(data interface{}) map[string]string {
 	}
 	if m, ok := data.(map[string]interface{}); ok {
 		for k, v := range m {
+			if t, ok := v.(time.Time); ok {
+				out[k] = t.Format(time.RFC3339Nano)
+				continue
+			}
 			out[k] = fmt.Sprintf("%v", v)
 		}
 		return out
@@ -122,10 +104,18 @@ func toMap(data interface{}) map[string]string {
 		switch val.Kind() {
 		case reflect.Pointer:
 			if !val.IsNil() {
-				str = fmt.Sprintf("%v", val.Elem().Interface())
+				if t, ok := val.Elem().Interface().(time.Time); ok {
+					str = t.Format(time.RFC3339Nano)
+				} else {
+					str = fmt.Sprintf("%v", val.Elem().Interface())
+				}
 			}
 		default:
-			str = fmt.Sprintf("%v", val.Interface())
+			if t, ok := val.Interface().(time.Time); ok {
+				str = t.Format(time.RFC3339Nano)
+			} else {
+				str = fmt.Sprintf("%v", val.Interface())
+			}
 		}
 		out[name] = str
 		out[strings.ToLower(name)] = str
@@ -198,6 +188,177 @@ func lookup(data map[string]string, placeholder string) string {
 	return ""
 }
 
+const missingValue = "—"
+
+func parseFloatValue(raw string) (float64, bool) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" || raw == missingValue {
+		return 0, false
+	}
+	raw = strings.TrimPrefix(raw, "$")
+	raw = strings.ReplaceAll(raw, ",", "")
+	v, err := strconv.ParseFloat(raw, 64)
+	if err != nil || math.IsNaN(v) || math.IsInf(v, 0) {
+		return 0, false
+	}
+	return v, true
+}
+
+func trimZeros(s string) string {
+	if strings.Contains(s, ".") {
+		s = strings.TrimRight(s, "0")
+		s = strings.TrimRight(s, ".")
+	}
+	if s == "" || s == "-" {
+		return "0"
+	}
+	return s
+}
+
+func groupIntegers(s string) string {
+	neg := strings.HasPrefix(s, "-")
+	if neg {
+		s = s[1:]
+	}
+	intPart, frac, hasFrac := strings.Cut(s, ".")
+	for i := len(intPart) - 3; i > 0; i -= 3 {
+		intPart = intPart[:i] + "," + intPart[i:]
+	}
+	out := intPart
+	if hasFrac && frac != "" {
+		out += "." + frac
+	}
+	if neg {
+		out = "-" + out
+	}
+	return out
+}
+
+func formatGroupedFixed(v float64, decimals int) string {
+	return groupIntegers(strconv.FormatFloat(v, 'f', decimals, 64))
+}
+
+func formatGroupedTrimmed(v float64, decimals int) string {
+	s := trimZeros(strconv.FormatFloat(v, 'f', decimals, 64))
+	return groupIntegers(s)
+}
+
+func formatPriceValue(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" || raw == missingValue {
+		return missingValue
+	}
+	if strings.Contains(raw, "$") {
+		return raw
+	}
+	v, ok := parseFloatValue(raw)
+	if !ok {
+		return missingValue
+	}
+	sign := ""
+	if v < 0 {
+		sign = "-"
+		v = -v
+	}
+	var s string
+	switch {
+	case v >= 1000:
+		s = formatGroupedFixed(v, 2)
+	case v >= 1:
+		s = strconv.FormatFloat(v, 'f', 2, 64)
+	case v >= 0.01:
+		s = strconv.FormatFloat(v, 'f', 4, 64)
+	case v == 0:
+		s = "0.00"
+	default:
+		log := math.Floor(math.Log10(v))
+		decimals := int(math.Min(math.Max(0, 6-log-1), 20))
+		s = trimZeros(strconv.FormatFloat(v, 'f', decimals, 64))
+	}
+	return sign + "$" + s
+}
+
+func formatSignedUSDValue(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" || raw == missingValue {
+		return missingValue
+	}
+	if strings.Contains(raw, "$") {
+		return raw
+	}
+	v, ok := parseFloatValue(raw)
+	if !ok {
+		return missingValue
+	}
+	sign := "+"
+	if v < 0 {
+		sign = "-"
+		v = -v
+	}
+	return sign + "$" + formatGroupedTrimmed(v, 2)
+}
+
+func formatSizeValue(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" || raw == missingValue {
+		return missingValue
+	}
+	v, ok := parseFloatValue(raw)
+	if !ok {
+		return raw
+	}
+	return formatGroupedTrimmed(v, 4)
+}
+
+func formatDurationValue(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" || raw == missingValue {
+		return missingValue
+	}
+	v, err := strconv.ParseFloat(raw, 64)
+	if err != nil {
+		return raw
+	}
+	if math.IsNaN(v) || math.IsInf(v, 0) || v < 0 {
+		return missingValue
+	}
+	total := int64(v)
+	days := total / 86400
+	hours := (total % 86400) / 3600
+	minutes := (total % 3600) / 60
+	if days > 0 {
+		return fmt.Sprintf("%dd %dh", days, hours)
+	}
+	if hours > 0 {
+		return fmt.Sprintf("%dh %dm", hours, minutes)
+	}
+	if minutes > 0 {
+		return fmt.Sprintf("%dm", minutes)
+	}
+	return fmt.Sprintf("%ds", total)
+}
+
+func formatCloseMessageData(m map[string]string) map[string]string {
+	out := make(map[string]string, len(m)+5)
+	for k, v := range m {
+		out[k] = v
+	}
+	out["entry"] = formatPriceValue(lookup(m, "entry"))
+	out["exit"] = formatPriceValue(lookup(m, "exit"))
+	out["size"] = formatSizeValue(lookup(m, "size"))
+	out["net"] = formatSignedUSDValue(lookup(m, "net"))
+	out["duration"] = formatDurationValue(lookup(m, "duration"))
+	return out
+}
+
+func groupLine(m map[string]string, locale Locale) string {
+	group := formatGroupText(lookup(m, "group"), locale)
+	if group == "" {
+		return ""
+	}
+	return group + "\n"
+}
+
 func RenderMessage(args ...interface{}) string {
 	// parse locale/kind/data
 	locale := LocaleVI
@@ -223,10 +384,9 @@ func RenderMessage(args ...interface{}) string {
 	if !locale.IsValid() {
 		locale = LocaleVI
 	}
+	m := toMap(data)
 	nk := normalizeKind(kind)
-	// position_closed: choose template by pnl sign
 	if nk == MsgPositionClosed {
-		m := toMap(data)
 		netVal := lookup(m, "net")
 		if netVal == "" {
 			netVal = lookup(m, "pnl")
@@ -237,13 +397,10 @@ func RenderMessage(args ...interface{}) string {
 			nk = MsgTakeProfit
 		}
 	}
-	tplMap, ok := templates[nk]
-	if !ok {
-		// try direct
-		if t, ok2 := templates[kind]; ok2 {
-			tplMap = t
-		}
+	if isEventViewKind(nk) {
+		return renderEventMessage(nk, locale, m)
 	}
+	tplMap := templates[nk]
 	if tplMap == nil {
 		return ""
 	}
@@ -251,9 +408,12 @@ func RenderMessage(args ...interface{}) string {
 	if !ok {
 		tpl = tplMap[LocaleVI]
 	}
-	m := toMap(data)
+	m = formatCloseMessageData(m)
 	return placeholderRe.ReplaceAllStringFunc(tpl, func(ph string) string {
 		key := strings.Trim(ph, "{}")
+		if key == "group_line" {
+			return groupLine(m, locale)
+		}
 		if strings.TrimSpace(key) == "HH:MM DD/MM" {
 			return resolveMessageTime(m).Format("15:04 02/01")
 		}
@@ -266,15 +426,8 @@ func RenderMessage(args ...interface{}) string {
 }
 
 func resolveMessageTime(m map[string]string) time.Time {
-	for _, k := range []string{"time", "Time", "timestamp", "Timestamp", "occurred_at", "at", "datetime", "Datetime"} {
-		if v, ok := m[k]; ok && strings.TrimSpace(v) != "" {
-			v = strings.TrimSpace(v)
-			for _, layout := range []string{"15:04 02/01", time.RFC3339, "2006-01-02T15:04:05Z07:00", "2006-01-02 15:04:05", "02/01 15:04"} {
-				if t, err := time.Parse(layout, v); err == nil {
-					return t
-				}
-			}
-		}
+	if t, ok := parseMessageTime(m); ok {
+		return t
 	}
 	return time.Now()
 }
