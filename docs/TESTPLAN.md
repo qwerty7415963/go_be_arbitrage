@@ -1759,7 +1759,7 @@ Endpoint: GET /v1/traders/{wallet}/positions?venue=hyperliquid&sort=coin&dir=asc
 
 ### 19.30 Overview performance (contract v2.4)
 
-Endpoint: GET /v1/traders/overview (summary + buckets, no series) and GET /v1/traders/overview/series.
+Endpoint: GET /v1/traders/overview (summary + buckets, no series) and GET /v1/traders/overview/series. Fixed view: 30D, realized_pnl, 30 series days; only `venue` is accepted. Legacy `period`/`pnl_metric`/`series_days` params are ignored.
 
 #### Handler
 | ID | Case | Expected |
@@ -1773,7 +1773,7 @@ Endpoint: GET /v1/traders/overview (summary + buckets, no series) and GET /v1/tr
 |----|------|----------|
 | OV24-S-01 | TestOverview_SWRCache | stale-while-revalidate returns stale + refresh |
 | OV24-S-02 | TestOverview_Singleflight | concurrent calls single-flight |
-| OV24-S-03 | TestOverview_Warm | warm populates 8 keys |
+| OV24-S-03 | TestOverview_Warm | warm populates the single venue key |
 
 #### E2E
 | ID | Case | Expected |
@@ -1781,7 +1781,7 @@ Endpoint: GET /v1/traders/overview (summary + buckets, no series) and GET /v1/tr
 | OV24-E-01 | TestE2E_Overview_Shape | /overview shape without series |
 
 ### 19.31 Overview snapshots (contract v2.5)
-Table: trader_overview_snapshots (venue_id, period, pnl_metric, computed_at, payload JSONB), PK 3 cols.
+Table: trader_overview_snapshots (venue_id, period, pnl_metric, computed_at, payload JSONB), PK 3 cols. Only the fixed row (period=30D, pnl_metric=realized_pnl) is written; migration 000049 prunes the rest.
 
 #### Repository
 | ID | Case | Expected |
@@ -1805,6 +1805,7 @@ Table: trader_overview_snapshots (venue_id, period, pnl_metric, computed_at, pay
 | ID | Case | Expected |
 |----|------|----------|
 | OV25-E-01 | TestE2E_TraderOverview | overview shape unchanged |
+| OV25-E-02 | TestE2E_TraderOverview | legacy period/pnl_metric/series_days params ignored (200) |
 
 ### 19.32 Precomputed read model for bucket detail (contract v2.6)
 

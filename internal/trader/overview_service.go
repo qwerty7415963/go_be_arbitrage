@@ -3,7 +3,6 @@ package trader
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"strings"
 	"time"
 
@@ -12,33 +11,23 @@ import (
 	"github.com/qwerty7415963/go_be_arbitrage/internal/domain"
 )
 
+// The overview page exposes a single fixed view: last 30 days on realized PnL.
+const (
+	overviewPeriod     = Period30D
+	overviewPnlMetric  = "realized_pnl"
+	overviewSeriesDays = 30
+)
+
 // Overview returns the Trader Overview aggregate (summary + buckets, no series).
-func (s *Service) Overview(ctx context.Context, venueCode, period, pnlMetric string, seriesDays int) (*TraderOverview, error) {
+func (s *Service) Overview(ctx context.Context, venueCode string) (*TraderOverview, error) {
 	venue := strings.ToLower(strings.TrimSpace(venueCode))
 	if venue == "" {
 		venue = DefaultVenue
 	}
-	period = strings.ToUpper(strings.TrimSpace(period))
-	if period == "" {
-		period = Period30D
-	}
-	switch period {
-	case Period1D, Period7D, Period30D, PeriodALL:
-	default:
-		return nil, domain.NewError(domain.ErrCodeInvalidFilter, "invalid period")
-	}
-	pnlMetric = strings.ToLower(strings.TrimSpace(pnlMetric))
-	if pnlMetric == "" {
-		pnlMetric = "realized_pnl"
-	}
-	if pnlMetric != "pnl" && pnlMetric != "realized_pnl" {
-		return nil, domain.NewError(domain.ErrCodeInvalidFilter, "invalid pnl_metric")
-	}
-	if seriesDays < 7 || seriesDays > 90 {
-		return nil, domain.NewError(domain.ErrCodeInvalidFilter, "series_days must be 7..90")
-	}
-
-	cacheKey := fmt.Sprintf("%s|%s|%s|%d", venue, period, pnlMetric, seriesDays)
+	period := overviewPeriod
+	pnlMetric := overviewPnlMetric
+	seriesDays := overviewSeriesDays
+	cacheKey := venue
 
 	s.overviewMu.Lock()
 	c, ok := s.overviewCache[cacheKey]
@@ -68,7 +57,7 @@ func (s *Service) Overview(ctx context.Context, venueCode, period, pnlMetric str
 						vid, verr := s.repo.VenueIDByCode(context.Background(), venue)
 						if verr == nil && vid != uuid.Nil {
 							if payload, merr := json.Marshal(res); merr == nil {
-								_ = s.repo.UpsertOverviewSnapshot(context.Background(), vid, period, pnlMetric, payload, time.Now().UTC())
+								_ = s.repo.UpsertOverviewSnapshot(context.Background(), vid, payload, time.Now().UTC())
 							}
 						}
 					} else {
@@ -93,7 +82,7 @@ func (s *Service) Overview(ctx context.Context, venueCode, period, pnlMetric str
 	// L2 snapshot lookup
 	venueID, _ := s.repo.VenueIDByCode(ctx, venue)
 	if venueID != uuid.Nil {
-		snap, serr := s.repo.GetOverviewSnapshot(ctx, venueID, period, pnlMetric)
+		snap, serr := s.repo.GetOverviewSnapshot(ctx, venueID)
 		if serr == nil && snap != nil {
 			threshold := time.Now().Add(-45 * time.Minute)
 			if snap.ComputedAt.After(threshold) {
@@ -129,7 +118,7 @@ func (s *Service) Overview(ctx context.Context, venueCode, period, pnlMetric str
 	}
 	if venueID != uuid.Nil {
 		if payload, merr := json.Marshal(res); merr == nil {
-			_ = s.repo.UpsertOverviewSnapshot(ctx, venueID, period, pnlMetric, payload, time.Now().UTC())
+			_ = s.repo.UpsertOverviewSnapshot(ctx, venueID, payload, time.Now().UTC())
 		}
 	}
 
@@ -141,30 +130,14 @@ func (s *Service) Overview(ctx context.Context, venueCode, period, pnlMetric str
 }
 
 // OverviewSeries returns the daily series for the overview.
-func (s *Service) OverviewSeries(ctx context.Context, venueCode, period, pnlMetric string, seriesDays int) (*OverviewSeries, error) {
+func (s *Service) OverviewSeries(ctx context.Context, venueCode string) (*OverviewSeries, error) {
 	venue := strings.ToLower(strings.TrimSpace(venueCode))
 	if venue == "" {
 		venue = DefaultVenue
 	}
-	period = strings.ToUpper(strings.TrimSpace(period))
-	if period == "" {
-		period = Period30D
-	}
-	switch period {
-	case Period1D, Period7D, Period30D, PeriodALL:
-	default:
-		return nil, domain.NewError(domain.ErrCodeInvalidFilter, "invalid period")
-	}
-	pnlMetric = strings.ToLower(strings.TrimSpace(pnlMetric))
-	if pnlMetric == "" {
-		pnlMetric = "realized_pnl"
-	}
-	if pnlMetric != "pnl" && pnlMetric != "realized_pnl" {
-		return nil, domain.NewError(domain.ErrCodeInvalidFilter, "invalid pnl_metric")
-	}
-	if seriesDays < 7 || seriesDays > 90 {
-		return nil, domain.NewError(domain.ErrCodeInvalidFilter, "series_days must be 7..90")
-	}
+	period := overviewPeriod
+	pnlMetric := overviewPnlMetric
+	seriesDays := overviewSeriesDays
 
 	venueID, err := s.repo.VenueIDByCode(ctx, venue)
 	if err != nil {
@@ -303,38 +276,31 @@ func (s *Service) computeOverviewWithAccount(ctx context.Context, venue, period,
 	return &result, nil
 }
 
-// RefreshOverviewSnapshots recomputes and upserts all 8 overview snapshots for a venue.
+// RefreshOverviewSnapshots recomputes and upserts the single overview snapshot for a venue.
 func (s *Service) RefreshOverviewSnapshots(ctx context.Context, venueID uuid.UUID) {
 	venueCode, err := s.repo.VenueCodeByID(ctx, venueID)
 	if err != nil || venueCode == "" {
 		venueCode = DefaultVenue
 	}
-	periods := []string{Period1D, Period7D, Period30D, PeriodALL}
-	metrics := []string{"pnl", "realized_pnl"}
-	for _, period := range periods {
-		accountAggs, accountWallets, err := s.repo.AggregateAccountBuckets(ctx, venueID, period)
-		if err != nil {
-			continue
-		}
-		for _, metric := range metrics {
-			res, err := s.computeOverviewWithAccount(ctx, venueCode, period, metric, 30, accountAggs, accountWallets, true)
-			if err != nil || res == nil {
-				continue
-			}
-			payload, merr := json.Marshal(res)
-			if merr != nil {
-				continue
-			}
-			_ = s.repo.UpsertOverviewSnapshot(ctx, venueID, period, metric, payload, time.Now().UTC())
-			cacheKey := fmt.Sprintf("%s|%s|%s|%d", venueCode, period, metric, 30)
-			s.overviewMu.Lock()
-			s.overviewCache[cacheKey] = cachedOverview{val: *res, exp: time.Now().Add(15 * time.Minute), refreshing: false}
-			s.overviewMu.Unlock()
-		}
+	accountAggs, accountWallets, err := s.repo.AggregateAccountBuckets(ctx, venueID, overviewPeriod)
+	if err != nil {
+		return
 	}
+	res, err := s.computeOverviewWithAccount(ctx, venueCode, overviewPeriod, overviewPnlMetric, overviewSeriesDays, accountAggs, accountWallets, true)
+	if err != nil || res == nil {
+		return
+	}
+	payload, merr := json.Marshal(res)
+	if merr != nil {
+		return
+	}
+	_ = s.repo.UpsertOverviewSnapshot(ctx, venueID, payload, time.Now().UTC())
+	s.overviewMu.Lock()
+	s.overviewCache[venueCode] = cachedOverview{val: *res, exp: time.Now().Add(15 * time.Minute), refreshing: false}
+	s.overviewMu.Unlock()
 }
 
-// WarmOverviewCache computes all 8 overview keys in the background.
+// WarmOverviewCache computes the overview key in the background.
 func (s *Service) WarmOverviewCache(ctx context.Context) {
 	venueID, err := s.repo.VenueIDByCode(ctx, DefaultVenue)
 	if err != nil {

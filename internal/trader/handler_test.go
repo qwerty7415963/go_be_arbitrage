@@ -25,8 +25,8 @@ type mockService struct {
 	ordersFn         func(ctx context.Context, venue, addr, status string, limit int) (*OrdersDTO, error)
 	transfersFn      func(ctx context.Context, venue, addr string, days, limit int, cursor string) (*TransfersPage, error)
 	performanceFn    func(ctx context.Context, venue, addr, period, mode string, seriesOnly, sync bool) (*PerformanceDTO, error)
-	overviewFn       func(ctx context.Context, venue, period, pnlMetric string, seriesDays int) (*TraderOverview, error)
-	overviewSeriesFn func(ctx context.Context, venue, period, pnlMetric string, seriesDays int) (*OverviewSeries, error)
+	overviewFn       func(ctx context.Context, venue string) (*TraderOverview, error)
+	overviewSeriesFn func(ctx context.Context, venue string) (*OverviewSeries, error)
 	bucketDetailFn   func(ctx context.Context, venue, kind, id, period, rangeCode string) (*BucketDetail, error)
 	bucketWalletsFn  func(ctx context.Context, venue, kind, id, period, sort, dir string, page, limit int) ([]BucketWalletRow, int, error)
 	bucketMarketsFn  func(ctx context.Context, venue, kind, id, period, rangeCode, search, sort, dir string, page, limit int) ([]BucketMarketRow, int, string, error)
@@ -100,18 +100,18 @@ func (m *mockService) Performance(ctx context.Context, venue, addr, period, mode
 	return m.performanceFn(ctx, venue, addr, period, mode, seriesOnly, sync)
 }
 
-func (m *mockService) Overview(ctx context.Context, venue, period, pnlMetric string, seriesDays int) (*TraderOverview, error) {
+func (m *mockService) Overview(ctx context.Context, venue string) (*TraderOverview, error) {
 	if m.overviewFn == nil {
 		return nil, domain.NewError(domain.ErrCodeNotFound, "not mocked")
 	}
-	return m.overviewFn(ctx, venue, period, pnlMetric, seriesDays)
+	return m.overviewFn(ctx, venue)
 }
 
-func (m *mockService) OverviewSeries(ctx context.Context, venue, period, pnlMetric string, seriesDays int) (*OverviewSeries, error) {
+func (m *mockService) OverviewSeries(ctx context.Context, venue string) (*OverviewSeries, error) {
 	if m.overviewSeriesFn == nil {
 		return nil, domain.NewError(domain.ErrCodeNotFound, "not mocked")
 	}
-	return m.overviewSeriesFn(ctx, venue, period, pnlMetric, seriesDays)
+	return m.overviewSeriesFn(ctx, venue)
 }
 
 func (m *mockService) BucketDetail(ctx context.Context, venue, kind, id, period, rangeCode string) (*BucketDetail, error) {

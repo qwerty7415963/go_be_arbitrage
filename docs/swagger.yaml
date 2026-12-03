@@ -8754,36 +8754,14 @@ paths:
       - traders
   /v1/traders/overview:
     get:
-      description: Aggregate trader overview buckets (PnL + account) with series.
+      description: Aggregate trader overview buckets (PnL + account) for the fixed
+        30D realized-PnL view.
       parameters:
       - default: hyperliquid
         description: Venue code
         in: query
         name: venue
         type: string
-      - default: 30D
-        description: Period
-        enum:
-        - 1D
-        - 7D
-        - 30D
-        - ALL
-        in: query
-        name: period
-        type: string
-      - default: realized_pnl
-        description: PnL metric
-        enum:
-        - pnl
-        - realized_pnl
-        in: query
-        name: pnl_metric
-        type: string
-      - default: 30
-        description: Series days 7..90
-        in: query
-        name: series_days
-        type: integer
       produces:
       - application/json
       responses:
@@ -9088,36 +9066,13 @@ paths:
       - traders
   /v1/traders/overview/series:
     get:
-      description: PnL and account series for trader overview.
+      description: PnL and account series for the fixed 30D realized-PnL overview.
       parameters:
       - default: hyperliquid
         description: Venue code
         in: query
         name: venue
         type: string
-      - default: 30D
-        description: Period
-        enum:
-        - 1D
-        - 7D
-        - 30D
-        - ALL
-        in: query
-        name: period
-        type: string
-      - default: realized_pnl
-        description: PnL metric
-        enum:
-        - pnl
-        - realized_pnl
-        in: query
-        name: pnl_metric
-        type: string
-      - default: 30
-        description: Series days 7..90
-        in: query
-        name: series_days
-        type: integer
       produces:
       - application/json
       responses:

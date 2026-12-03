@@ -8949,7 +8949,7 @@
         },
         "/v1/traders/overview": {
             "get": {
-                "description": "Aggregate trader overview buckets (PnL + account) with series.",
+                "description": "Aggregate trader overview buckets (PnL + account) for the fixed 30D realized-PnL view.",
                 "produces": [
                     "application/json"
                 ],
@@ -8963,37 +8963,6 @@
                         "default": "hyperliquid",
                         "description": "Venue code",
                         "name": "venue",
-                        "in": "query"
-                    },
-                    {
-                        "enum": [
-                            "1D",
-                            "7D",
-                            "30D",
-                            "ALL"
-                        ],
-                        "type": "string",
-                        "default": "30D",
-                        "description": "Period",
-                        "name": "period",
-                        "in": "query"
-                    },
-                    {
-                        "enum": [
-                            "pnl",
-                            "realized_pnl"
-                        ],
-                        "type": "string",
-                        "default": "realized_pnl",
-                        "description": "PnL metric",
-                        "name": "pnl_metric",
-                        "in": "query"
-                    },
-                    {
-                        "type": "integer",
-                        "default": 30,
-                        "description": "Series days 7..90",
-                        "name": "series_days",
                         "in": "query"
                     }
                 ],
@@ -9478,7 +9447,7 @@
         },
         "/v1/traders/overview/series": {
             "get": {
-                "description": "PnL and account series for trader overview.",
+                "description": "PnL and account series for the fixed 30D realized-PnL overview.",
                 "produces": [
                     "application/json"
                 ],
@@ -9492,37 +9461,6 @@
                         "default": "hyperliquid",
                         "description": "Venue code",
                         "name": "venue",
-                        "in": "query"
-                    },
-                    {
-                        "enum": [
-                            "1D",
-                            "7D",
-                            "30D",
-                            "ALL"
-                        ],
-                        "type": "string",
-                        "default": "30D",
-                        "description": "Period",
-                        "name": "period",
-                        "in": "query"
-                    },
-                    {
-                        "enum": [
-                            "pnl",
-                            "realized_pnl"
-                        ],
-                        "type": "string",
-                        "default": "realized_pnl",
-                        "description": "PnL metric",
-                        "name": "pnl_metric",
-                        "in": "query"
-                    },
-                    {
-                        "type": "integer",
-                        "default": 30,
-                        "description": "Series days 7..90",
-                        "name": "series_days",
                         "in": "query"
                     }
                 ],

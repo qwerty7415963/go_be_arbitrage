@@ -177,7 +177,7 @@ func TestRepo_Overview_Aggregates(t *testing.T) {
 
 	// service-level: account bucket sentiment derived from counts
 	svc := NewService(repo, nil, nil)
-	ov, err := svc.Overview(ctx, "trader-test-venue", Period30D, "realized_pnl", 30)
+	ov, err := svc.Overview(ctx, "trader-test-venue")
 	if err != nil {
 		t.Fatalf("overview: %v", err)
 	}
