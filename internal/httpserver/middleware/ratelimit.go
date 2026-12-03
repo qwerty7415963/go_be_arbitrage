@@ -223,6 +223,11 @@ func ScannerRateLimit() gin.HandlerFunc {
 	return LoginRateLimit(60, time.Minute)
 }
 
+// SearchRateLimit: 300/min/IP
+func SearchRateLimit() gin.HandlerFunc {
+	return LoginRateLimit(300, time.Minute)
+}
+
 // GeneralRateLimit: 120/min/user
 func GeneralRateLimit() gin.HandlerFunc {
 	limiter := NewRateLimiter(120, time.Minute)

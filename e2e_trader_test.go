@@ -263,7 +263,7 @@ func TestE2E_Trader_FullFlow(t *testing.T) {
 	gid := resp["data"].(map[string]any)["id"].(string)
 
 	code, resp = s.doJSON(t, "POST", "/v1/trader-groups/"+gid+"/members", userA,
-		`{"members":[{"venue":"trader-e2e-venue","wallet_address":"`+s.addrs[0]+`","alias":"w1"}]}`)
+		`{"members":[{"venue":"trader-e2e-venue","wallet_address":"`+s.addrs[0]+`","note":"w1"}]}`)
 	if code != http.StatusOK {
 		t.Fatalf("add: %d %v", code, resp)
 	}
@@ -330,7 +330,7 @@ func TestE2E_Trader_Isolation(t *testing.T) {
 	}
 }
 
-// E2E-T-04 (BE-1/BE-2): members carry period metrics; PATCH alias/note
+// E2E-T-04 (BE-1/BE-2): members carry period metrics; PATCH note
 // round-trips (set → clear-to-null), period param scopes metrics.
 func TestE2E_Trader_MemberPatchAndMetrics(t *testing.T) {
 	s := setupTraderSuite(t)
@@ -343,7 +343,7 @@ func TestE2E_Trader_MemberPatchAndMetrics(t *testing.T) {
 	gid := resp["data"].(map[string]any)["id"].(string)
 
 	code, _ = s.doJSON(t, "POST", "/v1/trader-groups/"+gid+"/members", userA,
-		`{"members":[{"venue":"trader-e2e-venue","wallet_address":"`+s.addrs[0]+`","alias":"w1","note":"n1"},`+
+		`{"members":[{"venue":"trader-e2e-venue","wallet_address":"`+s.addrs[0]+`","note":"n1"},`+
 			`{"venue":"trader-e2e-venue","wallet_address":"`+s.addrs[1]+`"}]}`)
 	if code != http.StatusOK {
 		t.Fatalf("add: %d", code)
@@ -378,8 +378,8 @@ func TestE2E_Trader_MemberPatchAndMetrics(t *testing.T) {
 		byAddr[m["wallet_address"].(string)] = m
 	}
 	m0 := byAddr[s.addrs[0]]
-	if m0["alias"] != "w1" || m0["note"] != "n1" {
-		t.Errorf("alias/note: %v", m0)
+	if m0["note"] != "n1" {
+		t.Errorf("note: %v", m0)
 	}
 	met, ok := m0["metrics"].(map[string]any)
 	if !ok || met["pnl"] == nil {
@@ -389,9 +389,9 @@ func TestE2E_Trader_MemberPatchAndMetrics(t *testing.T) {
 		t.Errorf("metrics null without data: %v", byAddr[bare])
 	}
 
-	// PATCH: rename alias + clear note on the same member (both change one row).
+	// PATCH: change note on the member.
 	code, resp = s.doJSON(t, "PATCH", "/v1/trader-groups/"+gid+"/members", userA,
-		`{"members":[{"venue":"trader-e2e-venue","wallet_address":"`+s.addrs[0]+`","alias":"w1x","note":""}]}`)
+		`{"members":[{"venue":"trader-e2e-venue","wallet_address":"`+s.addrs[0]+`","note":"n1x"}]}`)
 	if code != http.StatusOK {
 		t.Fatalf("patch: %d %v", code, resp)
 	}
@@ -405,8 +405,22 @@ func TestE2E_Trader_MemberPatchAndMetrics(t *testing.T) {
 		m := r.(map[string]any)
 		byAddr[m["wallet_address"].(string)] = m
 	}
-	if byAddr[s.addrs[0]]["alias"] != "w1x" {
-		t.Errorf("alias patched: %v", byAddr[s.addrs[0]])
+	if byAddr[s.addrs[0]]["note"] != "n1x" {
+		t.Errorf("note patched: %v", byAddr[s.addrs[0]])
+	}
+
+	// PATCH: empty clears note to null.
+	code, resp = s.doJSON(t, "PATCH", "/v1/trader-groups/"+gid+"/members", userA,
+		`{"members":[{"venue":"trader-e2e-venue","wallet_address":"`+s.addrs[0]+`","note":""}]}`)
+	if code != http.StatusOK || resp["data"].(map[string]any)["updated"] != float64(1) {
+		t.Errorf("clear note: %d %v", code, resp)
+	}
+	code, resp = s.doJSON(t, "GET", "/v1/trader-groups/"+gid+"/members", userA, "")
+	rows = rowsOf(t, resp)
+	byAddr = map[string]map[string]any{}
+	for _, r := range rows {
+		m := r.(map[string]any)
+		byAddr[m["wallet_address"].(string)] = m
 	}
 	if byAddr[s.addrs[0]]["note"] != nil {
 		t.Errorf("empty clears to null: %v", byAddr[s.addrs[0]])
@@ -414,7 +428,7 @@ func TestE2E_Trader_MemberPatchAndMetrics(t *testing.T) {
 
 	// Idempotent rerun: same values → 0 changed.
 	code, resp = s.doJSON(t, "PATCH", "/v1/trader-groups/"+gid+"/members", userA,
-		`{"members":[{"venue":"trader-e2e-venue","wallet_address":"`+s.addrs[0]+`","alias":"w1x"}]}`)
+		`{"members":[{"venue":"trader-e2e-venue","wallet_address":"`+s.addrs[0]+`","note":""}]}`)
 	if code != http.StatusOK || resp["data"].(map[string]any)["updated"] != float64(0) {
 		t.Errorf("no-op rerun: %d %v", code, resp)
 	}

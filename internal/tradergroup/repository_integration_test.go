@@ -110,7 +110,7 @@ func mustCode(t *testing.T, err error) domain.ErrorCode {
 }
 
 // GRP: full lifecycle — create, duplicate 409, list, update, members with
-// alias/note, idempotent re-add (BE-029), remove, delete keeps registry (BE-030).
+// note, idempotent re-add (BE-029), remove, delete keeps registry (BE-030).
 func TestRepo_GroupLifecycle(t *testing.T) {
 	ctx := context.Background()
 	pool := testPool(t)
@@ -131,15 +131,15 @@ func TestRepo_GroupLifecycle(t *testing.T) {
 	}
 
 	added, skipped, err := repo.AddMembers(ctx, g.ID, userA, []MemberInput{
-		{Venue: "tradergroup-test-venue", WalletAddress: addrs[0], Alias: "whale-1", Note: "watch"},
+		{Venue: "tradergroup-test-venue", WalletAddress: addrs[0], Note: "watch"},
 		{Venue: "tradergroup-test-venue", WalletAddress: addrs[1]},
 	})
 	if err != nil || added != 2 {
 		t.Fatalf("add: %v added=%d skipped=%d", err, added, skipped)
 	}
-	// Idempotent re-add keeps alias/note (BE-029).
+	// Idempotent re-add keeps note (BE-029).
 	added, skipped, err = repo.AddMembers(ctx, g.ID, userA, []MemberInput{
-		{Venue: "tradergroup-test-venue", WalletAddress: addrs[0], Alias: "CHANGED", Note: "CHANGED"},
+		{Venue: "tradergroup-test-venue", WalletAddress: addrs[0], Note: "CHANGED"},
 	})
 	if err != nil || added != 0 || skipped != 1 {
 		t.Fatalf("re-add: %v added=%d skipped=%d", err, added, skipped)
@@ -148,9 +148,8 @@ func TestRepo_GroupLifecycle(t *testing.T) {
 	if err != nil || len(members) != 2 {
 		t.Fatalf("members: %v n=%d", err, len(members))
 	}
-	if members[0].Alias == nil || *members[0].Alias != "whale-1" ||
-		members[0].Note == nil || *members[0].Note != "watch" {
-		t.Errorf("alias/note lost: %+v", members[0])
+	if members[0].Note == nil || *members[0].Note != "watch" {
+		t.Errorf("note lost: %+v", members[0])
 	}
 
 	got, err := repo.Get(ctx, g.ID, userA)
@@ -253,22 +252,21 @@ func TestRepo_UpdateMembers(t *testing.T) {
 		t.Fatalf("create: %v", err)
 	}
 	t.Cleanup(func() { _, _ = pool.Exec(ctx, `DELETE FROM trader_groups WHERE id = $1`, g.ID) })
-	alias := "w1"
 	if _, _, err := repo.AddMembers(ctx, g.ID, userA, []MemberInput{
-		{Venue: "tradergroup-test-venue", WalletAddress: addrs[0], Alias: alias, Note: "n1"},
+		{Venue: "tradergroup-test-venue", WalletAddress: addrs[0], Note: "n1"},
 		{Venue: "tradergroup-test-venue", WalletAddress: addrs[1]},
 	}); err != nil {
 		t.Fatalf("add: %v", err)
 	}
 
-	// Set alias on one, clear note on the other (note currently "" — set first).
+	// Set note on one, clear note on the other (note currently "" — set first).
 	if _, err := repo.UpdateMembers(ctx, g.ID, userA, []ValidatedMemberUpdate{
 		{Venue: "tradergroup-test-venue", WalletAddress: addrs[1], SetNote: true, Note: "temp"},
 	}); err != nil {
 		t.Fatalf("preset note: %v", err)
 	}
 	updated, err := repo.UpdateMembers(ctx, g.ID, userA, []ValidatedMemberUpdate{
-		{Venue: "tradergroup-test-venue", WalletAddress: addrs[0], SetAlias: true, Alias: "w1x"},
+		{Venue: "tradergroup-test-venue", WalletAddress: addrs[0], SetNote: true, Note: "n1x"},
 		{Venue: "tradergroup-test-venue", WalletAddress: addrs[1], SetNote: true, Note: ""},
 	})
 	if err != nil || updated != 2 {
@@ -279,8 +277,8 @@ func TestRepo_UpdateMembers(t *testing.T) {
 	for _, m := range members {
 		byAddr[m.WalletAddress] = m
 	}
-	if byAddr[addrs[0]].Alias == nil || *byAddr[addrs[0]].Alias != "w1x" {
-		t.Errorf("alias set: %+v", byAddr[addrs[0]].Alias)
+	if byAddr[addrs[0]].Note == nil || *byAddr[addrs[0]].Note != "n1x" {
+		t.Errorf("note set: %+v", byAddr[addrs[0]].Note)
 	}
 	if byAddr[addrs[1]].Note != nil {
 		t.Errorf("empty clears to NULL: %+v", byAddr[addrs[1]].Note)
@@ -288,7 +286,7 @@ func TestRepo_UpdateMembers(t *testing.T) {
 
 	// Idempotent rerun: same values → 0 changed.
 	updated, err = repo.UpdateMembers(ctx, g.ID, userA, []ValidatedMemberUpdate{
-		{Venue: "tradergroup-test-venue", WalletAddress: addrs[0], SetAlias: true, Alias: "w1x"},
+		{Venue: "tradergroup-test-venue", WalletAddress: addrs[0], SetNote: true, Note: "n1x"},
 	})
 	if err != nil || updated != 0 {
 		t.Errorf("no-op rerun: %v updated=%d", err, updated)
@@ -304,25 +302,25 @@ func TestRepo_UpdateMembers(t *testing.T) {
 			`DELETE FROM trader_registry WHERE venue_id = $1 AND wallet_address = $2`, venueID, outsider)
 	})
 	updated, err = repo.UpdateMembers(ctx, g.ID, userA, []ValidatedMemberUpdate{
-		{Venue: "tradergroup-test-venue", WalletAddress: outsider, SetAlias: true, Alias: "x"},
+		{Venue: "tradergroup-test-venue", WalletAddress: outsider, SetNote: true, Note: "x"},
 	})
 	if err != nil || updated != 0 {
 		t.Errorf("absent member: %v updated=%d", err, updated)
 	}
 	// Unknown venue / unknown wallet fail the batch.
 	if _, err := repo.UpdateMembers(ctx, g.ID, userA, []ValidatedMemberUpdate{
-		{Venue: "nope", WalletAddress: addrs[0], SetAlias: true, Alias: "x"},
+		{Venue: "nope", WalletAddress: addrs[0], SetNote: true, Note: "x"},
 	}); mustCode(t, err) != domain.ErrCodeValidation {
 		t.Errorf("unknown venue: %v", err)
 	}
 	if _, err := repo.UpdateMembers(ctx, g.ID, userA, []ValidatedMemberUpdate{
-		{Venue: "tradergroup-test-venue", WalletAddress: testAddr(), SetAlias: true, Alias: "x"},
+		{Venue: "tradergroup-test-venue", WalletAddress: testAddr(), SetNote: true, Note: "x"},
 	}); mustCode(t, err) != domain.ErrCodeNotFound {
 		t.Errorf("unknown wallet: %v", err)
 	}
 	// Foreign user → 403.
 	if _, err := repo.UpdateMembers(ctx, g.ID, userB, []ValidatedMemberUpdate{
-		{Venue: "tradergroup-test-venue", WalletAddress: addrs[0], SetAlias: true, Alias: "x"},
+		{Venue: "tradergroup-test-venue", WalletAddress: addrs[0], SetNote: true, Note: "x"},
 	}); mustCode(t, err) != domain.ErrCodeGroupForbidden {
 		t.Errorf("foreign: %v", err)
 	}

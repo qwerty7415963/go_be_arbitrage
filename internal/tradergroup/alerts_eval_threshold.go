@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/qwerty7415963/go_be_arbitrage/internal/notify"
@@ -180,8 +181,12 @@ func (r *Repository) enqueueTelegram(ctx context.Context, alert *GroupAlert, bod
 		return nil
 	}
 	var notifyEnabled bool
-	if err := r.pool.QueryRow(ctx, `SELECT notify_enabled FROM trader_groups WHERE id=$1`, alert.GroupID).Scan(&notifyEnabled); err != nil || !notifyEnabled {
+	var groupName string
+	if err := r.pool.QueryRow(ctx, `SELECT notify_enabled, name FROM trader_groups WHERE id=$1`, alert.GroupID).Scan(&notifyEnabled, &groupName); err != nil || !notifyEnabled {
 		return nil
+	}
+	if name := strings.TrimSpace(groupName); name != "" {
+		body = fmt.Sprintf("%s · %s", name, body)
 	}
 	var chatID int64
 	if err := r.pool.QueryRow(ctx, `SELECT chat_id FROM telegram_bindings WHERE user_id=$1 AND status='active' LIMIT 1`, alert.UserID).Scan(&chatID); err != nil {

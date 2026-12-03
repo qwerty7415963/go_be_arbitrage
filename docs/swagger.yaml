@@ -1305,6 +1305,70 @@ definitions:
       status:
         $ref: '#/definitions/risk.PolicyStatus'
     type: object
+  search.MarketResult:
+    properties:
+      base_asset:
+        type: string
+      canonical_symbol:
+        type: string
+      instrument_type:
+        type: string
+      market:
+        example: BTC
+        type: string
+      match:
+        example: exact_symbol
+        type: string
+      venue:
+        example: hyperliquid
+        type: string
+      venue_name:
+        example: Hyperliquid
+        type: string
+      watched:
+        type: boolean
+    type: object
+  search.SuggestResponse:
+    properties:
+      markets:
+        items:
+          $ref: '#/definitions/search.MarketResult'
+        type: array
+      query:
+        example: btc
+        type: string
+      wallets:
+        items:
+          $ref: '#/definitions/search.WalletResult'
+        type: array
+    type: object
+  search.VenueOption:
+    properties:
+      code:
+        example: hyperliquid
+        type: string
+      name:
+        example: Hyperliquid
+        type: string
+    type: object
+  search.WalletResult:
+    properties:
+      address:
+        example: 0x1234567890abcdef1234567890abcdef12345678
+        type: string
+      display_name:
+        type: string
+      match:
+        example: address_prefix
+        type: string
+      venue:
+        example: hyperliquid
+        type: string
+      venues:
+        items:
+          $ref: '#/definitions/search.VenueOption'
+        type: array
+    type: object
   strategy.CreateStrategyRequest:
     properties:
       config:
@@ -1641,9 +1705,13 @@ definitions:
     properties:
       address:
         type: string
+      alias:
+        type: string
       bias:
         type: string
       cohort:
+        type: string
+      data_status:
         type: string
       display_name:
         type: string
@@ -2637,8 +2705,6 @@ definitions:
     type: object
   tradergroup.Member:
     properties:
-      alias:
-        type: string
       display_name:
         type: string
       group_id:
@@ -2656,8 +2722,6 @@ definitions:
     type: object
   tradergroup.MemberInput:
     properties:
-      alias:
-        type: string
       note:
         type: string
       venue:
@@ -2744,8 +2808,6 @@ definitions:
     type: object
   tradergroup.PositionWallet:
     properties:
-      alias:
-        type: string
       as_of:
         type: string
       display_name:
@@ -2810,8 +2872,6 @@ definitions:
     type: object
   tradergroup.UpdateMemberInput:
     properties:
-      alias:
-        type: string
       note:
         type: string
       venue:
@@ -6033,6 +6093,61 @@ paths:
       summary: Pre-trade risk check
       tags:
       - risk
+  /v1/search/suggest:
+    get:
+      description: Search wallets and markets by address, display name, or symbol.
+        Returns up to limit items per group.
+      parameters:
+      - description: Search query (2-100 characters)
+        in: query
+        name: q
+        type: string
+      - description: Results per group (default 5, clamped 1-10)
+        in: query
+        name: limit
+        type: integer
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            allOf:
+            - $ref: '#/definitions/api.Response'
+            - properties:
+                data:
+                  $ref: '#/definitions/search.SuggestResponse'
+              type: object
+        "400":
+          description: Bad Request
+          schema:
+            allOf:
+            - $ref: '#/definitions/api.Response'
+            - properties:
+                error:
+                  $ref: '#/definitions/api.ErrorBody'
+              type: object
+        "429":
+          description: Too Many Requests
+          schema:
+            allOf:
+            - $ref: '#/definitions/api.Response'
+            - properties:
+                error:
+                  $ref: '#/definitions/api.ErrorBody'
+              type: object
+        "500":
+          description: Internal Server Error
+          schema:
+            allOf:
+            - $ref: '#/definitions/api.Response'
+            - properties:
+                error:
+                  $ref: '#/definitions/api.ErrorBody'
+              type: object
+      summary: Global search suggestions
+      tags:
+      - search
   /v1/storage/audit/{tenant_id}:
     get:
       consumes:
@@ -7461,9 +7576,9 @@ paths:
     patch:
       consumes:
       - application/json
-      description: 'Sets alias/note on existing memberships. Per item: absent field
-        keeps, present value sets (trimmed), present empty clears to NULL. Alias max
-        100 runes, note max 500. Absent memberships are a no-op. Requires JWT.'
+      description: 'Sets note on existing memberships. Per item: absent field keeps,
+        present value sets (trimmed), present empty clears to NULL. Note max 500.
+        Absent memberships are a no-op. Requires JWT.'
       parameters:
       - description: Group ID
         in: path
@@ -7535,8 +7650,8 @@ paths:
     post:
       consumes:
       - application/json
-      description: Adds (venue, address) memberships with optional alias/note; idempotent
-        (existing rows keep alias/note). Unknown wallet is 404. Requires JWT.
+      description: Adds (venue, address) memberships with optional note; idempotent
+        (existing rows keep note). Unknown wallet is 404. Requires JWT.
       parameters:
       - description: Group ID
         in: path
@@ -8635,36 +8750,14 @@ paths:
       - traders
   /v1/traders/overview:
     get:
-      description: Aggregate trader overview buckets (PnL + account) with series.
+      description: Aggregate trader overview buckets (PnL + account) for the fixed
+        30D realized-PnL view.
       parameters:
       - default: hyperliquid
         description: Venue code
         in: query
         name: venue
         type: string
-      - default: 30D
-        description: Period
-        enum:
-        - 1D
-        - 7D
-        - 30D
-        - ALL
-        in: query
-        name: period
-        type: string
-      - default: realized_pnl
-        description: PnL metric
-        enum:
-        - pnl
-        - realized_pnl
-        in: query
-        name: pnl_metric
-        type: string
-      - default: 30
-        description: Series days 7..90
-        in: query
-        name: series_days
-        type: integer
       produces:
       - application/json
       responses:
@@ -8969,36 +9062,13 @@ paths:
       - traders
   /v1/traders/overview/series:
     get:
-      description: PnL and account series for trader overview.
+      description: PnL and account series for the fixed 30D realized-PnL overview.
       parameters:
       - default: hyperliquid
         description: Venue code
         in: query
         name: venue
         type: string
-      - default: 30D
-        description: Period
-        enum:
-        - 1D
-        - 7D
-        - 30D
-        - ALL
-        in: query
-        name: period
-        type: string
-      - default: realized_pnl
-        description: PnL metric
-        enum:
-        - pnl
-        - realized_pnl
-        in: query
-        name: pnl_metric
-        type: string
-      - default: 30
-        description: Series days 7..90
-        in: query
-        name: series_days
-        type: integer
       produces:
       - application/json
       responses:

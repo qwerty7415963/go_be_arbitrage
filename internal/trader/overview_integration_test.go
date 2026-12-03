@@ -177,7 +177,7 @@ func TestRepo_Overview_Aggregates(t *testing.T) {
 
 	// service-level: account bucket sentiment derived from counts
 	svc := NewService(repo, nil, nil)
-	ov, err := svc.Overview(ctx, "trader-test-venue", Period30D, "realized_pnl", 30)
+	ov, err := svc.Overview(ctx, "trader-test-venue")
 	if err != nil {
 		t.Fatalf("overview: %v", err)
 	}
@@ -699,5 +699,42 @@ func TestRepo_Overview_BucketWalletsNullMetrics(t *testing.T) {
 	}
 	if sorted[1].Address != addrNull {
 		t.Errorf("NULLS LAST desc: second=%s want %s", sorted[1].Address, addrNull)
+	}
+}
+
+func TestRepo_FollowAliases(t *testing.T) {
+	ctx := context.Background()
+	pool := testPool(t)
+	t.Cleanup(pool.Close)
+	repo := NewRepository(pool)
+	venueID := testVenue(t, pool)
+	userID := testUser(t, pool)
+	otherID := testUser(t, pool)
+	addr := testAddr()
+	t.Cleanup(func() {
+		_, _ = pool.Exec(context.Background(),
+			`DELETE FROM trader_follows WHERE user_id = $1 AND venue_id = $2 AND wallet_address = $3`,
+			userID, venueID, addr)
+	})
+	if _, err := pool.Exec(ctx, `
+		INSERT INTO trader_follows (user_id, venue_id, wallet_address, notify_enabled, alias)
+		VALUES ($1, $2, $3, TRUE, $4)`, userID, venueID, addr, "vi-vang"); err != nil {
+		t.Fatalf("follow: %v", err)
+	}
+
+	got, err := repo.FollowAliases(ctx, userID, venueID, []string{addr})
+	if err != nil {
+		t.Fatalf("aliases: %v", err)
+	}
+	if got[addr] != "vi-vang" {
+		t.Errorf("alias=%q want vi-vang", got[addr])
+	}
+
+	other, err := repo.FollowAliases(ctx, otherID, venueID, []string{addr})
+	if err != nil {
+		t.Fatalf("other aliases: %v", err)
+	}
+	if len(other) != 0 {
+		t.Errorf("other user must not see alias: %v", other)
 	}
 }

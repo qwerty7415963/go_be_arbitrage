@@ -16,6 +16,11 @@ func TestE2E_TraderOverview(t *testing.T) {
 	ctx := context.Background()
 	repo := trader.NewRepository(s.db)
 
+	// Deterministic run: ignore any snapshot persisted by a previous test run.
+	if _, err := s.db.Exec(ctx, `DELETE FROM trader_overview_snapshots WHERE venue_id = $1`, s.venueID); err != nil {
+		t.Fatalf("delete snapshot: %v", err)
+	}
+
 	// Seed richer metrics for overview: set realized_pnl, volume, counts on existing wallets
 	pnls := []float64{5000, 15000, 25000}
 	vols := []float64{1000, 2000, 3000}
@@ -49,6 +54,17 @@ func TestE2E_TraderOverview(t *testing.T) {
 			Volume: &vol,
 		}); err != nil {
 			t.Fatalf("daily: %v", err)
+		}
+		// Account buckets derive from trader_position_summary.
+		margin := 800.0
+		snap := &trader.PositionSnapshot{
+			Positions: []trader.Position{
+				{Coin: "BTC", Side: "LONG", Size: 0.5, EntryPrice: fptr64(60000), MarkPrice: fptr64(63000), PositionValue: fptr64(31500)},
+			},
+			AccountValue: &eq, TotalNtlPos: &vol, TotalMarginUsed: &margin, AsOf: time.Now().UTC(),
+		}
+		if err := repo.ReplacePositions(ctx, s.venueID, addr, snap); err != nil {
+			t.Fatalf("positions: %v", err)
 		}
 	}
 
@@ -121,20 +137,11 @@ func TestE2E_TraderOverview(t *testing.T) {
 		t.Errorf("pnl bucket wallet total: %d want 3", totalPnLWallets)
 	}
 
-	// invalid period
-	code, _ = s.doJSON(t, "GET", "/v1/traders/overview?venue=trader-e2e-venue&period=99D", "", "")
-	if code != http.StatusBadRequest {
-		t.Errorf("invalid period: %d", code)
-	}
-	// invalid pnl_metric
-	code, _ = s.doJSON(t, "GET", "/v1/traders/overview?venue=trader-e2e-venue&pnl_metric=foo", "", "")
-	if code != http.StatusBadRequest {
-		t.Errorf("invalid pnl_metric: %d", code)
-	}
-	// invalid series_days
-	code, _ = s.doJSON(t, "GET", "/v1/traders/overview?venue=trader-e2e-venue&series_days=5", "", "")
-	if code != http.StatusBadRequest {
-		t.Errorf("invalid series_days: %d", code)
+	// Legacy period/pnl_metric/series_days params are ignored: the overview is
+	// always the fixed 30D realized-PnL view.
+	code, resp = s.doJSON(t, "GET", "/v1/traders/overview?venue=trader-e2e-venue&period=99D&pnl_metric=foo&series_days=5", "", "")
+	if code != http.StatusOK {
+		t.Errorf("legacy params should be ignored: %d %v", code, resp)
 	}
 
 	// empty venue (unknown) -> 400/500? unknown venue -> 400

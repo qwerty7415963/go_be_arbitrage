@@ -22,6 +22,7 @@ import (
 	"github.com/qwerty7415963/go_be_arbitrage/internal/realtime"
 	"github.com/qwerty7415963/go_be_arbitrage/internal/reconciliation"
 	"github.com/qwerty7415963/go_be_arbitrage/internal/risk"
+	"github.com/qwerty7415963/go_be_arbitrage/internal/search"
 	"github.com/qwerty7415963/go_be_arbitrage/internal/storage"
 	"github.com/qwerty7415963/go_be_arbitrage/internal/strategy"
 	"github.com/qwerty7415963/go_be_arbitrage/internal/telegram"
@@ -55,8 +56,9 @@ func (s *Server) SetupRoutes(
 	telegramHandler *telegram.Handler,
 	appSettingsHandler *appsettings.Handler,
 	assetLogoHandler *assetlogo.Handler,
+	searchHandler *search.Handler,
 ) {
-	s.SetupPublicRoutes(healthHandler, instrumentHandler, marketHandler, orderbookHandler, unifiedHandler, authService, authHandler, web3Handler, fundingArbitrageHandler, opportunityHandler, traderHandler, traderGroupHandler, traderFollowHandler, telegramHandler, assetLogoHandler)
+	s.SetupPublicRoutes(healthHandler, instrumentHandler, marketHandler, orderbookHandler, unifiedHandler, authService, authHandler, web3Handler, fundingArbitrageHandler, opportunityHandler, traderHandler, traderGroupHandler, traderFollowHandler, telegramHandler, assetLogoHandler, searchHandler)
 	s.SetupAdminRoutes(venueHandler, instrumentHandler, marketHandler, orderbookHandler, storageHandler, authService, strategyHandler, riskHandler, executionHandler, reconciliationHandler, traderHandler, appSettingsHandler, assetLogoHandler, nil)
 }
 
@@ -83,6 +85,7 @@ func (s *Server) SetupPublicRoutes(
 	traderFollowHandler *traderfollow.Handler,
 	telegramHandler *telegram.Handler,
 	assetLogoHandler *assetlogo.Handler,
+	searchHandler *search.Handler,
 ) {
 	s.publicEngine.Use(middleware.RequestID())
 	s.publicEngine.Use(middleware.Logger(s.logger))
@@ -178,7 +181,7 @@ func (s *Server) SetupPublicRoutes(
 		}
 
 		// Trader Scanner
-		traderHandler.RegisterRoutes(v1, Timeout(55*time.Second))
+		traderHandler.RegisterRoutes(v1, middleware.OptionalJWT(authService), Timeout(55*time.Second))
 		traderGroupHandler.RegisterRoutes(v1, middleware.JWT(authService))
 		if traderFollowHandler != nil {
 			traderFollowHandler.RegisterRoutes(v1, middleware.JWT(authService))
@@ -192,6 +195,14 @@ func (s *Server) SetupPublicRoutes(
 			assetLogoRoutes := v1.Group("/assets")
 			{
 				assetLogoRoutes.GET("/logos/:assetId", assetLogoHandler.ServeLogo)
+			}
+		}
+
+		// Global search
+		if searchHandler != nil {
+			searchRoutes := v1.Group("/search")
+			{
+				searchRoutes.GET("/suggest", middleware.SearchRateLimit(), searchHandler.Suggest)
 			}
 		}
 	}

@@ -16,10 +16,9 @@ var addrRe = regexp.MustCompile(`^0x[0-9a-f]{40}$`)
 // MaxNameRunes caps group names (parity with the legacy groups API).
 const MaxNameRunes = 100
 
-// MaxAliasRunes caps member aliases; MaxNoteRunes caps member notes (BE-2).
+// MaxNoteRunes caps member notes (BE-2).
 const (
-	MaxAliasRunes = 100
-	MaxNoteRunes  = 500
+	MaxNoteRunes = 500
 )
 
 // Group is one row of trader_groups: user-owned, name unique per user.
@@ -65,7 +64,7 @@ type GroupListItem struct {
 }
 
 // Member is one row of trader_group_members: (group, venue, address) with an
-// optional alias/note. Metrics are never copied here (spec A8); the Metrics
+// optional note. Metrics are never copied here (spec A8); the Metrics
 // field is populated per-request from the period cache (null when the wallet
 // has no metrics for the period �?" same semantics as trader detail).
 type Member struct {
@@ -74,7 +73,6 @@ type Member struct {
 	Venue         string                `json:"venue"`
 	WalletAddress string                `json:"wallet_address"`
 	DisplayName   *string               `json:"display_name"`
-	Alias         *string               `json:"alias"`
 	Note          *string               `json:"note"`
 	Metrics       *trader.PeriodMetrics `json:"metrics"`
 }
@@ -85,7 +83,6 @@ type MemberRow struct {
 	Venue         string     `json:"venue"`
 	WalletAddress string     `json:"wallet_address"`
 	DisplayName   *string    `json:"display_name"`
-	Alias         *string    `json:"alias"`
 	Note          *string    `json:"note"`
 	AccountValue  *float64   `json:"account_value"`
 	UnrealizedPnL *float64   `json:"unrealized_pnl"`
@@ -174,7 +171,6 @@ type PositionTotals struct {
 type PositionWallet struct {
 	WalletAddress            string    `json:"wallet_address"`
 	DisplayName              *string   `json:"display_name"`
-	Alias                    *string   `json:"alias"`
 	Side                     string    `json:"side"`
 	Size                     float64   `json:"size"`
 	EntryPrice               *float64  `json:"entry_price"`
@@ -372,11 +368,10 @@ type AddMembersRequest struct {
 	Members []MemberInput `json:"members"`
 }
 
-// MemberInput identifies one wallet: venue + address, optional alias/note.
+// MemberInput identifies one wallet: venue + address, optional note.
 type MemberInput struct {
 	Venue         string `json:"venue"`
 	WalletAddress string `json:"wallet_address"`
-	Alias         string `json:"alias"`
 	Note          string `json:"note"`
 }
 
@@ -385,23 +380,20 @@ type UpdateMembersRequest struct {
 	Members []UpdateMemberInput `json:"members"`
 }
 
-// UpdateMemberInput edits one membership's alias/note. Pointers distinguish
+// UpdateMemberInput edits one membership's note. A pointer distinguishes
 // absent (keep) from present (set; trimmed, empty clears to NULL).
 type UpdateMemberInput struct {
 	Venue         string  `json:"venue"`
 	WalletAddress string  `json:"wallet_address"`
-	Alias         *string `json:"alias"`
 	Note          *string `json:"note"`
 }
 
-// ValidatedMemberUpdate is a normalized PATCH item. Set flags distinguish
+// ValidatedMemberUpdate is a normalized PATCH item. The set flag distinguishes
 // absent (keep the stored value) from present (set it; trimmed, empty clears
 // to NULL).
 type ValidatedMemberUpdate struct {
 	Venue         string
 	WalletAddress string
-	SetAlias      bool
-	Alias         string
 	SetNote       bool
 	Note          string
 }
@@ -416,14 +408,6 @@ func (in UpdateMemberInput) Validate() (ValidatedMemberUpdate, error) {
 	out.WalletAddress = strings.ToLower(strings.TrimSpace(in.WalletAddress))
 	if !addrRe.MatchString(out.WalletAddress) {
 		return out, domain.NewError(domain.ErrCodeValidation, "invalid member address")
-	}
-	if in.Alias != nil {
-		trimmed := strings.TrimSpace(*in.Alias)
-		if utf8.RuneCountInString(trimmed) > MaxAliasRunes {
-			return out, domain.NewError(domain.ErrCodeValidation, "alias exceeds 100 characters")
-		}
-		out.SetAlias = true
-		out.Alias = trimmed
 	}
 	if in.Note != nil {
 		trimmed := strings.TrimSpace(*in.Note)

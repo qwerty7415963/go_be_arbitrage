@@ -154,6 +154,7 @@ const (
 	ErrCodeTimeout          ErrorCode = "COMMON-906"
 	ErrCodeTooLarge         ErrorCode = "COMMON-907"
 	ErrCodeMethodNotAllowed ErrorCode = "COMMON-908"
+	ErrCodeInternalServer   ErrorCode = "COMMON-999"
 
 	// Scanner — trader search filter violations (spec v1.1: INVALID_FILTER).
 	ErrCodeInvalidFilter ErrorCode = "INVALID_FILTER"
@@ -341,6 +342,7 @@ var errorStatusMap = map[ErrorCode]int{
 	ErrCodeTimeout:          http.StatusGatewayTimeout,
 	ErrCodeTooLarge:         http.StatusRequestEntityTooLarge,
 	ErrCodeMethodNotAllowed: http.StatusMethodNotAllowed,
+	ErrCodeInternalServer:   http.StatusInternalServerError,
 
 	ErrCodeInvalidFilter: http.StatusBadRequest,
 }

@@ -29,6 +29,7 @@ import (
 	"github.com/qwerty7415963/go_be_arbitrage/internal/realtime"
 	"github.com/qwerty7415963/go_be_arbitrage/internal/reconciliation"
 	"github.com/qwerty7415963/go_be_arbitrage/internal/risk"
+	"github.com/qwerty7415963/go_be_arbitrage/internal/search"
 	"github.com/qwerty7415963/go_be_arbitrage/internal/storage"
 	"github.com/qwerty7415963/go_be_arbitrage/internal/strategy"
 	"github.com/qwerty7415963/go_be_arbitrage/internal/telegram"
@@ -369,8 +370,14 @@ func New(cfg *config.Config) (*App, error) {
 		log.Warn("realtime fill notifier disabled: missing telegram bot credentials")
 	}
 	realtimeTracker.Enabled = realtimeMatcher != nil
+
+	// Global search (wallet/market suggestions)
+	searchRepo := search.NewRepository(db.Pool())
+	searchService := search.NewService(searchRepo)
+	searchHandler := search.NewHandler(searchService)
+
 	httpServer := httpserver.New(cfg, log)
-	httpServer.SetupPublicRoutes(healthHandler, instrumentHandler, marketHandler, orderbookHandler, unifiedHandler, authService, authHandler, web3Handler, fundingArbitrageHandler, opportunityHandler, traderHandler, traderGroupHandler, traderFollowHandler, telegramHandler, assetLogoHandler)
+	httpServer.SetupPublicRoutes(healthHandler, instrumentHandler, marketHandler, orderbookHandler, unifiedHandler, authService, authHandler, web3Handler, fundingArbitrageHandler, opportunityHandler, traderHandler, traderGroupHandler, traderFollowHandler, telegramHandler, assetLogoHandler, searchHandler)
 	httpServer.SetupAdminRoutes(venueHandler, instrumentHandler, marketHandler, orderbookHandler, storageHandler, authService, strategyHandler, riskHandler, executionHandler, reconciliationHandler, traderHandler, appSettingsHandler, assetLogoHandler, realtimeHandler)
 
 	return &App{

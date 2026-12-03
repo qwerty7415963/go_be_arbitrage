@@ -61,18 +61,18 @@ func TestUpdateMemberInput_Validate(t *testing.T) {
 	if v.Venue != "hyperliquid" || v.WalletAddress != "0xabcdef0123456789abcdef0123456789abcdef01" {
 		t.Errorf("normalize: %+v", v)
 	}
-	if v.SetAlias || v.SetNote {
+	if v.SetNote {
 		t.Errorf("absent must not set: %+v", v)
 	}
 
 	v, err = UpdateMemberInput{
 		Venue: "hyperliquid", WalletAddress: "0xabcdef0123456789abcdef0123456789abcdef01",
-		Alias: strPtr("  whale  "), Note: strPtr(""),
+		Note: strPtr("  whale  "),
 	}.Validate()
 	if err != nil {
 		t.Fatalf("present: %v", err)
 	}
-	if !v.SetAlias || v.Alias != "whale" || !v.SetNote || v.Note != "" {
+	if !v.SetNote || v.Note != "whale" {
 		t.Errorf("tri-state: %+v", v)
 	}
 
@@ -83,12 +83,6 @@ func TestUpdateMemberInput_Validate(t *testing.T) {
 	badAddr := UpdateMemberInput{Venue: "hyperliquid", WalletAddress: "zzz"}
 	if _, err := badAddr.Validate(); err == nil {
 		t.Error("bad address must fail")
-	}
-	long := strings.Repeat("x", 101)
-	if _, err := (UpdateMemberInput{Venue: "hyperliquid",
-		WalletAddress: "0xabcdef0123456789abcdef0123456789abcdef01",
-		Alias:         &long}).Validate(); err == nil {
-		t.Error("alias over cap must fail")
 	}
 	longNote := strings.Repeat("y", 501)
 	if _, err := (UpdateMemberInput{Venue: "hyperliquid",

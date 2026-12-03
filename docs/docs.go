@@ -5204,6 +5204,106 @@ const docTemplate = `{
                 }
             }
         },
+        "/v1/search/suggest": {
+            "get": {
+                "description": "Search wallets and markets by address, display name, or symbol. Returns up to limit items per group.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "search"
+                ],
+                "summary": "Global search suggestions",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Search query (2-100 characters)",
+                        "name": "q",
+                        "in": "query"
+                    },
+                    {
+                        "type": "integer",
+                        "description": "Results per group (default 5, clamped 1-10)",
+                        "name": "limit",
+                        "in": "query"
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/api.Response"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/search.SuggestResponse"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/api.Response"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "error": {
+                                            "$ref": "#/definitions/api.ErrorBody"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    },
+                    "429": {
+                        "description": "Too Many Requests",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/api.Response"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "error": {
+                                            "$ref": "#/definitions/api.ErrorBody"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/api.Response"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "error": {
+                                            "$ref": "#/definitions/api.ErrorBody"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    }
+                }
+            }
+        },
         "/v1/storage/audit/{tenant_id}": {
             "get": {
                 "description": "List audit events for a tenant",
@@ -7755,7 +7855,7 @@ const docTemplate = `{
                         "BearerAuth": []
                     }
                 ],
-                "description": "Adds (venue, address) memberships with optional alias/note; idempotent (existing rows keep alias/note). Unknown wallet is 404. Requires JWT.",
+                "description": "Adds (venue, address) memberships with optional note; idempotent (existing rows keep note). Unknown wallet is 404. Requires JWT.",
                 "consumes": [
                     "application/json"
                 ],
@@ -8019,7 +8119,7 @@ const docTemplate = `{
                         "BearerAuth": []
                     }
                 ],
-                "description": "Sets alias/note on existing memberships. Per item: absent field keeps, present value sets (trimmed), present empty clears to NULL. Alias max 100 runes, note max 500. Absent memberships are a no-op. Requires JWT.",
+                "description": "Sets note on existing memberships. Per item: absent field keeps, present value sets (trimmed), present empty clears to NULL. Note max 500. Absent memberships are a no-op. Requires JWT.",
                 "consumes": [
                     "application/json"
                 ],
@@ -8851,7 +8951,7 @@ const docTemplate = `{
         },
         "/v1/traders/overview": {
             "get": {
-                "description": "Aggregate trader overview buckets (PnL + account) with series.",
+                "description": "Aggregate trader overview buckets (PnL + account) for the fixed 30D realized-PnL view.",
                 "produces": [
                     "application/json"
                 ],
@@ -8865,37 +8965,6 @@ const docTemplate = `{
                         "default": "hyperliquid",
                         "description": "Venue code",
                         "name": "venue",
-                        "in": "query"
-                    },
-                    {
-                        "enum": [
-                            "1D",
-                            "7D",
-                            "30D",
-                            "ALL"
-                        ],
-                        "type": "string",
-                        "default": "30D",
-                        "description": "Period",
-                        "name": "period",
-                        "in": "query"
-                    },
-                    {
-                        "enum": [
-                            "pnl",
-                            "realized_pnl"
-                        ],
-                        "type": "string",
-                        "default": "realized_pnl",
-                        "description": "PnL metric",
-                        "name": "pnl_metric",
-                        "in": "query"
-                    },
-                    {
-                        "type": "integer",
-                        "default": 30,
-                        "description": "Series days 7..90",
-                        "name": "series_days",
                         "in": "query"
                     }
                 ],
@@ -9380,7 +9449,7 @@ const docTemplate = `{
         },
         "/v1/traders/overview/series": {
             "get": {
-                "description": "PnL and account series for trader overview.",
+                "description": "PnL and account series for the fixed 30D realized-PnL overview.",
                 "produces": [
                     "application/json"
                 ],
@@ -9394,37 +9463,6 @@ const docTemplate = `{
                         "default": "hyperliquid",
                         "description": "Venue code",
                         "name": "venue",
-                        "in": "query"
-                    },
-                    {
-                        "enum": [
-                            "1D",
-                            "7D",
-                            "30D",
-                            "ALL"
-                        ],
-                        "type": "string",
-                        "default": "30D",
-                        "description": "Period",
-                        "name": "period",
-                        "in": "query"
-                    },
-                    {
-                        "enum": [
-                            "pnl",
-                            "realized_pnl"
-                        ],
-                        "type": "string",
-                        "default": "realized_pnl",
-                        "description": "PnL metric",
-                        "name": "pnl_metric",
-                        "in": "query"
-                    },
-                    {
-                        "type": "integer",
-                        "default": 30,
-                        "description": "Series days 7..90",
-                        "name": "series_days",
                         "in": "query"
                     }
                 ],
@@ -13356,6 +13394,99 @@ const docTemplate = `{
                 }
             }
         },
+        "search.MarketResult": {
+            "type": "object",
+            "properties": {
+                "base_asset": {
+                    "type": "string"
+                },
+                "canonical_symbol": {
+                    "type": "string"
+                },
+                "instrument_type": {
+                    "type": "string"
+                },
+                "market": {
+                    "type": "string",
+                    "example": "BTC"
+                },
+                "match": {
+                    "type": "string",
+                    "example": "exact_symbol"
+                },
+                "venue": {
+                    "type": "string",
+                    "example": "hyperliquid"
+                },
+                "venue_name": {
+                    "type": "string",
+                    "example": "Hyperliquid"
+                },
+                "watched": {
+                    "type": "boolean"
+                }
+            }
+        },
+        "search.SuggestResponse": {
+            "type": "object",
+            "properties": {
+                "markets": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/search.MarketResult"
+                    }
+                },
+                "query": {
+                    "type": "string",
+                    "example": "btc"
+                },
+                "wallets": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/search.WalletResult"
+                    }
+                }
+            }
+        },
+        "search.VenueOption": {
+            "type": "object",
+            "properties": {
+                "code": {
+                    "type": "string",
+                    "example": "hyperliquid"
+                },
+                "name": {
+                    "type": "string",
+                    "example": "Hyperliquid"
+                }
+            }
+        },
+        "search.WalletResult": {
+            "type": "object",
+            "properties": {
+                "address": {
+                    "type": "string",
+                    "example": "0x1234567890abcdef1234567890abcdef12345678"
+                },
+                "display_name": {
+                    "type": "string"
+                },
+                "match": {
+                    "type": "string",
+                    "example": "address_prefix"
+                },
+                "venue": {
+                    "type": "string",
+                    "example": "hyperliquid"
+                },
+                "venues": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/search.VenueOption"
+                    }
+                }
+            }
+        },
         "strategy.CreateStrategyRequest": {
             "type": "object",
             "required": [
@@ -13859,10 +13990,16 @@ const docTemplate = `{
                 "address": {
                     "type": "string"
                 },
+                "alias": {
+                    "type": "string"
+                },
                 "bias": {
                     "type": "string"
                 },
                 "cohort": {
+                    "type": "string"
+                },
+                "data_status": {
                     "type": "string"
                 },
                 "display_name": {
@@ -15370,9 +15507,6 @@ const docTemplate = `{
         "tradergroup.Member": {
             "type": "object",
             "properties": {
-                "alias": {
-                    "type": "string"
-                },
                 "display_name": {
                     "type": "string"
                 },
@@ -15399,9 +15533,6 @@ const docTemplate = `{
         "tradergroup.MemberInput": {
             "type": "object",
             "properties": {
-                "alias": {
-                    "type": "string"
-                },
                 "note": {
                     "type": "string"
                 },
@@ -15534,9 +15665,6 @@ const docTemplate = `{
         "tradergroup.PositionWallet": {
             "type": "object",
             "properties": {
-                "alias": {
-                    "type": "string"
-                },
                 "as_of": {
                     "type": "string"
                 },
@@ -15635,9 +15763,6 @@ const docTemplate = `{
         "tradergroup.UpdateMemberInput": {
             "type": "object",
             "properties": {
-                "alias": {
-                    "type": "string"
-                },
                 "note": {
                     "type": "string"
                 },
