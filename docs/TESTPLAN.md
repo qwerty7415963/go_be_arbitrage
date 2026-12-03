@@ -1993,3 +1993,26 @@ Endpoint: `GET /v1/search/suggest?q=&limit=` — public, optional JWT, no auth b
 | GS-I-06 | Watched-market union + dedupe | duplicate `(venue, market)` becomes one watched result |
 | GS-I-07 | Disabled venue market exclusion | no market rows from disabled venue |
 | GS-I-08 | Wallet venue dedupe through service | one wallet, both venue badges |
+
+### 19.33 Trader alias unification (contract v1.0)
+
+Single user alias = trader_follows.alias; trader_group_members.alias dropped. Group Telegram alerts include the group name; non-group notifications unchanged.
+
+#### Unit/Handler
+| ID | Case | Expected |
+|----|------|----------|
+| ALIAS-H-01 | TestHandler_UpdateMembers | note-only payload; no alias in ValidatedMemberUpdate |
+| ALIAS-H-02 | TestHandler_BucketWallets_PassesUserAndExposesAliasStatus | user_id forwarded; alias/data_status in response |
+
+#### Integration
+| ID | Case | Expected |
+|----|------|----------|
+| ALIAS-R-01 | Group lifecycle/add/update | no alias column in reads/writes; note round-trips |
+| ALIAS-R-02 | FollowAliases | maps lowercased address to follow alias for the caller only |
+| ALIAS-R-03 | Bucket read model | data_status round-trips; null when absent |
+
+#### E2E
+| ID | Case | Expected |
+|----|------|----------|
+| ALIAS-E-01 | Bucket wallets | alias returned for authenticated caller; null anonymous |
+| ALIAS-E-02 | Group alerts | Telegram body prefixes group name; wallet label uses follow alias |

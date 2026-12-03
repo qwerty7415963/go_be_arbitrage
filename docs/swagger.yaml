@@ -1705,9 +1705,13 @@ definitions:
     properties:
       address:
         type: string
+      alias:
+        type: string
       bias:
         type: string
       cohort:
+        type: string
+      data_status:
         type: string
       display_name:
         type: string
@@ -2701,8 +2705,6 @@ definitions:
     type: object
   tradergroup.Member:
     properties:
-      alias:
-        type: string
       display_name:
         type: string
       group_id:
@@ -2720,8 +2722,6 @@ definitions:
     type: object
   tradergroup.MemberInput:
     properties:
-      alias:
-        type: string
       note:
         type: string
       venue:
@@ -2808,8 +2808,6 @@ definitions:
     type: object
   tradergroup.PositionWallet:
     properties:
-      alias:
-        type: string
       as_of:
         type: string
       display_name:
@@ -2874,8 +2872,6 @@ definitions:
     type: object
   tradergroup.UpdateMemberInput:
     properties:
-      alias:
-        type: string
       note:
         type: string
       venue:
@@ -7580,9 +7576,9 @@ paths:
     patch:
       consumes:
       - application/json
-      description: 'Sets alias/note on existing memberships. Per item: absent field
-        keeps, present value sets (trimmed), present empty clears to NULL. Alias max
-        100 runes, note max 500. Absent memberships are a no-op. Requires JWT.'
+      description: 'Sets note on existing memberships. Per item: absent field keeps,
+        present value sets (trimmed), present empty clears to NULL. Note max 500.
+        Absent memberships are a no-op. Requires JWT.'
       parameters:
       - description: Group ID
         in: path
@@ -7654,8 +7650,8 @@ paths:
     post:
       consumes:
       - application/json
-      description: Adds (venue, address) memberships with optional alias/note; idempotent
-        (existing rows keep alias/note). Unknown wallet is 404. Requires JWT.
+      description: Adds (venue, address) memberships with optional note; idempotent
+        (existing rows keep note). Unknown wallet is 404. Requires JWT.
       parameters:
       - description: Group ID
         in: path

@@ -781,7 +781,6 @@ func (r *Repository) AddMembers(ctx context.Context, groupID, userID uuid.UUID, 
 	for _, it := range items {
 		it.Venue = strings.ToLower(strings.TrimSpace(it.Venue))
 		it.WalletAddress = strings.ToLower(strings.TrimSpace(it.WalletAddress))
-		it.Alias = strings.TrimSpace(it.Alias)
 		it.Note = strings.TrimSpace(it.Note)
 		normItems = append(normItems, it)
 	}
@@ -853,10 +852,10 @@ func (r *Repository) AddMembers(ctx context.Context, groupID, userID uuid.UUID, 
 			return 0, 0, domain.NewError(domain.ErrCodeNotFound, "unknown wallet: "+it.WalletAddress)
 		}
 		tag, err := tx.Exec(ctx, `
-			INSERT INTO trader_group_members (group_id, venue_id, wallet_address, alias, note)
-			VALUES ($1, $2, $3, $4, $5)
+			INSERT INTO trader_group_members (group_id, venue_id, wallet_address, note)
+			VALUES ($1, $2, $3, $4)
 			ON CONFLICT (group_id, venue_id, wallet_address) DO NOTHING`,
-			groupID, venueID, it.WalletAddress, it.Alias, it.Note)
+			groupID, venueID, it.WalletAddress, it.Note)
 		if err != nil {
 			return 0, 0, err
 		}
@@ -929,7 +928,7 @@ func (r *Repository) RemoveMembers(ctx context.Context, groupID, userID uuid.UUI
 	return int64(len(removedRows)), nil
 }
 
-// UpdateMembers sets alias/note on existing memberships.
+// UpdateMembers sets note on existing memberships.
 func (r *Repository) UpdateMembers(ctx context.Context, groupID, userID uuid.UUID, items []ValidatedMemberUpdate) (int64, error) {
 	if err := r.requireOwner(ctx, groupID, userID); err != nil {
 		return 0, err
@@ -962,14 +961,11 @@ func (r *Repository) UpdateMembers(ctx context.Context, groupID, userID uuid.UUI
 		}
 		tag, err := tx.Exec(ctx, `
 			UPDATE trader_group_members
-			SET alias = CASE WHEN $4 THEN NULLIF($5, '') ELSE alias END,
-			    note = CASE WHEN $6 THEN NULLIF($7, '') ELSE note END,
+			SET note = CASE WHEN $4 THEN NULLIF($5, '') ELSE note END,
 			    updated_at = NOW()
 			WHERE group_id = $1 AND venue_id = $2 AND wallet_address = $3
-			  AND (CASE WHEN $4 THEN NULLIF($5, '') ELSE alias END IS DISTINCT FROM alias
-			    OR CASE WHEN $6 THEN NULLIF($7, '') ELSE note END IS DISTINCT FROM note)`,
-			groupID, venueID, it.WalletAddress,
-			it.SetAlias, it.Alias, it.SetNote, it.Note)
+			  AND CASE WHEN $4 THEN NULLIF($5, '') ELSE note END IS DISTINCT FROM note`,
+			groupID, venueID, it.WalletAddress, it.SetNote, it.Note)
 		if err != nil {
 			return 0, err
 		}
@@ -1022,7 +1018,7 @@ func (r *Repository) ListMembers(ctx context.Context, groupID, userID uuid.UUID,
 
 	// fetch members
 	mrows, err := r.pool.Query(ctx, `
-		SELECT m.venue_id, v.code, m.wallet_address, COALESCE(f.alias, r.display_name), m.alias, m.note, m.updated_at,
+		SELECT m.venue_id, v.code, m.wallet_address, COALESCE(f.alias, r.display_name), m.note, m.updated_at,
 		       CASE WHEN f.user_id IS NOT NULL THEN TRUE ELSE FALSE END
 		FROM trader_group_members m
 		JOIN venues v ON v.id = m.venue_id
@@ -1037,7 +1033,6 @@ func (r *Repository) ListMembers(ctx context.Context, groupID, userID uuid.UUID,
 		venue      string
 		addr       string
 		display    *string
-		alias      *string
 		note       *string
 		updated    time.Time
 		isFollowed bool
@@ -1045,7 +1040,7 @@ func (r *Repository) ListMembers(ctx context.Context, groupID, userID uuid.UUID,
 	var bases []memberBase
 	for mrows.Next() {
 		var b memberBase
-		if err := mrows.Scan(&b.venueID, &b.venue, &b.addr, &b.display, &b.alias, &b.note, &b.updated, &b.isFollowed); err != nil {
+		if err := mrows.Scan(&b.venueID, &b.venue, &b.addr, &b.display, &b.note, &b.updated, &b.isFollowed); err != nil {
 			mrows.Close()
 			return nil, 0, err
 		}
@@ -1090,7 +1085,6 @@ func (r *Repository) ListMembers(ctx context.Context, groupID, userID uuid.UUID,
 			Venue:         b.venue,
 			WalletAddress: strings.ToLower(strings.TrimSpace(b.addr)),
 			DisplayName:   b.display,
-			Alias:         b.alias,
 			Note:          b.note,
 			UpdatedAt:     b.updated,
 			IsFollowed:    b.isFollowed,
@@ -1174,9 +1168,6 @@ func (r *Repository) ListMembers(ctx context.Context, groupID, userID uuid.UUID,
 			s := strings.ToLower(params.Search)
 			match := strings.Contains(strings.ToLower(b.addr), s)
 			if b.display != nil && strings.Contains(strings.ToLower(*b.display), s) {
-				match = true
-			}
-			if b.alias != nil && strings.Contains(strings.ToLower(*b.alias), s) {
 				match = true
 			}
 			if !match {
@@ -1351,7 +1342,7 @@ func (r *Repository) Duplicate(ctx context.Context, groupID, userID uuid.UUID, n
 	}
 
 	// copy members
-	rows, err := tx.Query(ctx, `SELECT venue_id, wallet_address, alias, note FROM trader_group_members WHERE group_id = $1`, groupID)
+	rows, err := tx.Query(ctx, `SELECT venue_id, wallet_address, note FROM trader_group_members WHERE group_id = $1`, groupID)
 	if err != nil {
 		tx.Rollback(ctx)
 		return nil, err
@@ -1359,13 +1350,12 @@ func (r *Repository) Duplicate(ctx context.Context, groupID, userID uuid.UUID, n
 	type m struct {
 		venue uuid.UUID
 		addr  string
-		alias *string
 		note  *string
 	}
 	var members []m
 	for rows.Next() {
 		var mm m
-		if err := rows.Scan(&mm.venue, &mm.addr, &mm.alias, &mm.note); err != nil {
+		if err := rows.Scan(&mm.venue, &mm.addr, &mm.note); err != nil {
 			rows.Close()
 			tx.Rollback(ctx)
 			return nil, err
@@ -1379,10 +1369,10 @@ func (r *Repository) Duplicate(ctx context.Context, groupID, userID uuid.UUID, n
 	}
 	for _, mm := range members {
 		_, err := tx.Exec(ctx, `
-			INSERT INTO trader_group_members (group_id, venue_id, wallet_address, alias, note)
-			VALUES ($1, $2, $3, $4, $5)
+			INSERT INTO trader_group_members (group_id, venue_id, wallet_address, note)
+			VALUES ($1, $2, $3, $4)
 			ON CONFLICT (group_id, venue_id, wallet_address) DO NOTHING`,
-			g.ID, mm.venue, mm.addr, mm.alias, mm.note)
+			g.ID, mm.venue, mm.addr, mm.note)
 		if err != nil {
 			tx.Rollback(ctx)
 			return nil, err
@@ -2358,11 +2348,15 @@ func (r *Repository) Positions(ctx context.Context, groupID, userID uuid.UUID) (
 		}
 	}
 
-	// display name + alias maps
+	// display name map (follow alias preferred over registry name)
 	displayNameMap := map[walletKey]*string{}
-	aliasMap := map[walletKey]*string{}
 	if len(vids) > 0 {
-		drows, _ := r.pool.Query(ctx, `SELECT venue_id, wallet_address, display_name FROM trader_registry WHERE (venue_id, wallet_address) IN (SELECT unnest($1::uuid[]), unnest($2::text[]))`, vids, addrs)
+		drows, _ := r.pool.Query(ctx, `
+			SELECT r.venue_id, r.wallet_address, COALESCE(f.alias, r.display_name)
+			FROM trader_registry r
+			LEFT JOIN trader_follows f ON f.venue_id = r.venue_id AND f.wallet_address = r.wallet_address AND f.user_id = $3
+			WHERE (r.venue_id, r.wallet_address) IN (SELECT unnest($1::uuid[]), unnest($2::text[]))`,
+			vids, addrs, userID)
 		if drows != nil {
 			for drows.Next() {
 				var vid uuid.UUID
@@ -2373,23 +2367,6 @@ func (r *Repository) Positions(ctx context.Context, groupID, userID uuid.UUID) (
 				}
 			}
 			drows.Close()
-		}
-		arows, _ := r.pool.Query(ctx, `SELECT venue_id, wallet_address, alias FROM trader_group_members WHERE group_id = $1`, groupID)
-		if arows != nil {
-			for arows.Next() {
-				var vid uuid.UUID
-				var addr string
-				var alias string
-				if err := arows.Scan(&vid, &addr, &alias); err == nil {
-					a := alias
-					if strings.TrimSpace(a) == "" {
-						aliasMap[walletKey{venueID: vid, addr: strings.ToLower(strings.TrimSpace(addr))}] = nil
-					} else {
-						aliasMap[walletKey{venueID: vid, addr: strings.ToLower(strings.TrimSpace(addr))}] = &a
-					}
-				}
-			}
-			arows.Close()
 		}
 	}
 
@@ -2440,7 +2417,6 @@ func (r *Repository) Positions(ctx context.Context, groupID, userID uuid.UUID) (
 		row.Wallets = append(row.Wallets, PositionWallet{
 			WalletAddress:            pr.addr,
 			DisplayName:              displayNameMap[k],
-			Alias:                    aliasMap[k],
 			Side:                     pr.side,
 			Size:                     pr.size,
 			EntryPrice:               pr.entry,

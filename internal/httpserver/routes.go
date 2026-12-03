@@ -181,7 +181,7 @@ func (s *Server) SetupPublicRoutes(
 		}
 
 		// Trader Scanner
-		traderHandler.RegisterRoutes(v1, Timeout(55*time.Second))
+		traderHandler.RegisterRoutes(v1, middleware.OptionalJWT(authService), Timeout(55*time.Second))
 		traderGroupHandler.RegisterRoutes(v1, middleware.JWT(authService))
 		if traderFollowHandler != nil {
 			traderFollowHandler.RegisterRoutes(v1, middleware.JWT(authService))

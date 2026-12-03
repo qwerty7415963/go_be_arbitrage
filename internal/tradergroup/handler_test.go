@@ -348,7 +348,7 @@ func TestHandler_Delete(t *testing.T) {
 // GRP-M-02: PATCH members — {updated} shape, validation, auth, isolation.
 func TestHandler_UpdateMembers(t *testing.T) {
 	h := NewHandler(&mockStore{updateMembersFn: func(_ context.Context, _ uuid.UUID, _ uuid.UUID, items []ValidatedMemberUpdate) (int64, error) {
-		if len(items) != 1 || !items[0].SetAlias || items[0].Alias != "w1" || items[0].SetNote {
+		if len(items) != 1 || !items[0].SetNote || items[0].Note != "n1" {
 			t.Errorf("tri-state items: %+v", items)
 		}
 		if items[0].Venue != "hyperliquid" {
@@ -357,7 +357,7 @@ func TestHandler_UpdateMembers(t *testing.T) {
 		return 1, nil
 	}})
 	w := doReq(t, testRouter(h, true), "PATCH", "/v1/trader-groups/"+uuid.NewString()+"/members",
-		`{"members":[{"venue":"Hyperliquid","wallet_address":"0xABCDEF0123456789abcdef0123456789ABCDEF01","alias":"w1"}]}`)
+		`{"members":[{"venue":"Hyperliquid","wallet_address":"0xABCDEF0123456789abcdef0123456789ABCDEF01","note":"n1"}]}`)
 	if w.Code != http.StatusOK {
 		t.Fatalf("got %d %s", w.Code, w.Body.String())
 	}
@@ -377,15 +377,15 @@ func TestHandler_UpdateMembers(t *testing.T) {
 		t.Errorf("anonymous: got %d", w2.Code)
 	}
 
-	// Over-cap alias → 400, store untouched.
+	// Over-cap note → 400, store untouched.
 	called := false
-	long := strings.Repeat("x", 101)
+	long := strings.Repeat("x", 501)
 	h3 := NewHandler(&mockStore{updateMembersFn: func(context.Context, uuid.UUID, uuid.UUID, []ValidatedMemberUpdate) (int64, error) {
 		called = true
 		return 0, nil
 	}})
 	w3 := doReq(t, testRouter(h3, true), "PATCH", "/v1/trader-groups/"+uuid.NewString()+"/members",
-		`{"members":[{"venue":"hyperliquid","wallet_address":"0xabcdef0123456789abcdef0123456789abcdef01","alias":"`+long+`"}]}`)
+		`{"members":[{"venue":"hyperliquid","wallet_address":"0xabcdef0123456789abcdef0123456789abcdef01","note":"`+long+`"}]}`)
 	if w3.Code != http.StatusBadRequest || called {
 		t.Errorf("cap: got %d called=%v", w3.Code, called)
 	}

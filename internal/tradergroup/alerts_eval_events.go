@@ -13,7 +13,7 @@ import (
 type tgMember struct {
 	venueID uuid.UUID
 	addr    string
-	alias   string
+	label   string
 }
 
 func (r *Repository) EvaluateEventAlerts(ctx context.Context) error {
@@ -339,7 +339,7 @@ func (r *Repository) evaluateEvents(ctx context.Context, alert *GroupAlert) erro
 }
 
 func (r *Repository) groupMembers(ctx context.Context, groupID uuid.UUID) ([]tgMember, error) {
-	rows, err := r.pool.Query(ctx, `SELECT m.venue_id, m.wallet_address, COALESCE(m.alias, f.alias, r.display_name, m.wallet_address)
+	rows, err := r.pool.Query(ctx, `SELECT m.venue_id, m.wallet_address, COALESCE(f.alias, r.display_name, m.wallet_address)
 		FROM trader_group_members m
 		LEFT JOIN trader_follows f ON f.venue_id = m.venue_id AND f.wallet_address = m.wallet_address AND f.user_id = (SELECT user_id FROM trader_groups WHERE id = $1)
 		LEFT JOIN trader_registry r ON r.venue_id = m.venue_id AND r.wallet_address = m.wallet_address
@@ -351,7 +351,7 @@ func (r *Repository) groupMembers(ctx context.Context, groupID uuid.UUID) ([]tgM
 	var out []tgMember
 	for rows.Next() {
 		var m tgMember
-		if err := rows.Scan(&m.venueID, &m.addr, &m.alias); err != nil {
+		if err := rows.Scan(&m.venueID, &m.addr, &m.label); err != nil {
 			return nil, err
 		}
 		m.addr = strings.ToLower(strings.TrimSpace(m.addr))
@@ -380,8 +380,8 @@ func (r *Repository) subjectCooldownOK(ctx context.Context, alert *GroupAlert, s
 func aliasFor(members []tgMember, addr string) string {
 	addr = strings.ToLower(strings.TrimSpace(addr))
 	for _, m := range members {
-		if strings.ToLower(strings.TrimSpace(m.addr)) == addr && m.alias != "" {
-			return m.alias
+		if strings.ToLower(strings.TrimSpace(m.addr)) == addr && m.label != "" {
+			return m.label
 		}
 	}
 	if addr == "" {

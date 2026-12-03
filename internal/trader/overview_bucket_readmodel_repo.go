@@ -66,7 +66,7 @@ func (r *Repository) GetBucketMembers(ctx context.Context, venueID uuid.UUID, ki
 	}
 
 	q := `
-		SELECT wallet_address, display_name, perp_equity, position_value, sum_upnl,
+		SELECT wallet_address, display_name, data_status, perp_equity, position_value, sum_upnl,
 		       leverage, win_rate, volume_range, realized_pnl, long_count, short_count
 		FROM trader_bucket_members
 		WHERE venue_id = $1 AND kind = $2 AND bucket_id = $3 AND period = $4
@@ -86,7 +86,8 @@ func (r *Repository) GetBucketMembers(ctx context.Context, venueID uuid.UUID, ki
 		var volumeRange sql.NullFloat64
 		var realizedPnl sql.NullFloat64
 		var displayName sql.NullString
-		if err := rows.Scan(&w.Address, &displayName, &w.PerpEquity, &posValue, &sumUpnl,
+		var dataStatus sql.NullString
+		if err := rows.Scan(&w.Address, &displayName, &dataStatus, &w.PerpEquity, &posValue, &sumUpnl,
 			&w.Leverage, &winRate, &volumeRange, &realizedPnl,
 			&w.LongCount, &w.ShortCount); err != nil {
 			return nil, 0, err
@@ -94,6 +95,10 @@ func (r *Repository) GetBucketMembers(ctx context.Context, venueID uuid.UUID, ki
 		if displayName.Valid {
 			v := displayName.String
 			w.DisplayName = &v
+		}
+		if dataStatus.Valid {
+			v := dataStatus.String
+			w.DataStatus = &v
 		}
 		if posValue.Valid {
 			v := posValue.Float64
@@ -248,11 +253,11 @@ func (r *Repository) UpsertBucketMembers(ctx context.Context, venueID uuid.UUID,
 	for _, w := range rows {
 		if _, err := tx.Exec(ctx, `
 			INSERT INTO trader_bucket_members
-				(venue_id, kind, bucket_id, period, wallet_address, display_name, perp_equity,
+				(venue_id, kind, bucket_id, period, wallet_address, display_name, data_status, perp_equity,
 				 position_value, sum_upnl, leverage, win_rate, volume_range, realized_pnl,
 				 bias, cohort, long_count, short_count, refreshed_at)
-			VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,NOW())`,
-			venueID, kind, bucketID, period, w.Address, w.DisplayName, w.PerpEquity,
+			VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,NOW())`,
+			venueID, kind, bucketID, period, w.Address, w.DisplayName, w.DataStatus, w.PerpEquity,
 			w.PositionValue, w.SumUpnl, w.Leverage, w.WinRate, w.VolumeRange, w.RealizedPnl,
 			nil, nil, w.LongCount, w.ShortCount); err != nil {
 			return err

@@ -120,6 +120,8 @@ type BucketDetailCoverage struct {
 type BucketWalletRow struct {
 	Address       string   `json:"address"`
 	DisplayName   *string  `json:"display_name"`
+	Alias         *string  `json:"alias"`
+	DataStatus    *string  `json:"data_status"`
 	PerpEquity    float64  `json:"perp_equity"`
 	PositionValue *float64 `json:"position_value"`
 	SumUpnl       *float64 `json:"sum_upnl"`

@@ -28,7 +28,7 @@ type ServiceInterface interface {
 	Overview(ctx context.Context, venueCode string) (*TraderOverview, error)
 	OverviewSeries(ctx context.Context, venueCode string) (*OverviewSeries, error)
 	BucketDetail(ctx context.Context, venue, kind, id, period, rangeCode string) (*BucketDetail, error)
-	BucketWallets(ctx context.Context, venue, kind, id, period, sort, dir string, page, limit int) ([]BucketWalletRow, int, error)
+	BucketWallets(ctx context.Context, userID uuid.UUID, venue, kind, id, period, sort, dir string, page, limit int) ([]BucketWalletRow, int, error)
 	BucketMarkets(ctx context.Context, venue, kind, id, period, rangeCode, search, sort, dir string, page, limit int) ([]BucketMarketRow, int, string, error)
 	MarketDetail(ctx context.Context, venueCode, market string, from, to time.Time) (*MarketDetailResponse, error)
 	MarketWallets(ctx context.Context, venueCode, market string, from, to time.Time, winRateMin *float64, tradesMin *int, lastTradeAfter *time.Time, groups []uuid.UUID, sort, dir string, page, limit int) (*MarketWalletsResponse, error)

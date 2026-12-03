@@ -7855,7 +7855,7 @@ const docTemplate = `{
                         "BearerAuth": []
                     }
                 ],
-                "description": "Adds (venue, address) memberships with optional alias/note; idempotent (existing rows keep alias/note). Unknown wallet is 404. Requires JWT.",
+                "description": "Adds (venue, address) memberships with optional note; idempotent (existing rows keep note). Unknown wallet is 404. Requires JWT.",
                 "consumes": [
                     "application/json"
                 ],
@@ -8119,7 +8119,7 @@ const docTemplate = `{
                         "BearerAuth": []
                     }
                 ],
-                "description": "Sets alias/note on existing memberships. Per item: absent field keeps, present value sets (trimmed), present empty clears to NULL. Alias max 100 runes, note max 500. Absent memberships are a no-op. Requires JWT.",
+                "description": "Sets note on existing memberships. Per item: absent field keeps, present value sets (trimmed), present empty clears to NULL. Note max 500. Absent memberships are a no-op. Requires JWT.",
                 "consumes": [
                     "application/json"
                 ],
@@ -13990,10 +13990,16 @@ const docTemplate = `{
                 "address": {
                     "type": "string"
                 },
+                "alias": {
+                    "type": "string"
+                },
                 "bias": {
                     "type": "string"
                 },
                 "cohort": {
+                    "type": "string"
+                },
+                "data_status": {
                     "type": "string"
                 },
                 "display_name": {
@@ -15501,9 +15507,6 @@ const docTemplate = `{
         "tradergroup.Member": {
             "type": "object",
             "properties": {
-                "alias": {
-                    "type": "string"
-                },
                 "display_name": {
                     "type": "string"
                 },
@@ -15530,9 +15533,6 @@ const docTemplate = `{
         "tradergroup.MemberInput": {
             "type": "object",
             "properties": {
-                "alias": {
-                    "type": "string"
-                },
                 "note": {
                     "type": "string"
                 },
@@ -15665,9 +15665,6 @@ const docTemplate = `{
         "tradergroup.PositionWallet": {
             "type": "object",
             "properties": {
-                "alias": {
-                    "type": "string"
-                },
                 "as_of": {
                     "type": "string"
                 },
@@ -15766,9 +15763,6 @@ const docTemplate = `{
         "tradergroup.UpdateMemberInput": {
             "type": "object",
             "properties": {
-                "alias": {
-                    "type": "string"
-                },
                 "note": {
                     "type": "string"
                 },

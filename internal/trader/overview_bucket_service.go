@@ -281,7 +281,7 @@ func (s *Service) computeBucketDetail(ctx context.Context, venueCode, kind, id, 
 	return &result, nil
 }
 
-func (s *Service) BucketWallets(ctx context.Context, venueCode, kind, id, period, sort, dir string, page, limit int) ([]BucketWalletRow, int, error) {
+func (s *Service) BucketWallets(ctx context.Context, userID uuid.UUID, venueCode, kind, id, period, sort, dir string, page, limit int) ([]BucketWalletRow, int, error) {
 	venue := strings.ToLower(strings.TrimSpace(venueCode))
 	if venue == "" {
 		venue = DefaultVenue
@@ -329,6 +329,11 @@ func (s *Service) BucketWallets(ctx context.Context, venueCode, kind, id, period
 		return nil, 0, domain.NewError(domain.ErrCodeInvalidFilter, "limit must be 1..100")
 	}
 
+	venueID, err := s.repo.VenueIDByCode(ctx, venue)
+	if err != nil {
+		return nil, 0, domain.NewError(domain.ErrCodeInvalidFilter, "unknown venue")
+	}
+
 	cacheKey := fmt.Sprintf("wallets|%s|%s|%s|%s|%s|%s|%d|%d", venue, kind, id, period, sort, dir, page, limit)
 	s.bucketWalletsMu.Lock()
 	if c, ok := s.bucketWalletsCache[cacheKey]; ok && time.Now().Before(c.exp) {
@@ -336,16 +341,13 @@ func (s *Service) BucketWallets(ctx context.Context, venueCode, kind, id, period
 		for i := range c.val {
 			out[i] = c.val[i]
 			out[i].DisplayName = cloneStringPtr(c.val[i].DisplayName)
+			out[i].DataStatus = cloneStringPtr(c.val[i].DataStatus)
 		}
 		s.bucketWalletsMu.Unlock()
+		s.enrichWalletAliases(ctx, userID, venueID, out)
 		return out, c.total, nil
 	}
 	s.bucketWalletsMu.Unlock()
-
-	venueID, err := s.repo.VenueIDByCode(ctx, venue)
-	if err != nil {
-		return nil, 0, domain.NewError(domain.ErrCodeInvalidFilter, "unknown venue")
-	}
 
 	// read model
 	rows, rtotal, rerr := s.repo.GetBucketMembers(ctx, venueID, kind, id, period, sort, dir, page, limit)
@@ -357,6 +359,7 @@ func (s *Service) BucketWallets(ctx context.Context, venueCode, kind, id, period
 			out = append(out, BucketWalletRow{
 				Address:       r.Address,
 				DisplayName:   r.DisplayName,
+				DataStatus:    r.DataStatus,
 				PerpEquity:    r.PerpEquity,
 				PositionValue: r.PositionValue,
 				SumUpnl:       r.SumUpnl,
@@ -375,9 +378,12 @@ func (s *Service) BucketWallets(ctx context.Context, venueCode, kind, id, period
 		for i := range out {
 			cached[i] = out[i]
 			cached[i].DisplayName = cloneStringPtr(out[i].DisplayName)
+			cached[i].DataStatus = cloneStringPtr(out[i].DataStatus)
+			cached[i].Alias = nil
 		}
 		s.bucketWalletsCache[cacheKey] = cachedBucketWallets{val: cached, total: rtotal, exp: time.Now().UTC().Add(5 * time.Minute)}
 		s.bucketWalletsMu.Unlock()
+		s.enrichWalletAliases(ctx, userID, venueID, out)
 		return out, rtotal, nil
 	}
 
@@ -391,14 +397,39 @@ func (s *Service) BucketWallets(ctx context.Context, venueCode, kind, id, period
 	for i := range out {
 		cached[i] = out[i]
 		cached[i].DisplayName = cloneStringPtr(out[i].DisplayName)
+		cached[i].DataStatus = cloneStringPtr(out[i].DataStatus)
+		cached[i].Alias = nil
 	}
 	s.bucketWalletsCache[cacheKey] = cachedBucketWallets{val: cached, total: total, exp: time.Now().UTC().Add(5 * time.Minute)}
 	s.bucketWalletsMu.Unlock()
 
+	s.enrichWalletAliases(ctx, userID, venueID, out)
 	if rerr != nil || rtotal == 0 {
 		s.triggerBucketRefresh(ctx, venueID)
 	}
 	return out, total, nil
+}
+
+// enrichWalletAliases attaches the caller's follow aliases to the page rows.
+// The shared wallet cache never stores user-specific aliases.
+func (s *Service) enrichWalletAliases(ctx context.Context, userID, venueID uuid.UUID, rows []BucketWalletRow) {
+	if userID == uuid.Nil || len(rows) == 0 {
+		return
+	}
+	addrs := make([]string, 0, len(rows))
+	for i := range rows {
+		addrs = append(addrs, rows[i].Address)
+	}
+	aliases, err := s.repo.FollowAliases(ctx, userID, venueID, addrs)
+	if err != nil {
+		return
+	}
+	for i := range rows {
+		if a, ok := aliases[strings.ToLower(strings.TrimSpace(rows[i].Address))]; ok {
+			v := a
+			rows[i].Alias = &v
+		}
+	}
 }
 
 func (s *Service) computeBucketWallets(ctx context.Context, venueCode, kind, id, period, sort, dir string, page, limit int) ([]BucketWalletRow, int, error) {
@@ -473,6 +504,7 @@ func (s *Service) computeBucketWallets(ctx context.Context, venueCode, kind, id,
 		out = append(out, BucketWalletRow{
 			Address:       r.Address,
 			DisplayName:   r.DisplayName,
+			DataStatus:    r.DataStatus,
 			PerpEquity:    r.PerpEquity,
 			PositionValue: nil,
 			SumUpnl:       nil,

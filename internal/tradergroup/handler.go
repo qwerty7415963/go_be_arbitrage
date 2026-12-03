@@ -146,7 +146,6 @@ func normalizeMember(in MemberInput) (MemberInput, error) {
 	}
 	in.Venue = venue
 	in.WalletAddress = addr
-	in.Alias = strings.TrimSpace(in.Alias)
 	in.Note = strings.TrimSpace(in.Note)
 	return in, nil
 }
@@ -468,7 +467,7 @@ func (h *Handler) Delete(c *gin.Context) {
 
 // AddMembers godoc
 // @Summary      Add group members
-// @Description  Adds (venue, address) memberships with optional alias/note; idempotent (existing rows keep alias/note). Unknown wallet is 404. Requires JWT.
+// @Description  Adds (venue, address) memberships with optional note; idempotent (existing rows keep note). Unknown wallet is 404. Requires JWT.
 // @Tags         trader-groups
 // @Accept       json
 // @Produce      json
@@ -671,7 +670,7 @@ func (h *Handler) RemoveMembers(c *gin.Context) {
 
 // UpdateMembers godoc
 // @Summary      Update group members
-// @Description  Sets alias/note on existing memberships. Per item: absent field keeps, present value sets (trimmed), present empty clears to NULL. Alias max 100 runes, note max 500. Absent memberships are a no-op. Requires JWT.
+// @Description  Sets note on existing memberships. Per item: absent field keeps, present value sets (trimmed), present empty clears to NULL. Note max 500. Absent memberships are a no-op. Requires JWT.
 // @Tags         trader-groups
 // @Accept       json
 // @Produce      json

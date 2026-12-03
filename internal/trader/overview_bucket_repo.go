@@ -109,6 +109,32 @@ func (r *Repository) BucketWalletAddresses(ctx context.Context, venueID uuid.UUI
 	return out, rows.Err()
 }
 
+// FollowAliases returns the caller's follow aliases for the given wallets.
+func (r *Repository) FollowAliases(ctx context.Context, userID, venueID uuid.UUID, addresses []string) (map[string]string, error) {
+	out := map[string]string{}
+	if userID == uuid.Nil || len(addresses) == 0 {
+		return out, nil
+	}
+	rows, err := r.pool.Query(ctx, `
+		SELECT lower(wallet_address), alias
+		FROM trader_follows
+		WHERE user_id = $1 AND venue_id = $2 AND wallet_address = ANY($3)
+		  AND alias IS NOT NULL AND btrim(alias) <> ''`, userID, venueID, addresses)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var addr string
+		var alias string
+		if err := rows.Scan(&addr, &alias); err != nil {
+			return nil, err
+		}
+		out[strings.ToLower(strings.TrimSpace(addr))] = alias
+	}
+	return out, rows.Err()
+}
+
 // BucketPeriodAgg aggregates period metrics for wallets in a bucket.
 func (r *Repository) BucketPeriodAgg(ctx context.Context, venueID uuid.UUID, period string, wallets []string) (int64, int64, float64, float64, float64, error) {
 	var lc, sc int64
@@ -259,6 +285,7 @@ func (r *Repository) BucketPositioningSnapshots(ctx context.Context, venueID uui
 type repoBucketWallet struct {
 	Address       string
 	DisplayName   *string
+	DataStatus    *string
 	PerpEquity    float64
 	PositionValue *float64
 	SumUpnl       *float64
@@ -327,7 +354,7 @@ func (r *Repository) BucketWallets(ctx context.Context, venueID uuid.UUID, kind,
 			WHERE closed_at >= $3
 			GROUP BY venue_id, wallet_address
 		)
-		SELECT r.wallet_address, r.display_name,
+		SELECT r.wallet_address, r.display_name, m.data_status,
 		       COALESCE(e.end_equity, 0) AS perp_equity,
 		       p.pos_value AS position_value,
 		       CASE WHEN COALESCE(s.account_value, 0) <> 0
@@ -364,7 +391,7 @@ func (r *Repository) BucketWallets(ctx context.Context, venueID uuid.UUID, kind,
 	for rows.Next() {
 		var w repoBucketWallet
 		var posValue sql.NullFloat64
-		if err := rows.Scan(&w.Address, &w.DisplayName, &w.PerpEquity, &posValue,
+		if err := rows.Scan(&w.Address, &w.DisplayName, &w.DataStatus, &w.PerpEquity, &posValue,
 			&w.Leverage, &w.WinRate, &w.VolumeRange, &w.RealizedPnl,
 			&w.LongCount, &w.ShortCount); err != nil {
 			return nil, 0, err

@@ -120,7 +120,8 @@ func (h *Handler) BucketWallets(c *gin.Context) {
 		}
 		limit = n
 	}
-	rows, total, err := h.svc.BucketWallets(c.Request.Context(), venue, kind, id, period, sort, dir, page, limit)
+	userID := optionalUserID(c)
+	rows, total, err := h.svc.BucketWallets(c.Request.Context(), userID, venue, kind, id, period, sort, dir, page, limit)
 	if err != nil {
 		api.RespondError(c, appErr(err))
 		return

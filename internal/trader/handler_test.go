@@ -28,7 +28,7 @@ type mockService struct {
 	overviewFn       func(ctx context.Context, venue string) (*TraderOverview, error)
 	overviewSeriesFn func(ctx context.Context, venue string) (*OverviewSeries, error)
 	bucketDetailFn   func(ctx context.Context, venue, kind, id, period, rangeCode string) (*BucketDetail, error)
-	bucketWalletsFn  func(ctx context.Context, venue, kind, id, period, sort, dir string, page, limit int) ([]BucketWalletRow, int, error)
+	bucketWalletsFn  func(ctx context.Context, userID uuid.UUID, venue, kind, id, period, sort, dir string, page, limit int) ([]BucketWalletRow, int, error)
 	bucketMarketsFn  func(ctx context.Context, venue, kind, id, period, rangeCode, search, sort, dir string, page, limit int) ([]BucketMarketRow, int, string, error)
 	marketDetailFn   func(ctx context.Context, venue, market string, from, to time.Time) (*MarketDetailResponse, error)
 	marketWalletsFn  func(ctx context.Context, venue, market string, from, to time.Time, winRateMin *float64, tradesMin *int, lastTradeAfter *time.Time, groups []uuid.UUID, sort, dir string, page, limit int) (*MarketWalletsResponse, error)
@@ -121,11 +121,11 @@ func (m *mockService) BucketDetail(ctx context.Context, venue, kind, id, period,
 	return m.bucketDetailFn(ctx, venue, kind, id, period, rangeCode)
 }
 
-func (m *mockService) BucketWallets(ctx context.Context, venue, kind, id, period, sort, dir string, page, limit int) ([]BucketWalletRow, int, error) {
+func (m *mockService) BucketWallets(ctx context.Context, userID uuid.UUID, venue, kind, id, period, sort, dir string, page, limit int) ([]BucketWalletRow, int, error) {
 	if m.bucketWalletsFn == nil {
 		return nil, 0, domain.NewError(domain.ErrCodeNotFound, "not mocked")
 	}
-	return m.bucketWalletsFn(ctx, venue, kind, id, period, sort, dir, page, limit)
+	return m.bucketWalletsFn(ctx, userID, venue, kind, id, period, sort, dir, page, limit)
 }
 
 func (m *mockService) BucketMarkets(ctx context.Context, venue, kind, id, period, rangeCode, search, sort, dir string, page, limit int) ([]BucketMarketRow, int, string, error) {
@@ -605,7 +605,7 @@ func TestHandler_BucketDetail_ErrorMapping(t *testing.T) {
 func TestHandler_BucketWallets_DefaultsAndShape(t *testing.T) {
 	var gotSort, gotDir string
 	var gotPage, gotLimit int
-	h := NewHandler(&mockService{bucketWalletsFn: func(_ context.Context, venue, kind, id, period, sort, dir string, page, limit int) ([]BucketWalletRow, int, error) {
+	h := NewHandler(&mockService{bucketWalletsFn: func(_ context.Context, _ uuid.UUID, venue, kind, id, period, sort, dir string, page, limit int) ([]BucketWalletRow, int, error) {
 		gotSort, gotDir = sort, dir
 		gotPage, gotLimit = page, limit
 		return []BucketWalletRow{{Address: "0xabc", DisplayName: strPtr("name")}}, 1, nil
@@ -633,6 +633,43 @@ func TestHandler_BucketWallets_DefaultsAndShape(t *testing.T) {
 	}
 }
 
+func TestHandler_BucketWallets_PassesUserAndExposesAliasStatus(t *testing.T) {
+	userID := uuid.New()
+	var gotUser uuid.UUID
+	alias := "Ví vàng"
+	status := "ready"
+	h := NewHandler(&mockService{bucketWalletsFn: func(_ context.Context, uid uuid.UUID, _, _, _, _, _, _ string, _, _ int) ([]BucketWalletRow, int, error) {
+		gotUser = uid
+		return []BucketWalletRow{{
+			Address:     "0xabc",
+			DisplayName: strPtr("Smart Money"),
+			Alias:       &alias,
+			DataStatus:  &status,
+			Bias:        "neutral",
+			Cohort:      "small",
+		}}, 1, nil
+	}})
+	w := doReq(t, testRouter(h, userID.String()), "GET", "/v1/traders/overview/buckets/pnl/profitable/wallets", "")
+	if w.Code != http.StatusOK {
+		t.Fatalf("got %d %s", w.Code, w.Body.String())
+	}
+	if gotUser != userID {
+		t.Errorf("userID not forwarded: %s want %s", gotUser, userID)
+	}
+	var resp struct {
+		Data []BucketWalletRow `json:"data"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if len(resp.Data) != 1 || resp.Data[0].Alias == nil || *resp.Data[0].Alias != alias {
+		t.Errorf("alias missing: %+v", resp.Data)
+	}
+	if resp.Data[0].DataStatus == nil || *resp.Data[0].DataStatus != status {
+		t.Errorf("data_status missing: %+v", resp.Data)
+	}
+}
+
 func TestHandler_BucketWallets_Validation(t *testing.T) {
 	h := NewHandler(&mockService{})
 	w := doReq(t, testRouter(h, ""), "GET", "/v1/traders/overview/buckets/pnl/profitable/wallets?page=0", "")
@@ -646,7 +683,7 @@ func TestHandler_BucketWallets_Validation(t *testing.T) {
 }
 
 func TestHandler_BucketWallets_ErrorMapping(t *testing.T) {
-	h := NewHandler(&mockService{bucketWalletsFn: func(_ context.Context, _, _, _, _, _, _ string, _, _ int) ([]BucketWalletRow, int, error) {
+	h := NewHandler(&mockService{bucketWalletsFn: func(_ context.Context, _ uuid.UUID, _, _, _, _, _, _ string, _, _ int) ([]BucketWalletRow, int, error) {
 		return nil, 0, domain.NewError(domain.ErrCodeNotFound, "bucket not found")
 	}})
 	w := doReq(t, testRouter(h, ""), "GET", "/v1/traders/overview/buckets/pnl/profitable/wallets", "")
