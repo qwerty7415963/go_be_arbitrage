@@ -1948,3 +1948,47 @@ BE localize error messages per Accept-Language (Method B). See plans/wallet-tabs
 - P4-I1 PeriodMetrics pnl_source/roi_source roundtrip.
 - P4-I2 GroupStats ROI coverage and WindowDays.
 - P4-I3 Group list/detail consistency with cash flows.
+
+## Global Search (internal/search/)
+
+Endpoint: `GET /v1/search/suggest?q=&limit=` — public, optional JWT, no auth behavior difference.
+
+### Unit
+| ID | Case | Input | Expected |
+|----|------|-------|----------|
+| GS-U-01 | Normalize | `"  SMart   Money  "` | Raw trimmed; Lower lowercased; Compact collapsed |
+| GS-U-02 | Normalize full address | `0x` + 40 hex | `IsFullAddress=true`, Address normalized |
+| GS-U-03 | Normalize hex query | `DEADBEEF` | Address `0xdeadbeef` |
+| GS-U-04 | Normalize existing prefix | `0xABC` | Address `0xabc` |
+| GS-U-05 | Query length boundaries | 1/2/100/101 chars | TooShort only for 1; TooLong only for 101 |
+| GS-U-06 | ParseLimit | empty/abc/-3/0/1/10/11 | 5/5/1/1/1/10/10 |
+| GS-U-07 | Empty response serialization | short query | `wallets` and `markets` are `[]`, never `null` |
+| GS-U-08 | Wallet dedupe | same address on two venues | one result, highest score, venues aggregated |
+| GS-U-09 | Wallet venue ordering | binance + hyperliquid tie | hyperliquid primary/first |
+| GS-U-10 | Market dedupe | same `(venue, market)` twice | watched OR-merged, highest score kept |
+| GS-U-11 | Market ordering | same score | watched first, then hyperliquid |
+| GS-U-12 | Match mapping | tier-1/fuzzy score bands | wallet and market match enum correct |
+
+### Handler
+| ID | Case | Input | Expected |
+|----|------|-------|----------|
+| GS-H-01 | Default limit | `?q=btc` | 200; service receives limit 5 |
+| GS-H-02 | Clamped limit | `?q=btc&limit=99` | 200; limit clamped to 10 |
+| GS-H-03 | Invalid limit | `?q=btc&limit=abc` | 200; limit falls back to 5 |
+| GS-H-04 | Zero limit | `?q=btc&limit=0` | 200; clamped to 1 |
+| GS-H-05 | Short query | `?q=b` | 200 with empty arrays; repository not called |
+| GS-H-06 | Oversized query | 101-char `q` | 400 `COMMON-902` |
+| GS-H-07 | Service error | repository failure | 500 `COMMON-999` |
+| GS-H-08 | Rate limit | 301 requests in 1 minute | first 300 pass; 301st 429 `RATE_LIMITED` + `Retry-After` |
+
+### Integration (build tag `integration`)
+| ID | Case | Expected |
+|----|------|----------|
+| GS-I-01 | Wallet exact/prefix/display tier-1 | scores 1000/900/800/700; rows returned |
+| GS-I-02 | Wallet pg_trgm fuzzy fallback | misspelled display name matches |
+| GS-I-03 | Disabled venue wallet exclusion | no wallet rows from disabled venue |
+| GS-I-04 | Market exact/prefix/base tier-1 | scores 1000/850/950; rows returned |
+| GS-I-05 | Market pg_trgm fuzzy fallback | misspelled symbol matches |
+| GS-I-06 | Watched-market union + dedupe | duplicate `(venue, market)` becomes one watched result |
+| GS-I-07 | Disabled venue market exclusion | no market rows from disabled venue |
+| GS-I-08 | Wallet venue dedupe through service | one wallet, both venue badges |

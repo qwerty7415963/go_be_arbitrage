@@ -5204,6 +5204,106 @@ const docTemplate = `{
                 }
             }
         },
+        "/v1/search/suggest": {
+            "get": {
+                "description": "Search wallets and markets by address, display name, or symbol. Returns up to limit items per group.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "search"
+                ],
+                "summary": "Global search suggestions",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Search query (2-100 characters)",
+                        "name": "q",
+                        "in": "query"
+                    },
+                    {
+                        "type": "integer",
+                        "description": "Results per group (default 5, clamped 1-10)",
+                        "name": "limit",
+                        "in": "query"
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/api.Response"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/search.SuggestResponse"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/api.Response"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "error": {
+                                            "$ref": "#/definitions/api.ErrorBody"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    },
+                    "429": {
+                        "description": "Too Many Requests",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/api.Response"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "error": {
+                                            "$ref": "#/definitions/api.ErrorBody"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/api.Response"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "error": {
+                                            "$ref": "#/definitions/api.ErrorBody"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    }
+                }
+            }
+        },
         "/v1/storage/audit/{tenant_id}": {
             "get": {
                 "description": "List audit events for a tenant",
@@ -13353,6 +13453,99 @@ const docTemplate = `{
                 },
                 "status": {
                     "$ref": "#/definitions/risk.PolicyStatus"
+                }
+            }
+        },
+        "search.MarketResult": {
+            "type": "object",
+            "properties": {
+                "base_asset": {
+                    "type": "string"
+                },
+                "canonical_symbol": {
+                    "type": "string"
+                },
+                "instrument_type": {
+                    "type": "string"
+                },
+                "market": {
+                    "type": "string",
+                    "example": "BTC"
+                },
+                "match": {
+                    "type": "string",
+                    "example": "exact_symbol"
+                },
+                "venue": {
+                    "type": "string",
+                    "example": "hyperliquid"
+                },
+                "venue_name": {
+                    "type": "string",
+                    "example": "Hyperliquid"
+                },
+                "watched": {
+                    "type": "boolean"
+                }
+            }
+        },
+        "search.SuggestResponse": {
+            "type": "object",
+            "properties": {
+                "markets": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/search.MarketResult"
+                    }
+                },
+                "query": {
+                    "type": "string",
+                    "example": "btc"
+                },
+                "wallets": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/search.WalletResult"
+                    }
+                }
+            }
+        },
+        "search.VenueOption": {
+            "type": "object",
+            "properties": {
+                "code": {
+                    "type": "string",
+                    "example": "hyperliquid"
+                },
+                "name": {
+                    "type": "string",
+                    "example": "Hyperliquid"
+                }
+            }
+        },
+        "search.WalletResult": {
+            "type": "object",
+            "properties": {
+                "address": {
+                    "type": "string",
+                    "example": "0x1234567890abcdef1234567890abcdef12345678"
+                },
+                "display_name": {
+                    "type": "string"
+                },
+                "match": {
+                    "type": "string",
+                    "example": "address_prefix"
+                },
+                "venue": {
+                    "type": "string",
+                    "example": "hyperliquid"
+                },
+                "venues": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/search.VenueOption"
+                    }
                 }
             }
         },

@@ -1305,6 +1305,70 @@ definitions:
       status:
         $ref: '#/definitions/risk.PolicyStatus'
     type: object
+  search.MarketResult:
+    properties:
+      base_asset:
+        type: string
+      canonical_symbol:
+        type: string
+      instrument_type:
+        type: string
+      market:
+        example: BTC
+        type: string
+      match:
+        example: exact_symbol
+        type: string
+      venue:
+        example: hyperliquid
+        type: string
+      venue_name:
+        example: Hyperliquid
+        type: string
+      watched:
+        type: boolean
+    type: object
+  search.SuggestResponse:
+    properties:
+      markets:
+        items:
+          $ref: '#/definitions/search.MarketResult'
+        type: array
+      query:
+        example: btc
+        type: string
+      wallets:
+        items:
+          $ref: '#/definitions/search.WalletResult'
+        type: array
+    type: object
+  search.VenueOption:
+    properties:
+      code:
+        example: hyperliquid
+        type: string
+      name:
+        example: Hyperliquid
+        type: string
+    type: object
+  search.WalletResult:
+    properties:
+      address:
+        example: 0x1234567890abcdef1234567890abcdef12345678
+        type: string
+      display_name:
+        type: string
+      match:
+        example: address_prefix
+        type: string
+      venue:
+        example: hyperliquid
+        type: string
+      venues:
+        items:
+          $ref: '#/definitions/search.VenueOption'
+        type: array
+    type: object
   strategy.CreateStrategyRequest:
     properties:
       config:
@@ -6033,6 +6097,61 @@ paths:
       summary: Pre-trade risk check
       tags:
       - risk
+  /v1/search/suggest:
+    get:
+      description: Search wallets and markets by address, display name, or symbol.
+        Returns up to limit items per group.
+      parameters:
+      - description: Search query (2-100 characters)
+        in: query
+        name: q
+        type: string
+      - description: Results per group (default 5, clamped 1-10)
+        in: query
+        name: limit
+        type: integer
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            allOf:
+            - $ref: '#/definitions/api.Response'
+            - properties:
+                data:
+                  $ref: '#/definitions/search.SuggestResponse'
+              type: object
+        "400":
+          description: Bad Request
+          schema:
+            allOf:
+            - $ref: '#/definitions/api.Response'
+            - properties:
+                error:
+                  $ref: '#/definitions/api.ErrorBody'
+              type: object
+        "429":
+          description: Too Many Requests
+          schema:
+            allOf:
+            - $ref: '#/definitions/api.Response'
+            - properties:
+                error:
+                  $ref: '#/definitions/api.ErrorBody'
+              type: object
+        "500":
+          description: Internal Server Error
+          schema:
+            allOf:
+            - $ref: '#/definitions/api.Response'
+            - properties:
+                error:
+                  $ref: '#/definitions/api.ErrorBody'
+              type: object
+      summary: Global search suggestions
+      tags:
+      - search
   /v1/storage/audit/{tenant_id}:
     get:
       consumes:
