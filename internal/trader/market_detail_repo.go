@@ -86,7 +86,8 @@ func (r *Repository) GetMarketSnapshot(ctx context.Context, venueID uuid.UUID, m
 		  COALESCE(SUM(unrealized_pnl), 0) AS upnl,
 		  COUNT(*)::int AS traders,
 		  COALESCE(SUM(margin_used), 0) AS margin,
-		  AVG(leverage) AS avg_lev
+		  AVG(leverage) AS avg_lev,
+		  MAX(updated_at) AS max_updated
 		FROM trader_positions
 		WHERE venue_id = $1 AND coin = $2
 		GROUP BY side`, venueID, market)
@@ -100,14 +101,19 @@ func (r *Repository) GetMarketSnapshot(ctx context.Context, venueID uuid.UUID, m
 	var longMargin, shortMargin float64
 	var longLev, shortLev *float64
 	var totalMargin float64
+	var synced *time.Time
 	hasMargin := false
 	for rows.Next() {
 		var side string
 		var notional, upnl, margin float64
 		var traders int
 		var avgLev *float64
-		if err := rows.Scan(&side, &notional, &upnl, &traders, &margin, &avgLev); err != nil {
+		var rowMax *time.Time
+		if err := rows.Scan(&side, &notional, &upnl, &traders, &margin, &avgLev, &rowMax); err != nil {
 			return nil, err
+		}
+		if rowMax != nil && (synced == nil || rowMax.After(*synced)) {
+			synced = rowMax
 		}
 		if side == "LONG" {
 			longNotional = notional
@@ -163,13 +169,8 @@ func (r *Repository) GetMarketSnapshot(ctx context.Context, venueID uuid.UUID, m
 	}
 	snap.MarketOI = parseFloatPtrPtr(oi)
 
-	// synced_at: max updated_at of trader_positions for market
-	var synced *time.Time
-	err = r.pool.QueryRow(ctx, `
-		SELECT MAX(updated_at) FROM trader_positions WHERE venue_id=$1 AND coin=$2`, venueID, market).Scan(&synced)
-	if err != nil {
-		return nil, err
-	}
+	// synced_at: max updated_at of trader_positions for market (from the side
+	// aggregate above — same value, one fewer round trip).
 	if synced != nil {
 		snap.SyncedAt = synced.UTC().Format(time.RFC3339)
 	}
@@ -177,7 +178,20 @@ func (r *Repository) GetMarketSnapshot(ctx context.Context, venueID uuid.UUID, m
 	return snap, nil
 }
 
-// GetMarketWallets aggregates trader_trades by wallet for a market.
+// normalizeUTCDate truncates t to its UTC calendar day (midnight). Zero is
+// passed through unchanged.
+func normalizeUTCDate(t time.Time) time.Time {
+	if t.IsZero() {
+		return t
+	}
+	u := t.UTC()
+	return time.Date(u.Year(), u.Month(), u.Day(), 0, 0, 0, 0, time.UTC)
+}
+
+// GetMarketWallets aggregates the pre-computed market-day rollup by wallet.
+// from/to are normalized to UTC days and the day range is inclusive (D2).
+// Total is computed in the same pass via COUNT(*) OVER(); only the returned
+// page is enriched with the latest equity (positions are joined for sorting).
 func (r *Repository) GetMarketWallets(ctx context.Context, venueID uuid.UUID, market string, from, to time.Time, winRateMin *float64, tradesMin *int, lastTradeAfter *time.Time, groups []uuid.UUID, sort, dir string, page, limit int) ([]MarketWalletRow, int, error) {
 	if page < 1 {
 		page = 1
@@ -187,79 +201,29 @@ func (r *Repository) GetMarketWallets(ctx context.Context, venueID uuid.UUID, ma
 	}
 	offset := (page - 1) * limit
 
-	// Build WHERE for agg
-	baseWhere := `t.venue_id = $1 AND t.market = $2 AND t.closed_at >= $3 AND t.closed_at <= $4`
-
-	// args order:
-	// $1 venueID, $2 market, $3 from, $4 to, $5 winRateMin (or nil), $6 tradesMin (or nil), $7 lastTradeAfter (or nil), $8 groups (or nil), $9? We'll restructure.
-	// To simplify, pass groups as $8 and winRateMin etc nullable.
-	// Let's just build dynamic args slice.
-
-	args := []any{venueID, market, from, to}
-	// placeholders for optional filters will be appended
-	winIdx := 0
-	if winRateMin != nil {
-		winIdx = len(args) + 1
-		args = append(args, *winRateMin)
-	}
-	tradesIdx := 0
-	if tradesMin != nil {
-		tradesIdx = len(args) + 1
-		args = append(args, *tradesMin)
-	}
-	lastIdx := 0
-	if lastTradeAfter != nil {
-		lastIdx = len(args) + 1
-		args = append(args, *lastTradeAfter)
-	}
-	groupsIdx := 0
-	if len(groups) > 0 {
-		groupsIdx = len(args) + 1
-		args = append(args, groups)
+	fromDate := normalizeUTCDate(from)
+	toDate := normalizeUTCDate(to)
+	if !fromDate.IsZero() && !toDate.IsZero() && toDate.Before(fromDate) {
+		return []MarketWalletRow{}, 0, nil
 	}
 
-	// Build filter clauses with correct placeholders
+	args := []any{venueID, market, fromDate.Format("2006-01-02"), toDate.Format("2006-01-02")}
 	clauses := ""
 	if winRateMin != nil {
-		clauses += fmt.Sprintf(" AND (CASE WHEN agg.trades > 0 THEN 100.0 * agg.wins / agg.trades ELSE 0 END) >= $%d", winIdx)
+		args = append(args, *winRateMin)
+		clauses += fmt.Sprintf(" AND (CASE WHEN a.trades > 0 THEN 100.0 * a.wins / a.trades ELSE 0 END) >= $%d", len(args))
 	}
 	if tradesMin != nil {
-		clauses += fmt.Sprintf(" AND agg.trades >= $%d", tradesIdx)
+		args = append(args, *tradesMin)
+		clauses += fmt.Sprintf(" AND a.trades >= $%d", len(args))
 	}
 	if lastTradeAfter != nil {
-		clauses += fmt.Sprintf(" AND agg.last_trade_at >= $%d", lastIdx)
+		args = append(args, lastTradeAfter.UTC())
+		clauses += fmt.Sprintf(" AND a.last_trade_at >= $%d", len(args))
 	}
 	if len(groups) > 0 {
-		clauses += fmt.Sprintf(" AND EXISTS (SELECT 1 FROM trader_group_members m WHERE m.venue_id = $1 AND m.wallet_address = agg.wallet_address AND m.group_id = ANY($%d))", groupsIdx)
-	}
-
-	aggSQL := fmt.Sprintf(`
-		SELECT t.wallet_address,
-		  COALESCE(SUM(t.volume), 0) AS volume,
-		  COUNT(*)::int AS trades,
-		  COALESCE(SUM(t.pnl), 0) AS realized_pnl,
-		  COUNT(*) FILTER (WHERE t.pnl > 0)::int AS wins,
-		  COUNT(*) FILTER (WHERE t.side = 'LONG')::bigint AS long_count,
-		  COUNT(*) FILTER (WHERE t.side = 'SHORT')::bigint AS short_count,
-		  MAX(t.closed_at) AS last_trade_at
-		FROM trader_trades t
-		WHERE %s
-		GROUP BY t.wallet_address`, baseWhere)
-
-	// total count
-	countQuery := fmt.Sprintf(`
-		WITH agg AS (%s),
-		filtered AS (
-		  SELECT agg.wallet_address
-		  FROM agg
-		  JOIN trader_registry r ON r.venue_id = $1 AND r.wallet_address = agg.wallet_address
-		  WHERE TRUE %s
-		)
-		SELECT COUNT(*)::int FROM filtered`, aggSQL, clauses)
-
-	var total int
-	if err := r.pool.QueryRow(ctx, countQuery, args...).Scan(&total); err != nil {
-		return nil, 0, err
+		args = append(args, groups)
+		clauses += fmt.Sprintf(" AND EXISTS (SELECT 1 FROM trader_group_members m WHERE m.venue_id = $1 AND m.wallet_address = a.wallet_address AND m.group_id = ANY($%d))", len(args))
 	}
 
 	// sort mapping
@@ -288,34 +252,49 @@ func (r *Repository) GetMarketWallets(ctx context.Context, venueID uuid.UUID, ma
 	}
 
 	dataQuery := fmt.Sprintf(`
-		WITH agg AS (%s),
+		WITH agg AS (
+		  SELECT d.wallet_address,
+		    COALESCE(SUM(d.volume), 0) AS volume,
+		    COALESCE(SUM(d.trade_count), 0)::int AS trades,
+		    COALESCE(SUM(d.realized_pnl), 0) AS realized_pnl,
+		    COALESCE(SUM(d.win_count), 0)::int AS wins,
+		    COALESCE(SUM(d.long_count), 0)::bigint AS long_count,
+		    COALESCE(SUM(d.short_count), 0)::bigint AS short_count,
+		    MAX(d.last_trade_at) AS last_trade_at
+		  FROM trader_market_daily_stats d
+		  WHERE d.venue_id = $1 AND d.market = $2
+		    AND d.stat_date BETWEEN $3::date AND $4::date
+		  GROUP BY d.wallet_address
+		),
 		filtered AS (
-		  SELECT agg.wallet_address, agg.volume, agg.trades, agg.realized_pnl, agg.wins,
-		    agg.long_count, agg.short_count, agg.last_trade_at,
+		  SELECT a.wallet_address, a.volume, a.trades, a.realized_pnl, a.wins,
+		    a.long_count, a.short_count, a.last_trade_at,
 		    r.display_name,
 		    tp.side AS position_side, tp.position_value AS position_notional,
 		    tp.unrealized_pnl AS position_upnl, tp.leverage AS position_leverage,
-		    tp.margin_used,
-		    (SELECT end_equity FROM trader_equity_daily e WHERE e.venue_id=$1 AND e.wallet_address=agg.wallet_address ORDER BY stat_date DESC LIMIT 1) AS end_equity
-		  FROM agg
-		  JOIN trader_registry r ON r.venue_id = $1 AND r.wallet_address = agg.wallet_address
-		  LEFT JOIN trader_positions tp ON tp.venue_id = $1 AND tp.wallet_address = agg.wallet_address AND tp.coin = $2
+		    tp.margin_used
+		  FROM agg a
+		  JOIN trader_registry r ON r.venue_id = $1 AND r.wallet_address = a.wallet_address
+		  LEFT JOIN trader_positions tp ON tp.venue_id = $1 AND tp.wallet_address = a.wallet_address AND tp.coin = $2
 		  WHERE TRUE %s
 		)
 		SELECT wallet_address, display_name, volume, trades, realized_pnl, wins,
 		  long_count, short_count, last_trade_at, position_side, position_notional,
-		  position_upnl, position_leverage, margin_used, end_equity
+		  position_upnl, position_leverage, margin_used,
+		  COUNT(*) OVER() AS total
 		FROM filtered
 		ORDER BY %s %s NULLS LAST, wallet_address ASC
-		LIMIT $%d OFFSET $%d`, aggSQL, clauses, sortCol, dirSQL, len(args)+1, len(args)+2)
+		LIMIT $%d OFFSET $%d`, clauses, sortCol, dirSQL, len(args)+1, len(args)+2)
 
+	countArgs := append([]any(nil), args...)
 	args = append(args, limit, offset)
 	rows, err := r.pool.Query(ctx, dataQuery, args...)
 	if err != nil {
 		return nil, 0, err
 	}
 	defer rows.Close()
-	var out []MarketWalletRow
+	out := []MarketWalletRow{}
+	total := 0
 	for rows.Next() {
 		var row MarketWalletRow
 		var displayName *string
@@ -323,12 +302,11 @@ func (r *Repository) GetMarketWallets(ctx context.Context, venueID uuid.UUID, ma
 		var longCount, shortCount int64
 		var lastTrade *time.Time
 		var posSide *string
-		var posNotional, posUpnl, posLev, marginUsed, equity *float64 // need scan types
-		// We'll scan into appropriate types; position values are numeric -> *float64 via pgx? pgx can scan numeric to *float64 yes.
+		var posNotional, posUpnl, posLev, marginUsed *float64
 		if err := rows.Scan(
 			&row.Address, &displayName, &row.Volume, &row.Trades, &row.RealizedPnl, &wins,
 			&longCount, &shortCount, &lastTrade, &posSide, &posNotional,
-			&posUpnl, &posLev, &marginUsed, &equity,
+			&posUpnl, &posLev, &marginUsed, &total,
 		); err != nil {
 			return nil, 0, err
 		}
@@ -349,19 +327,86 @@ func (r *Repository) GetMarketWallets(ctx context.Context, venueID uuid.UUID, ma
 			v := 100.0 * float64(wins) / float64(row.Trades)
 			row.WinRate = &v
 		}
-		// cohort/bias
 		row.Bias = Sentiment(row.LongCount, row.ShortCount)
-		if equity != nil {
-			row.Cohort = AccountBucketFor(*equity)
-		} else {
-			row.Cohort = ""
-		}
 		out = append(out, row)
 	}
-	if out == nil {
-		out = []MarketWalletRow{}
+	if err := rows.Err(); err != nil {
+		return nil, 0, err
 	}
-	return out, total, rows.Err()
+	// COUNT(*) OVER() only reaches us on returned rows: when OFFSET skips past
+	// the last row the page is empty and total would read 0. Preserve the true
+	// filtered count with one cheap rollup-only count over the same filters.
+	if len(out) == 0 && offset > 0 {
+		rows.Close()
+		countQuery := fmt.Sprintf(`
+			WITH agg AS (
+			  SELECT d.wallet_address,
+			    COALESCE(SUM(d.trade_count), 0)::int AS trades,
+			    COALESCE(SUM(d.win_count), 0)::int AS wins,
+			    MAX(d.last_trade_at) AS last_trade_at
+			  FROM trader_market_daily_stats d
+			  WHERE d.venue_id = $1 AND d.market = $2
+			    AND d.stat_date BETWEEN $3::date AND $4::date
+			  GROUP BY d.wallet_address
+			)
+			SELECT COUNT(*)::int
+			FROM agg a
+			JOIN trader_registry r ON r.venue_id = $1 AND r.wallet_address = a.wallet_address
+			WHERE TRUE %s`, clauses)
+		if err := r.pool.QueryRow(ctx, countQuery, countArgs...).Scan(&total); err != nil {
+			return nil, 0, err
+		}
+	}
+	if len(out) > 0 {
+		addrs := make([]string, len(out))
+		for i := range out {
+			addrs[i] = out[i].Address
+		}
+		equity, err := r.latestEquityByWallet(ctx, venueID, addrs)
+		if err != nil {
+			return nil, 0, err
+		}
+		for i := range out {
+			if e, ok := equity[out[i].Address]; ok {
+				out[i].Cohort = AccountBucketFor(e)
+			} else {
+				out[i].Cohort = ""
+			}
+		}
+	}
+	return out, total, nil
+}
+
+// latestEquityByWallet returns the latest end_equity per wallet using the
+// trader_equity_daily PK index (venue, wallet, stat_date). Page-scoped only.
+func (r *Repository) latestEquityByWallet(ctx context.Context, venueID uuid.UUID, addrs []string) (map[string]float64, error) {
+	out := make(map[string]float64, len(addrs))
+	if len(addrs) == 0 {
+		return out, nil
+	}
+	rows, err := r.pool.Query(ctx, `
+		SELECT wallet_address, end_equity FROM (
+		  SELECT e.wallet_address, e.end_equity,
+		    ROW_NUMBER() OVER (PARTITION BY e.wallet_address ORDER BY e.stat_date DESC) AS rn
+		  FROM trader_equity_daily e
+		  WHERE e.venue_id = $1 AND e.wallet_address = ANY($2)
+		) x
+		WHERE rn = 1`, venueID, addrs)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var addr string
+		var equity *float64
+		if err := rows.Scan(&addr, &equity); err != nil {
+			return nil, err
+		}
+		if equity != nil {
+			out[addr] = *equity
+		}
+	}
+	return out, rows.Err()
 }
 
 // GetMarketTrades returns paginated market trades.

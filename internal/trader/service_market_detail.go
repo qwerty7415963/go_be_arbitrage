@@ -3,6 +3,7 @@ package trader
 import (
 	"context"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
@@ -114,12 +115,16 @@ func (s *Service) MarketWallets(ctx context.Context, venueCode, market string, f
 	if limit < 1 || limit > 100 {
 		limit = 20
 	}
+	// Normalize the range to UTC days so millisecond/time-of-day never leaks
+	// into the cache key or the query (D2/D7).
+	from = normalizeUTCDate(from)
+	to = normalizeUTCDate(to)
 	venueID, err := s.repo.VenueIDByCode(ctx, venue)
 	if err != nil {
 		return nil, domain.NewError(domain.ErrCodeInvalidFilter, "unknown venue")
 	}
 
-	cacheKey := fmt.Sprintf("mw|%s|%s|%v|%v|%v|%v|%v|%v|%s|%s|%d|%d", venue, market, from, to, winRateMin, tradesMin, lastTradeAfter, groups, sort, dir, page, limit)
+	cacheKey := marketWalletsCacheKey(venue, market, from, to, winRateMin, tradesMin, lastTradeAfter, groups, sort, dir, page, limit)
 	s.marketWalletsMu.Lock()
 	c, ok := s.marketWalletsCache[cacheKey]
 	expired := ok && time.Now().After(c.exp)
@@ -255,6 +260,31 @@ func (s *Service) DeleteWatchedMarket(ctx context.Context, venueCode, market str
 		return domain.NewError(domain.ErrCodeInvalidFilter, "unknown venue")
 	}
 	return s.repo.DeleteWatchedMarket(ctx, venueID, market)
+}
+
+// marketWalletsCacheKey builds a date-normalized key: millisecond/time-of-day
+// of from/to (and pointer identity) never affect it (D7). Filters that are
+// already date/timestamp based keep their exact value.
+func marketWalletsCacheKey(venue, market string, fromDate, toDate time.Time, winRateMin *float64, tradesMin *int, lastTradeAfter *time.Time, groups []uuid.UUID, sort, dir string, page, limit int) string {
+	win := ""
+	if winRateMin != nil {
+		win = strconv.FormatFloat(*winRateMin, 'g', -1, 64)
+	}
+	trades := ""
+	if tradesMin != nil {
+		trades = strconv.Itoa(*tradesMin)
+	}
+	last := ""
+	if lastTradeAfter != nil {
+		last = lastTradeAfter.UTC().Format(time.RFC3339Nano)
+	}
+	g := make([]string, len(groups))
+	for i, id := range groups {
+		g[i] = id.String()
+	}
+	return fmt.Sprintf("mw|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%d|%d",
+		venue, market, fromDate.Format("2006-01-02"), toDate.Format("2006-01-02"),
+		win, trades, last, strings.Join(g, ","), sort, dir, page, limit)
 }
 
 // poolQueryInt is a helper; avoid import cycle.

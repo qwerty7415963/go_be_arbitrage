@@ -159,6 +159,52 @@ func TestRetention_DeadTraders(t *testing.T) {
 	}
 }
 
+// RET-I-05: market-day rollup rows past retention are deleted, recent kept.
+func TestRetention_TraderMarketDaily(t *testing.T) {
+	ctx := context.Background()
+	pool := retentionPool(t)
+	svc := NewRetentionService(pool)
+
+	var venueID uuid.UUID
+	if err := pool.QueryRow(ctx,
+		`SELECT id FROM venues WHERE code = 'hyperliquid'`).Scan(&venueID); err != nil {
+		t.Fatalf("venue: %v", err)
+	}
+	addr := retAddr()
+	if _, err := pool.Exec(ctx, `
+		INSERT INTO trader_registry (venue_id, wallet_address, discovery_source)
+		VALUES ($1, $2, 'manual') ON CONFLICT DO NOTHING`, venueID, addr); err != nil {
+		t.Fatalf("registry: %v", err)
+	}
+	t.Cleanup(func() {
+		_, _ = pool.Exec(context.Background(),
+			`DELETE FROM trader_registry WHERE venue_id = $1 AND wallet_address = $2`, venueID, addr)
+	})
+	oldDay := time.Now().UTC().Add(-60 * 24 * time.Hour).Format("2006-01-02")
+	newDay := time.Now().UTC().Add(-24 * time.Hour).Format("2006-01-02")
+	for _, day := range []string{oldDay, newDay} {
+		if _, err := pool.Exec(ctx, `
+			INSERT INTO trader_market_daily_stats (venue_id, market, wallet_address, stat_date)
+			VALUES ($1, 'BTC', $2, $3) ON CONFLICT DO NOTHING`, venueID, addr, day); err != nil {
+			t.Fatalf("rollup %s: %v", day, err)
+		}
+	}
+
+	if _, err := svc.CleanupTraderMarketDaily(ctx, 30*24*time.Hour); err != nil {
+		t.Fatalf("market daily cleanup: %v", err)
+	}
+	var oldLeft, remaining int
+	if err := pool.QueryRow(ctx, `SELECT COUNT(*) FROM trader_market_daily_stats
+		WHERE venue_id = $1 AND wallet_address = $2 AND stat_date = $3`,
+		venueID, addr, oldDay).Scan(&oldLeft); err != nil || oldLeft != 0 {
+		t.Errorf("own old rollup row must be gone: %d %v", oldLeft, err)
+	}
+	if err := pool.QueryRow(ctx, `SELECT COUNT(*) FROM trader_market_daily_stats
+		WHERE venue_id = $1 AND wallet_address = $2`, venueID, addr).Scan(&remaining); err != nil || remaining != 1 {
+		t.Errorf("rollup remaining: %d %v", remaining, err)
+	}
+}
+
 // RET-I-02: trader daily/equity rows past retention are deleted, recent kept.
 func TestRetention_TraderDailyEquity(t *testing.T) {
 	ctx := context.Background()

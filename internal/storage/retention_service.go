@@ -25,6 +25,7 @@ type RetentionResult struct {
 	Opportunities           int64 `json:"opportunities"`
 	SystemEvents            int64 `json:"system_events"`
 	TraderDaily             int64 `json:"trader_daily"`
+	TraderMarketDaily       int64 `json:"trader_market_daily"`
 	TraderEquity            int64 `json:"trader_equity"`
 	TraderEquityIntraday    int64 `json:"trader_equity_intraday"`
 	TraderTrades            int64 `json:"trader_trades"`
@@ -136,6 +137,18 @@ func (s *RetentionService) CleanupTraderDaily(ctx context.Context, maxAge time.D
 	return result.RowsAffected(), nil
 }
 
+// CleanupTraderMarketDaily deletes market-day rollup rows older than maxAge.
+// It shares the trader_daily retention basis; dead-trader prune relies on the
+// rollup's FK cascade instead.
+func (s *RetentionService) CleanupTraderMarketDaily(ctx context.Context, maxAge time.Duration) (int64, error) {
+	query := `DELETE FROM trader_market_daily_stats WHERE stat_date < CURRENT_DATE - $1::interval`
+	result, err := s.db.Exec(ctx, query, maxAge.String())
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 // CleanupTraderEquity deletes equity-curve days older than maxAge (drawdown is
 // computed per period from the in-window curve only).
 func (s *RetentionService) CleanupTraderEquity(ctx context.Context, maxAge time.Duration) (int64, error) {
@@ -226,6 +239,8 @@ func (s *RetentionService) RunFullCleanup(ctx context.Context, config RetentionC
 		func() (int64, error) { return s.CleanupOldSystemEvents(ctx, config.SystemEventsMaxAge) })
 	run("trader_daily", func(n int64) { result.TraderDaily = n },
 		func() (int64, error) { return s.CleanupTraderDaily(ctx, config.TraderDailyMaxAge) })
+	run("trader_market_daily", func(n int64) { result.TraderMarketDaily = n },
+		func() (int64, error) { return s.CleanupTraderMarketDaily(ctx, config.TraderDailyMaxAge) })
 	run("trader_equity", func(n int64) { result.TraderEquity = n },
 		func() (int64, error) { return s.CleanupTraderEquity(ctx, config.TraderEquityMaxAge) })
 	run("trader_equity_intraday", func(n int64) { result.TraderEquityIntraday = n },

@@ -587,6 +587,46 @@ func (r *Repository) ReplaceTradesForDay(ctx context.Context, venueID uuid.UUID,
 			return err
 		}
 	}
+	// Maintain the market-day rollup in the same transaction (D5): delete the
+	// wallet's day, then recompute it from the just-replaced trades grouped by
+	// market. Removing stale markets of the day is automatic via the delete.
+	if _, err := tx.Exec(ctx, `
+		DELETE FROM trader_market_daily_stats
+		WHERE venue_id = $1 AND wallet_address = $2
+		  AND stat_date = ($3::timestamptz AT TIME ZONE 'UTC')::date`,
+		venueID, addr, day); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, `
+		INSERT INTO trader_market_daily_stats
+			(venue_id, market, wallet_address, stat_date, trade_count, win_count,
+			 realized_pnl, volume, long_count, short_count, last_trade_at, updated_at)
+		SELECT venue_id, market, wallet_address,
+		       (closed_at AT TIME ZONE 'UTC')::date AS stat_date,
+		       COUNT(*)::bigint,
+		       COUNT(*) FILTER (WHERE pnl > 0)::bigint,
+		       COALESCE(SUM(pnl), 0),
+		       COALESCE(SUM(volume), 0),
+		       COUNT(*) FILTER (WHERE side = 'LONG')::bigint,
+		       COUNT(*) FILTER (WHERE side = 'SHORT')::bigint,
+		       MAX(closed_at),
+		       NOW()
+		FROM trader_trades
+		WHERE venue_id = $1 AND wallet_address = $2
+		  AND closed_at >= $3 AND closed_at < $4
+		GROUP BY venue_id, market, wallet_address, (closed_at AT TIME ZONE 'UTC')::date
+		ON CONFLICT (venue_id, market, wallet_address, stat_date) DO UPDATE SET
+			trade_count   = EXCLUDED.trade_count,
+			win_count     = EXCLUDED.win_count,
+			realized_pnl  = EXCLUDED.realized_pnl,
+			volume        = EXCLUDED.volume,
+			long_count    = EXCLUDED.long_count,
+			short_count   = EXCLUDED.short_count,
+			last_trade_at = EXCLUDED.last_trade_at,
+			updated_at    = NOW()`,
+		venueID, addr, day, next); err != nil {
+		return err
+	}
 	return tx.Commit(ctx)
 }
 

@@ -191,8 +191,10 @@ func TestMigrate_000047_NotifyFillCursorUpDown(t *testing.T) {
 	if exists() {
 		t.Fatal("notify_fill_cursor should be dropped after up")
 	}
-	if _, err := RunMigrate(url, []string{"down", "1"}); err != nil {
-		t.Fatalf("migrate down 000047: %v", err)
+	// Roll back to just before 000047 (newer migrations sit above it), which
+	// runs 000047.down and recreates the legacy cursor table.
+	if _, err := RunMigrate(url, []string{"goto", "46"}); err != nil {
+		t.Fatalf("migrate down to 46: %v", err)
 	}
 	if !exists() {
 		t.Fatal("notify_fill_cursor should be recreated by down")
@@ -202,6 +204,63 @@ func TestMigrate_000047_NotifyFillCursorUpDown(t *testing.T) {
 	}
 	if exists() {
 		t.Fatal("notify_fill_cursor should be dropped again after re-up")
+	}
+}
+
+// TestMigrate_000051_MarketDailyStatsUpDown verifies the market-day rollup
+// migration: up creates the table + indexes, down drops them, re-up restores.
+func TestMigrate_000051_MarketDailyStatsUpDown(t *testing.T) {
+	url := setupMigrateTestDB(t)
+	if _, err := RunMigrate(url, []string{"up"}); err != nil {
+		t.Fatalf("migrate up: %v", err)
+	}
+
+	host, port := migrateEnv(t)
+	ctx := context.Background()
+	pool, err := pgxpool.New(ctx, fmt.Sprintf("postgres://test:test@%s:%s/%s?sslmode=disable", host, port, migrateTestDBName))
+	if err != nil {
+		t.Fatalf("connect to migrated db: %v", err)
+	}
+	defer pool.Close()
+
+	exists := func(name string) bool {
+		var ok bool
+		if err := pool.QueryRow(ctx, "SELECT to_regclass($1) IS NOT NULL", name).Scan(&ok); err != nil {
+			t.Fatalf("check %s: %v", name, err)
+		}
+		return ok
+	}
+
+	for _, obj := range []string{
+		"trader_market_daily_stats",
+		"idx_market_daily_market_date",
+		"idx_market_daily_date",
+		"idx_trader_positions_venue_coin",
+	} {
+		if !exists(obj) {
+			t.Fatalf("%s missing after up", obj)
+		}
+	}
+
+	if _, err := RunMigrate(url, []string{"down", "1"}); err != nil {
+		t.Fatalf("migrate down 000051: %v", err)
+	}
+	for _, obj := range []string{
+		"trader_market_daily_stats",
+		"idx_market_daily_market_date",
+		"idx_market_daily_date",
+		"idx_trader_positions_venue_coin",
+	} {
+		if exists(obj) {
+			t.Fatalf("%s must be dropped by down", obj)
+		}
+	}
+
+	if _, err := RunMigrate(url, []string{"up"}); err != nil {
+		t.Fatalf("migrate up after down: %v", err)
+	}
+	if !exists("trader_market_daily_stats") {
+		t.Fatal("trader_market_daily_stats must exist after re-up")
 	}
 }
 
