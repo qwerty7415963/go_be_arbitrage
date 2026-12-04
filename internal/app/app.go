@@ -457,6 +457,7 @@ func runRetentionWorker(ctx context.Context, log *logger.Logger, svc *storage.Re
 			"opportunities", res.Opportunities,
 			"system_events", res.SystemEvents,
 			"trader_daily", res.TraderDaily,
+			"trader_market_daily", res.TraderMarketDaily,
 			"trader_equity", res.TraderEquity,
 			"dead_traders", res.DeadTraders,
 		}

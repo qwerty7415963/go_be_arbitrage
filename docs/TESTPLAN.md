@@ -1872,6 +1872,29 @@ Table: trader_overview_snapshots (venue_id, period, pnl_metric, computed_at, pay
 |----|------|----------|
 | MD-E-01 | TestE2E_MarketDetail_Shape | shape |
 
+### Market Detail performance — pre-aggregated daily rollup (contract v1.0)
+
+Migration `000051_market_daily_stats` adds `trader_market_daily_stats` (grain
+`(venue_id, market, wallet_address, stat_date)`), its market/date indexes, and
+`idx_trader_positions_venue_coin`; backfill is idempotent.
+
+#### Unit
+| ID | Case | Input | Expected |
+|----|------|-------|----------|
+| MDP-U-01 | TestMarketWalletsCacheKey_MillisNormalized | from/to differing only in time-of-day/millis | identical cache key; normalizeUTCDate → UTC midnight |
+| MDP-U-02 | TestMarketWalletsCacheKey_FilterSensitivity | differing win/trades/last/groups/sort/page | distinct keys; equal values (new pointers) equal keys |
+| MDP-U-03 | TestMarketWallets_Validation | empty market / bad sort/dir / win out of range / negative trades | INVALID_FILTER before repo access |
+
+#### Integration
+| ID | Case | Expected |
+|----|------|----------|
+| MDP-I-01 | TestRepo_MarketDailyRollup_Maintenance | ReplaceTradesForDay updates rows; stale markets of the day removed; empty recompute clears day |
+| MDP-I-02 | TestRepo_GetMarketWallets_ParityWithRawTrades | aggregates match raw `trader_trades` reference over same inclusive UTC days; exact `last_trade_after` (>=) |
+| MDP-I-03 | TestRepo_GetMarketSnapshot_Unchanged | snapshot sums/counts/ratio/synced_at unchanged with new positions index |
+| MDP-I-04 | TestRetention_TraderMarketDaily | rollup rows older than max age pruned; recent kept |
+| MDP-I-05 | TestRepo_GetMarketWallets_PaginationTotal | page 1 (2 rows, total 3), page 2 (1 row, total 3), page 3 offset-past-end (0 rows, total 3) |
+| MDP-M-01 | TestMigrate_000051_MarketDailyStatsUpDown | up creates table + 3 indexes (+backfill); down drops them; re-up restores |
+
 
 ### 19.34 i18n (contract v3.3)
 
