@@ -778,6 +778,20 @@ closed pool, leaking rows.
 | RET-I-02 | Daily/equity retention | Rows older than window + recent | Old deleted, recent kept (400d default) |
 | RET-I-03 | Dead-wallet prune | Dead pruned; traded/grouped/never-synced kept; re-entry | Seeded dead gone; others stay; address re-enters |
 | RET-I-04 | Full cleanup partial | Missing orderbook_* tables in this DB | Continues past them; trader counts present; error joined |
+| RET-U-05 | DefaultRetentionConfig windows (D2) | `DefaultRetentionConfig()` | FillBuffer=14d, Trades=30d, WalletEvent=30d |
+| RET-U-06 | Fill-buffer cleanup SQL | `cleanupTraderFillBufferSQL` | Deletes from `trader_fill_buffer` on `filled_at < NOW() - $1::interval` |
+| RET-I-06 | Global fill-buffer purge | Staged fills 30d old + 1h old, window 14d | Old row deleted; recent row kept (scoped counts) |
+| CFG-U-01 | Retention env defaults | New retention env vars unset | fill=14d, trades=30d, wallet=30d, purge=14d |
+| CFG-U-02 | Retention env overrides | New retention env vars set | Parsed durations override defaults |
+| RET-U-07 | PurgeRetention default | `DefaultSyncOptions()` | 14d (was 60d) |
+| PART-I-01 | Migration 000054 up | goto 53, seed 3 months, migrate up | `trader_fill_buffer`/`trader_wallet_event`/`trader_trades` relkind=`p`; children from oldest month through current+2; rows preserved |
+| PART-I-02 | Migration 000054 down | migrate down 1 after up | Tables relkind=`r`, zero partitions, all rows preserved; original PK/UNIQUE/index names restored |
+| PART-I-03 | Migration 000054 re-up | migrate up again | Tables partitioned again; rows preserved |
+| PART-I-04 | EnsureTraderPartitions | `now` three months ahead in a dedicated DB | Current + next partitions created for all three tables |
+| PART-I-05 | DropTraderPartitionsOlderThan | Old months + recent row; cutoff = first of current month | Whole old partitions detached/dropped; pre-cutoff rows gone; in-window row kept; unsupported table rejected |
+| PART-I-06 | Partition query parity | Same rows in plain vs partitioned temp table | Identical ordered query results (wallet/time window) |
+| PART-I-07 | Partitioned write paths | `UpsertBufferFills`, `UpsertWalletEvent`, `ReplaceTradesForDay` on 000054 schema | Fill/event upserts idempotent on widened keys; day-replace idempotent; reads return expected rows |
+| PART-I-08 | Historical write recreates partition | Write a date whose month was pruned by retention | Write path recreates that monthly partition and the row lands successfully |
 
 ### 19.5 Deferred (still)
 
@@ -2039,3 +2053,111 @@ Single user alias = trader_follows.alias; trader_group_members.alias dropped. Gr
 |----|------|----------|
 | ALIAS-E-01 | Bucket wallets | alias returned for authenticated caller; null anonymous |
 | ALIAS-E-02 | Group alerts | Telegram body prefixes group name; wallet label uses follow alias |
+
+## Follow ? Group Unification & Notification Preferences (contract v1.0)
+
+Migration `000052_notification_preferences`; follows always create a group membership in the same transaction; registration seeds `Main`; last-group delete is rejected; per-user category toggles gate Telegram outbox enqueue; new `liquidation_warning`, `deposit`, `withdrawal` intents.
+
+### Unit
+
+| ID | Target | Input | Expected |
+|----|--------|-------|----------|
+| FGN-U-01 | `resolveFollowGroup` default | No groups | Creates `Main`, returns its id |
+| FGN-U-02 | `resolveFollowGroup` explicit foreign/missing | Foreign / random uuid | GROUP-003 / GROUP-001; no follow written |
+| FGN-U-03 | `PreferenceCategory` | order/fill, liquidation, deposit/withdrawal kinds | `order_algo_fills`, `liquidation_warnings`, `deposits_withdrawals`; unknown empty |
+| FGN-U-04 | `NotificationPreferences.Enabled` | all true / zero / unknown category | all enabled / all disabled / unknown ungated |
+| FGN-U-05 | `MapWalletEvents` liquidation candidate | PositionSnapshotDTO with mark/liquidation | One intent per position; distance = \|mark-liq\|/\|mark\|*100; dedup `user:<id>:liq:<coin>:<side>` |
+| FGN-U-06 | `MapWalletEvents` transfer | is_deposit true/false/nil | `deposit` / `withdrawal` / no intent; dedup `user:<id>:transfer:<hash>` |
+| FGN-U-07 | `Dispatcher.admitLiquidation` hysteresis | 4.0 ? 4.5 ? 6.0 ? 10.5 ? 4.0 | Emit once; deadband silent; re-arm at >10; second approach emits with `:g1` suffix |
+| FGN-U-08 | Delete last group | Mock store returns GROUP-004 | Handler maps to 409 GROUP-004 |
+
+### Handler
+
+| ID | Endpoint | Scenario | Expected |
+|----|----------|----------|----------|
+| FGN-H-01 | GET /v1/notification-preferences | First access / authenticated | 200; all three toggles true + `updated_at` |
+| FGN-H-02 | PATCH /v1/notification-preferences | Partial `{liquidation_warnings:false}` | 200; only that field changes |
+| FGN-H-03 | PATCH /v1/notification-preferences | `{}` / non-boolean / anonymous | 400 / 400 / 403 |
+| FGN-H-04 | POST /v1/trader-follows | `group_id` present / absent | Store receives uuid / zero |
+| FGN-H-05 | PUT /v1/trader-follows/{venue}/{address} | Body group_id + notify / empty body | Forwarded / zero group, no error |
+| FGN-H-06 | DELETE /v1/trader-groups/{id} | Last group (store returns GROUP-004) | 409 GROUP-004 |
+
+### Integration (`//go:build integration`)
+
+| ID | Function | Scenario | Expected |
+|----|----------|----------|----------|
+| FGN-I-01 | Migration 000052 up/down | Apply, roll back, re-apply | Table created, dropped, restored |
+| FGN-I-02 | Follow lazy-ensure | User without groups follows | `Main` created; membership row exists; re-follow skipped but membership kept |
+| FGN-I-03 | Follow group ownership | Foreign / random group id | GROUP-003 / GROUP-001; transaction rolls back (no follow) |
+| FGN-I-04 | Preferences upsert | Get defaults then partial patch; patch absent row | Defaults all true; only patched field changes; absent row upserts with defaults |
+| FGN-I-05 | EnsureDefaultGroup | Register seed called twice | Exactly one `Main` group per user |
+| FGN-I-06 | Dispatcher preference gate | deposits_withdrawals off then on | No outbox row while off; one row when on |
+| FGN-I-07 | Delete last group | Two groups ? delete one ? delete last | First succeeds; last returns GROUP-004 |
+
+### E2E (`//go:build e2e`)
+
+| ID | Flow | Steps | Expected |
+|----|------|-------|----------|
+| FGN-E-01 | Register ? follow with group | register ? list groups (`Main`) ? follow with `group_id` ? group members | Follow + membership atomic; default group present |
+| FGN-E-02 | Toggle preference gates delivery | register ? connect telegram ? PATCH toggle off ? dispatch category ? toggle on | No outbox while off; outbox when on |
+
+## HL Rate Budget & Data Reuse (contract v1.0, `plans/hl-rate-budget/contract.md`)
+
+BE only; no wire/DTO/migration changes. `sync=1` / `search` remain DB-only; `live=1`
+stays the explicit interactive opt-in. W5 note: `ALL` still aggregates 365d over
+`trader_daily_stats`; non-hot first passes may only fetch 90d, so their `ALL`
+history can be shorter (no `is_partial` change in v1).
+
+### Unit
+
+| ID | Target | Scenario | Expected |
+|----|--------|----------|----------|
+| HRB-U-01 | `Budget.Acquire` | 60 weight/min shared burst, then over-cap | Exactly 60 admitted; refill at 1 token/s; cap respected |
+| HRB-U-02 | `Budget.Acquire` | Reserve 60 of 120 | Background drains shared only; interactive drains reserve first |
+| HRB-U-03 | `ParseRetryAfter` | `5`, HTTP-date, garbage, `-3`, empty | 5s, delta, 0, 0, 0 |
+| HRB-U-04 | `Budget.Report429` | Retry-After 5s then Acquire | First wait >= 5s; global pause deadline set |
+| HRB-U-05 | `Client` | 429 without budget | Error surfaced; no budget pause; legacy pacer path |
+| HRB-U-06 | `getPortfolio` | Two reads + ALL/series/1D paths | One portfolio fetch; one `portfolio\|venue\|wallet` entry |
+| HRB-U-07 | `getPortfolio` | Entry past TTL, within 5m | Stale served immediately; exactly one async refresh |
+| HRB-U-08 | `getPortfolio` | Entry older than max-stale | Synchronous refetch (single-flight) |
+| HRB-U-09 | `getPortfolio` | Fetch error with retained entry | Stale data + original fetchedAt + error |
+| HRB-U-10 | `getPortfolio` | 5 concurrent misses | One upstream call (single-flight) |
+| HRB-U-11 | `evictWalletCachesIfNeeded` | 6 portfolio keys, cap 3 | Oldest dropped; non-wallet keys untouched |
+| HRB-U-12 | `lookbackForTier` | Hot / cold / missing `last_trade_at` | Hot 365d; cold and missing 90d |
+| HRB-U-13 | `SyncOptions.withDefaults` | Zero options | Hot portfolio 24h, cold 72h, lookbacks 365d/90d |
+| HRB-U-14 | `OnUserFillsSnapshot` | 250 fills, repeated snapshot | Buffer capped at 200, deduped, newest first |
+| HRB-U-15 | `WatcherManager.WithUserSubCap` | Cap 1, 2 normal + 1 priority wallet | Only first normal + priority subscribe; refcount releases |
+| HRB-U-16 | `bootstrapValue` | Repeated subscribe/teardown | Fills/orders/funding fetched once per TTL |
+| HRB-U-17 | UserStream snapshot | Snapshot frame with capable sink | `OnUserFillsSnapshot` called; ignored counter unchanged |
+| HRB-U-18 | Config loader | Defaults and invalid/out-of-range values | Contract �4 defaults; invalid falls back with warning; reserve <= total |
+
+### Handler
+
+| ID | Endpoint | Scenario | Expected |
+|----|----------|----------|----------|
+| HRB-H-01 | POST `/v1/traders/search` | DB-backed batch read | 200; 0 upstream HL calls |
+| HRB-H-02 | GET `/v1/traders/:wallet?sync=1` | DB-backed detail | 200; 0 HL calls; `metrics_source=synced` |
+| HRB-H-03 | GET `/v1/traders/:wallet/performance?sync=1` | DB-backed performance | 200; 0 HL calls; shape unchanged |
+| HRB-H-04 | GET `/v1/traders/:wallet` | Live fetch error, fresh DB row | 200; `metrics_source=synced`, `data_status=error`, non-null `as_of` |
+
+### Integration (`//go:build integration`)
+
+| ID | Case | Expected |
+|----|------|----------|
+| HRB-I-01 | Batch conformance with counting fake HL | Search + detail sync + performance sync => 0 calls |
+| HRB-I-02 | Live failure + no live cache + fresh DB vintage | Detail/Performance DB fallback (`synced`, error, DB as_of) |
+| HRB-I-03 | Live failure + DB vintage older than `HL_DB_FALLBACK_MAX_AGE` | No fallback (live error shape preserved) |
+| HRB-I-04 | `syncEquity` success warms `portfolio\|venue\|wallet` | Immediate live read => 0 portfolio calls; published entry wins |
+| HRB-I-05 | 429 injection with Retry-After | Fake HL records global pause; no hot loop |
+| HRB-I-06 | WS bootstrap over cap | Over-cap wallet still serves REST bootstrap snapshot |
+
+### E2E
+
+| ID | Flow | Expected |
+|----|------|----------|
+| HRB-E-01 | Wallet detail `sync=1` SSR path | Header + metrics render unchanged (no wire change) |
+| HRB-E-02 | Wallet detail live path with HL error | Stale/DB fallback renders header + non-null `as_of`, `data_status=error` |
+| HRB-E-03 | Repeated profile views within TTL | Repeat tab switches reuse cached portfolio/bootstrap (no visible change) |
+
+Swagger: no endpoint/DTO changes in v1.0, so no `swag init` output is expected; the
+swagger sync test remains the guard.

@@ -143,6 +143,19 @@ var expectedSecured = []string{
 	"GET /v1/reconciliation/runs",
 	"GET /v1/reconciliation/runs/{id}",
 	"GET /v1/reconciliation/runs/{id}/items",
+	// trader follows (JWT)
+	"POST /v1/trader-follows",
+	"GET /v1/trader-follows",
+	"DELETE /v1/trader-follows",
+	"GET /v1/trader-follows/keys",
+	"GET /v1/trader-follows/overview",
+	"GET /v1/trader-follows/{venue}/{address}",
+	"PUT /v1/trader-follows/{venue}/{address}",
+	"DELETE /v1/trader-follows/{venue}/{address}",
+	"PATCH /v1/trader-follows/{venue}/{address}/preferences",
+	// notification preferences (JWT)
+	"GET /v1/notification-preferences",
+	"PATCH /v1/notification-preferences",
 	// telegram (JWT)
 	"POST /v1/telegram/link",
 	"GET /v1/telegram/status",

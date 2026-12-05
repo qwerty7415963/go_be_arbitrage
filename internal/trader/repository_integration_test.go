@@ -261,6 +261,9 @@ func TestRepo_PeriodMetrics_Roundtrip(t *testing.T) {
 		got.CalculationVersion != CurrentCalculationVersion {
 		t.Errorf("meta mismatch: %+v", got)
 	}
+	if got.UpdatedAt.IsZero() {
+		t.Errorf("updated_at must be selected (B1): %+v", got)
+	}
 }
 
 // Leaderboard ref roundtrip (ROI passthrough source, spec D4).

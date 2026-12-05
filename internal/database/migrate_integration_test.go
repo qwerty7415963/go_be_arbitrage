@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/qwerty7415963/go_be_arbitrage/migrations"
@@ -242,7 +243,9 @@ func TestMigrate_000051_MarketDailyStatsUpDown(t *testing.T) {
 		}
 	}
 
-	if _, err := RunMigrate(url, []string{"down", "1"}); err != nil {
+	// 000052 and 000053 sit above 000051, so roll back both to exercise the
+	// 000051 down.
+	if _, err := RunMigrate(url, []string{"down", "3"}); err != nil {
 		t.Fatalf("migrate down 000051: %v", err)
 	}
 	for _, obj := range []string{
@@ -261,6 +264,136 @@ func TestMigrate_000051_MarketDailyStatsUpDown(t *testing.T) {
 	}
 	if !exists("trader_market_daily_stats") {
 		t.Fatal("trader_market_daily_stats must exist after re-up")
+	}
+}
+
+// TestMigrate_000052_NotificationPreferencesUpDown verifies the notification
+// preferences migration: up creates the table, down drops it, re-up restores.
+func TestMigrate_000052_NotificationPreferencesUpDown(t *testing.T) {
+	url := setupMigrateTestDB(t)
+	if _, err := RunMigrate(url, []string{"up"}); err != nil {
+		t.Fatalf("migrate up: %v", err)
+	}
+
+	host, port := migrateEnv(t)
+	ctx := context.Background()
+	pool, err := pgxpool.New(ctx, fmt.Sprintf("postgres://test:test@%s:%s/%s?sslmode=disable", host, port, migrateTestDBName))
+	if err != nil {
+		t.Fatalf("connect to migrated db: %v", err)
+	}
+	defer pool.Close()
+
+	exists := func(name string) bool {
+		var ok bool
+		if err := pool.QueryRow(ctx, "SELECT to_regclass($1) IS NOT NULL", name).Scan(&ok); err != nil {
+			t.Fatalf("check %s: %v", name, err)
+		}
+		return ok
+	}
+	if !exists("user_notification_preferences") {
+		t.Fatal("user_notification_preferences missing after up")
+	}
+
+	// 000053 sits above 000052, so roll back both to exercise the 000052 down.
+	if _, err := RunMigrate(url, []string{"down", "2"}); err != nil {
+		t.Fatalf("migrate down 000052: %v", err)
+	}
+	if exists("user_notification_preferences") {
+		t.Fatal("user_notification_preferences must be dropped by down")
+	}
+	if _, err := RunMigrate(url, []string{"up"}); err != nil {
+		t.Fatalf("migrate up after down: %v", err)
+	}
+	if !exists("user_notification_preferences") {
+		t.Fatal("user_notification_preferences must exist after re-up")
+	}
+}
+
+// TestMigrate_000053_BackfillFollowGroups verifies that pre-existing orphan
+// follows (followed but in no group) are attached to a default "Main" group on
+// upgrade, and a user with follows but no group gains one.
+func TestMigrate_000053_BackfillFollowGroups(t *testing.T) {
+	url := setupMigrateTestDB(t)
+
+	// Stop just before the backfill, then seed legacy (group-less) data.
+	if _, err := RunMigrate(url, []string{"goto", "52"}); err != nil {
+		t.Fatalf("migrate goto 52: %v", err)
+	}
+
+	host, port := migrateEnv(t)
+	ctx := context.Background()
+	pool, err := pgxpool.New(ctx, fmt.Sprintf("postgres://test:test@%s:%s/%s?sslmode=disable", host, port, migrateTestDBName))
+	if err != nil {
+		t.Fatalf("connect to migrated db: %v", err)
+	}
+	defer pool.Close()
+
+	const wallet = "0x00000000000000000000000000000000000000a1"
+	if _, err := pool.Exec(ctx, `
+		WITH t AS (INSERT INTO tenants (name) VALUES ('backfill-test') RETURNING id),
+		     u AS (INSERT INTO users (tenant_id, email, password_hash)
+		           SELECT id, 'backfill@example.com', 'x' FROM t RETURNING id),
+		     v AS (INSERT INTO venues (code, name, venue_type)
+		           VALUES ('bfvenue', 'Backfill Venue', 'PERP_DEX') RETURNING id)
+		INSERT INTO trader_follows (user_id, venue_id, wallet_address)
+		SELECT u.id, v.id, $1 FROM u, v`, wallet); err != nil {
+		t.Fatalf("seed legacy follow: %v", err)
+	}
+
+	// Apply the backfill migration.
+	if _, err := RunMigrate(url, []string{"up"}); err != nil {
+		t.Fatalf("migrate up 000053: %v", err)
+	}
+
+	var userID string
+	if err := pool.QueryRow(ctx, `SELECT id::text FROM users WHERE email='backfill@example.com'`).Scan(&userID); err != nil {
+		t.Fatalf("read seeded user: %v", err)
+	}
+
+	var groupName string
+	if err := pool.QueryRow(ctx,
+		`SELECT name FROM trader_groups WHERE user_id=$1 AND name='Main'`, userID).Scan(&groupName); err != nil {
+		t.Fatalf("user should gain a Main group after backfill: %v", err)
+	}
+
+	var memberships int
+	if err := pool.QueryRow(ctx, `
+		SELECT COUNT(*)::int
+		FROM trader_group_members m
+		JOIN trader_groups g ON g.id = m.group_id
+		WHERE g.user_id = $1 AND m.wallet_address = $2`, userID, wallet).Scan(&memberships); err != nil {
+		t.Fatalf("count backfilled memberships: %v", err)
+	}
+	if memberships != 1 {
+		t.Fatalf("orphan follow must be attached to exactly one group, got %d", memberships)
+	}
+
+	// Idempotent: re-running the backfill statements changes nothing.
+	if _, err := pool.Exec(ctx, `
+		INSERT INTO trader_group_members (group_id, venue_id, wallet_address, added_at, updated_at)
+		SELECT dg.id, f.venue_id, f.wallet_address, NOW(), NOW()
+		FROM trader_follows f
+		JOIN LATERAL (
+			SELECT g.id FROM trader_groups g WHERE g.user_id = f.user_id
+			ORDER BY g.created_at ASC, g.id ASC LIMIT 1
+		) AS dg ON TRUE
+		WHERE NOT EXISTS (
+			SELECT 1 FROM trader_group_members m
+			JOIN trader_groups g2 ON g2.id = m.group_id
+			WHERE g2.user_id = f.user_id AND m.venue_id = f.venue_id AND m.wallet_address = f.wallet_address
+		)
+		ON CONFLICT (group_id, venue_id, wallet_address) DO NOTHING`); err != nil {
+		t.Fatalf("re-run backfill: %v", err)
+	}
+	if err := pool.QueryRow(ctx, `
+		SELECT COUNT(*)::int
+		FROM trader_group_members m
+		JOIN trader_groups g ON g.id = m.group_id
+		WHERE g.user_id = $1 AND m.wallet_address = $2`, userID, wallet).Scan(&memberships); err != nil {
+		t.Fatalf("count after idempotent re-run: %v", err)
+	}
+	if memberships != 1 {
+		t.Fatalf("backfill must be idempotent, got %d memberships", memberships)
 	}
 }
 
@@ -302,5 +435,135 @@ func TestMigrate_Down(t *testing.T) {
 	msg, _ = RunMigrate(url, []string{"version"})
 	if want := fmt.Sprintf("version %d (dirty=false)", target); msg != want {
 		t.Errorf("expected %q after re-up, got %q", want, msg)
+	}
+}
+
+// TestMigrate_000054_TraderPartitionedRetentionUpDown verifies the partition
+// migration: the three trader time-series tables become monthly RANGE parents
+// with copied rows, and the down migration restores the original plain shape
+// without losing data.
+func TestMigrate_000054_TraderPartitionedRetentionUpDown(t *testing.T) {
+	url := setupMigrateTestDB(t)
+	if _, err := RunMigrate(url, []string{"goto", "53"}); err != nil {
+		t.Fatalf("migrate goto 53: %v", err)
+	}
+
+	host, port := migrateEnv(t)
+	ctx := context.Background()
+	pool, err := pgxpool.New(ctx,
+		fmt.Sprintf("postgres://test:test@%s:%s/%s?sslmode=disable", host, port, migrateTestDBName))
+	if err != nil {
+		t.Fatalf("connect to migrated db: %v", err)
+	}
+	defer pool.Close()
+
+	var venueID uuid.UUID
+	if err := pool.QueryRow(ctx, `
+		INSERT INTO venues (code, name, venue_type)
+		VALUES ('mig-054', 'Mig 054', 'PERP_DEX') RETURNING id`).Scan(&venueID); err != nil {
+		t.Fatalf("venue: %v", err)
+	}
+	const wallet = "0x00000000000000000000000000000000000000b1"
+	if _, err := pool.Exec(ctx, `
+		INSERT INTO trader_registry (venue_id, wallet_address, discovery_source)
+		VALUES ($1, $2, 'manual')`, venueID, wallet); err != nil {
+		t.Fatalf("registry: %v", err)
+	}
+
+	now := time.Now().UTC()
+	rows := []time.Time{now.AddDate(0, -2, 0), now.AddDate(0, -1, 0), now.Add(-time.Hour)}
+	for i, ts := range rows {
+		if _, err := pool.Exec(ctx, `
+			INSERT INTO trader_fill_buffer
+				(venue_id, wallet_address, market, exchange_tid, filled_at, side, quantity, price)
+			VALUES ($1, $2, 'MIG-054', $3, $4, 'BUY', 1, 2)`,
+			venueID, wallet, int64(1000+i), ts); err != nil {
+			t.Fatalf("fill %d: %v", i, err)
+		}
+		if _, err := pool.Exec(ctx, `
+			INSERT INTO trader_wallet_event
+				(venue_id, wallet_address, coin, event_type, size_delta, occurred_at, dedup_key)
+			VALUES ($1, $2, 'MIG-054', 'position_opened', 1, $3, $4)`,
+			venueID, wallet, ts, fmt.Sprintf("mig-dedup-%d", i)); err != nil {
+			t.Fatalf("event %d: %v", i, err)
+		}
+		if _, err := pool.Exec(ctx, `
+			INSERT INTO trader_trades
+				(venue_id, wallet_address, market, side, opened_at, closed_at, volume, pnl, fees, fills)
+			VALUES ($1, $2, 'MIG-054', 'LONG', $3, $4, 10, 1, 0.1, 1)`,
+			venueID, wallet, ts.Add(-time.Hour), ts); err != nil {
+			t.Fatalf("trade %d: %v", i, err)
+		}
+	}
+
+	if _, err := RunMigrate(url, []string{"up"}); err != nil {
+		t.Fatalf("migrate up 000054: %v", err)
+	}
+
+	tables := []string{"trader_fill_buffer", "trader_wallet_event", "trader_trades"}
+	relkind := func(table string) string {
+		var kind string
+		if err := pool.QueryRow(ctx,
+			`SELECT relkind FROM pg_class WHERE oid = to_regclass($1)`, table).Scan(&kind); err != nil {
+			t.Fatalf("relkind %s: %v", table, err)
+		}
+		return kind
+	}
+	rowCount := func(table string) int {
+		var n int
+		if err := pool.QueryRow(ctx, `SELECT count(*) FROM `+table).Scan(&n); err != nil {
+			t.Fatalf("count %s: %v", table, err)
+		}
+		return n
+	}
+	for _, table := range tables {
+		if kind := relkind(table); kind != "p" {
+			t.Fatalf("%s must be partitioned after up, got relkind=%s", table, kind)
+		}
+		var children int
+		if err := pool.QueryRow(ctx,
+			`SELECT count(*) FROM pg_inherits WHERE inhparent = to_regclass($1)`, table).Scan(&children); err != nil {
+			t.Fatalf("children %s: %v", table, err)
+		}
+		if children < 3 {
+			t.Fatalf("%s needs partitions from 2 months ago through next month, got %d", table, children)
+		}
+		if n := rowCount(table); n != len(rows) {
+			t.Fatalf("%s rows after up = %d, want %d", table, n, len(rows))
+		}
+	}
+
+	// Down restores plain tables and keeps every row.
+	if _, err := RunMigrate(url, []string{"down", "1"}); err != nil {
+		t.Fatalf("migrate down 000054: %v", err)
+	}
+	for _, table := range tables {
+		if kind := relkind(table); kind != "r" {
+			t.Fatalf("%s must be plain after down, got relkind=%s", table, kind)
+		}
+		var children int
+		if err := pool.QueryRow(ctx,
+			`SELECT count(*) FROM pg_inherits WHERE inhparent = to_regclass($1)`, table).Scan(&children); err != nil {
+			t.Fatalf("children after down %s: %v", table, err)
+		}
+		if children != 0 {
+			t.Fatalf("%s must have no partitions after down, got %d", table, children)
+		}
+		if n := rowCount(table); n != len(rows) {
+			t.Fatalf("%s rows after down = %d, want %d", table, n, len(rows))
+		}
+	}
+
+	// Re-up partitions again and preserves the rows.
+	if _, err := RunMigrate(url, []string{"up"}); err != nil {
+		t.Fatalf("migrate up after down: %v", err)
+	}
+	for _, table := range tables {
+		if kind := relkind(table); kind != "p" {
+			t.Fatalf("%s must be partitioned after re-up, got relkind=%s", table, kind)
+		}
+		if n := rowCount(table); n != len(rows) {
+			t.Fatalf("%s rows after re-up = %d, want %d", table, n, len(rows))
+		}
 	}
 }

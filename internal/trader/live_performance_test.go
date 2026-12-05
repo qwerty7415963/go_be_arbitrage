@@ -202,3 +202,50 @@ func TestLivePerformance_SeriesOnly_SkipsFills(t *testing.T) {
 		t.Fatalf("portfolio calls = %d, want 1", got)
 	}
 }
+
+// W3: usable live series detection (DB fallback must not discard live equity).
+func TestHasUsableLiveSeries(t *testing.T) {
+	if hasUsableLiveSeries(nil) {
+		t.Fatal("nil snapshot has no usable series")
+	}
+	if hasUsableLiveSeries(&LivePerformanceSnapshot{}) {
+		t.Fatal("empty snapshot has no usable series")
+	}
+	if !hasUsableLiveSeries(&LivePerformanceSnapshot{Equity: []EquityPointDTO{{Date: "2026-01-01"}}}) {
+		t.Fatal("equity points are usable")
+	}
+	series := map[string]RangeSeriesDTO{"30D": {AccountValue: []SeriesPointDTO{{Value: 1}}}}
+	if !hasUsableLiveSeries(&LivePerformanceSnapshot{Series: series}) {
+		t.Fatal("account-value series are usable")
+	}
+	pnl := map[string]RangeSeriesDTO{"30D": {PnL: []SeriesPointDTO{{Value: 1}}}}
+	if !hasUsableLiveSeries(&LivePerformanceSnapshot{Series: pnl}) {
+		t.Fatal("pnl series are usable")
+	}
+	empty := map[string]RangeSeriesDTO{"30D": {AccountValue: []SeriesPointDTO{}, PnL: []SeriesPointDTO{}}}
+	if hasUsableLiveSeries(&LivePerformanceSnapshot{Series: empty}) {
+		t.Fatal("empty series arrays are not usable")
+	}
+}
+
+// TestLiveMetricsUsable (R6): ALL equity-only (nil metrics + usable equity) is
+// ready in both Detail and Performance; only degraded/non-usable snapshots
+// fall through to fallback/error handling.
+func TestLiveMetricsUsable(t *testing.T) {
+	usable := &LivePerformanceSnapshot{Equity: []EquityPointDTO{{Date: "2026-01-01"}}}
+	if !liveMetricsUsable(usable) {
+		t.Fatal("ALL equity-only nil metrics must be usable/ready")
+	}
+	if liveMetricsUsable(&LivePerformanceSnapshot{}) {
+		t.Fatal("nil metrics without usable series is not usable")
+	}
+	if liveMetricsUsable(&LivePerformanceSnapshot{Metrics: &PerformanceMetricsDTO{DataStatus: DataError}, Equity: usable.Equity}) {
+		t.Fatal("degraded non-nil metrics are not usable as-is")
+	}
+	if !liveMetricsUsable(&LivePerformanceSnapshot{Metrics: &PerformanceMetricsDTO{DataStatus: DataReady}}) {
+		t.Fatal("healthy metrics are usable")
+	}
+	if liveMetricsUsable(nil) {
+		t.Fatal("nil snapshot is not usable")
+	}
+}

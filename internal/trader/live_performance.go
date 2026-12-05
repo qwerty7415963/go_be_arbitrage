@@ -120,6 +120,46 @@ type LivePerformanceSnapshot struct {
 	Partial bool
 }
 
+// liveMetricsUsable reports whether a live snapshot's metrics can be served
+// as-is: healthy metrics, or nil metrics for the ALL equity-only success path
+// when usable equity/series exists (R6 alignment with Detail).
+func liveMetricsUsable(snap *LivePerformanceSnapshot) bool {
+	if snap == nil {
+		return false
+	}
+	if snap.Metrics == nil {
+		return hasUsableLiveSeries(snap)
+	}
+	return snap.Metrics.DataStatus != DataError
+}
+
+// liveSnapshotCacheable keeps degraded snapshots (DataError metrics) out of
+// the TTL cache; nil metrics (ALL equity-only success) is cacheable (M4).
+func liveSnapshotCacheable(v any) bool {
+	snap, ok := v.(*LivePerformanceSnapshot)
+	if !ok || snap == nil {
+		return false
+	}
+	return snap.Metrics == nil || snap.Metrics.DataStatus != DataError
+}
+
+// hasUsableLiveSeries reports whether a live snapshot carries equity or
+// portfolio series that must not be discarded by a DB fallback (W3).
+func hasUsableLiveSeries(snap *LivePerformanceSnapshot) bool {
+	if snap == nil {
+		return false
+	}
+	if len(snap.Equity) > 0 {
+		return true
+	}
+	for _, rs := range snap.Series {
+		if len(rs.AccountValue) > 0 || len(rs.PnL) > 0 {
+			return true
+		}
+	}
+	return false
+}
+
 // periodFillsLookback maps 1D/7D/30D to fills windows. ALL has no fills window
 // (portfolio/LB only).
 func periodFillsLookback(period string) (time.Duration, bool) {
@@ -261,22 +301,22 @@ func fetchLivePerformance(ctx context.Context, s *Service, venueID uuid.UUID, ad
 		return nil, errUpstreamUnavailable
 	}
 	if seriesOnly {
-		rawPort, portErr := s.onDemand.FetchPortfolio(ctx, addr)
-		if portErr != nil {
+		rawPort, portFetchedAt, portErr := s.getPortfolio(ctx, venue, addr, now)
+		if portErr != nil && rawPort == nil {
 			return nil, portErr
 		}
 		series := mapPortfolioSeries(rawPort, mode)
-		return &LivePerformanceSnapshot{Metrics: nil, Equity: []EquityPointDTO{}, Series: series, AsOf: now.UTC(), Partial: false}, nil
+		return &LivePerformanceSnapshot{Metrics: nil, Equity: []EquityPointDTO{}, Series: series, AsOf: portFetchedAt.UTC(), Partial: false}, nil
 	}
 	from := now.Add(-periodLookback(period))
 	series := mapPortfolioSeries(nil, mode)
 
 	if period == PeriodALL {
 		// ALL: portfolio (equity + series) + LB passthrough. No fills fetch.
-		rawPort, portErr := s.onDemand.FetchPortfolio(ctx, addr)
+		rawPort, portFetchedAt, portErr := s.getPortfolio(ctx, venue, addr, now)
 		var equity []EquityPointDTO
 		var curve []float64
-		if portErr == nil {
+		if rawPort != nil {
 			equity, curve = aggregateLiveEquity(rawPort, from, now)
 			series = mapPortfolioSeries(rawPort, mode)
 		} else {
@@ -293,9 +333,12 @@ func fetchLivePerformance(ctx context.Context, s *Service, venueID uuid.UUID, ad
 			pnl = ref.PnL
 			vol = ref.Volume
 		}
+		asOf := now.UTC()
+		if !portFetchedAt.IsZero() {
+			asOf = portFetchedAt.UTC()
+		}
 		var m *PerformanceMetricsDTO
 		if roi != nil || pnl != nil || vol != nil {
-			asOf := now.UTC()
 			m = &PerformanceMetricsDTO{
 				ROI: roi, PnL: pnl, Volume: vol,
 				DataStatus: DataReady, IsPartial: false, MetricsAsOf: &asOf,
@@ -306,17 +349,21 @@ func fetchLivePerformance(ctx context.Context, s *Service, venueID uuid.UUID, ad
 		} else if portErr != nil {
 			return nil, portErr
 		}
-		if m == nil && portErr == nil {
-			return &LivePerformanceSnapshot{Metrics: nil, Equity: equity, Series: series, AsOf: now.UTC(), Partial: false}, nil
-		}
 		if m == nil {
-			return nil, errUpstreamUnavailable
+			return &LivePerformanceSnapshot{Metrics: nil, Equity: equity, Series: series, AsOf: asOf, Partial: false}, nil
 		}
-		return &LivePerformanceSnapshot{Metrics: m, Equity: equity, Series: series, AsOf: now.UTC(), Partial: false}, nil
+		if portErr != nil {
+			// Stale portfolio was served (stale-on-error): never report ready
+			// even when LB refs supply metrics; as_of stays the portfolio
+			// vintage (M2).
+			m.DataStatus = DataError
+		}
+		return &LivePerformanceSnapshot{Metrics: m, Equity: equity, Series: series, AsOf: asOf, Partial: false}, nil
 	}
 
 	// 1D/7D/30D: parallelize portfolio fetch and fills-universe fetch.
 	var rawPort map[string]hyperliquid.PortfolioSeries
+	var portFetchedAt time.Time
 	var portErr error
 	var universe *FillsUniverse
 	var fillsErr error
@@ -324,8 +371,9 @@ func fetchLivePerformance(ctx context.Context, s *Service, venueID uuid.UUID, ad
 	wg.Add(2)
 	go func() {
 		defer wg.Done()
-		raw, err := s.onDemand.FetchPortfolio(ctx, addr)
+		raw, fetchedAt, err := s.getPortfolio(ctx, venue, addr, now)
 		rawPort = raw
+		portFetchedAt = fetchedAt
 		portErr = err
 	}()
 	go func() {
@@ -338,7 +386,7 @@ func fetchLivePerformance(ctx context.Context, s *Service, venueID uuid.UUID, ad
 
 	var equity []EquityPointDTO
 	var curve []float64
-	if portErr == nil {
+	if rawPort != nil {
 		equity, curve = aggregateLiveEquity(rawPort, from, now)
 		series = mapPortfolioSeries(rawPort, mode)
 	} else {
@@ -354,8 +402,11 @@ func fetchLivePerformance(ctx context.Context, s *Service, venueID uuid.UUID, ad
 	}
 	if portErr != nil {
 		asOf := now.UTC()
+		if !portFetchedAt.IsZero() {
+			asOf = portFetchedAt.UTC()
+		}
 		metrics := &PerformanceMetricsDTO{DataStatus: DataError, IsPartial: true}
-		return &LivePerformanceSnapshot{Metrics: metrics, Equity: []EquityPointDTO{}, Series: nil, AsOf: asOf, Partial: true}, nil
+		return &LivePerformanceSnapshot{Metrics: metrics, Equity: equity, Series: series, AsOf: asOf, Partial: true}, nil
 	}
 
 	lookback, ok := periodFillsLookback(period)

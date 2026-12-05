@@ -205,6 +205,58 @@ func TestRetention_TraderMarketDaily(t *testing.T) {
 	}
 }
 
+// RET-I-06: global fill-buffer cleanup deletes rows older than the window and
+// keeps recent rows.
+func TestRetention_TraderFillBuffer(t *testing.T) {
+	ctx := context.Background()
+	pool := retentionPool(t)
+	svc := NewRetentionService(pool)
+
+	var venueID uuid.UUID
+	if err := pool.QueryRow(ctx,
+		`SELECT id FROM venues WHERE code = 'hyperliquid'`).Scan(&venueID); err != nil {
+		t.Fatalf("venue: %v", err)
+	}
+	addr := retAddr()
+	if _, err := pool.Exec(ctx, `
+		INSERT INTO trader_registry (venue_id, wallet_address, discovery_source)
+		VALUES ($1, $2, 'manual') ON CONFLICT DO NOTHING`, venueID, addr); err != nil {
+		t.Fatalf("registry: %v", err)
+	}
+	t.Cleanup(func() {
+		_, _ = pool.Exec(context.Background(),
+			`DELETE FROM trader_fill_buffer WHERE venue_id = $1 AND wallet_address = $2`, venueID, addr)
+		_, _ = pool.Exec(context.Background(),
+			`DELETE FROM trader_registry WHERE venue_id = $1 AND wallet_address = $2`, venueID, addr)
+	})
+	oldFilled := time.Now().UTC().Add(-30 * 24 * time.Hour)
+	newFilled := time.Now().UTC().Add(-1 * time.Hour)
+	baseTid := time.Now().UnixNano()
+	for i, filled := range []time.Time{oldFilled, newFilled} {
+		if _, err := pool.Exec(ctx, `
+			INSERT INTO trader_fill_buffer
+				(venue_id, wallet_address, market, exchange_tid, filled_at, side, quantity, price)
+			VALUES ($1, $2, 'RET-FB', $3, $4, 'BUY', 1, 1)`,
+			venueID, addr, baseTid+int64(i), filled); err != nil {
+			t.Fatalf("fill buffer %d: %v", i, err)
+		}
+	}
+
+	if _, err := svc.CleanupTraderFillBuffer(ctx, 14*24*time.Hour); err != nil {
+		t.Fatalf("fill buffer cleanup: %v", err)
+	}
+	var oldLeft, remaining int
+	if err := pool.QueryRow(ctx, `SELECT COUNT(*) FROM trader_fill_buffer
+		WHERE venue_id = $1 AND wallet_address = $2 AND filled_at = $3`,
+		venueID, addr, oldFilled).Scan(&oldLeft); err != nil || oldLeft != 0 {
+		t.Errorf("own old fill row must be gone: %d %v", oldLeft, err)
+	}
+	if err := pool.QueryRow(ctx, `SELECT COUNT(*) FROM trader_fill_buffer
+		WHERE venue_id = $1 AND wallet_address = $2`, venueID, addr).Scan(&remaining); err != nil || remaining != 1 {
+		t.Errorf("fill buffer remaining: %d %v", remaining, err)
+	}
+}
+
 // RET-I-02: trader daily/equity rows past retention are deleted, recent kept.
 func TestRetention_TraderDailyEquity(t *testing.T) {
 	ctx := context.Background()

@@ -12,15 +12,18 @@ import (
 
 // Message kinds.
 const (
-	MsgLimitPlaced      = "limit_placed"
-	MsgCloseLimitPlaced = "close_limit_placed"
-	MsgOrderCanceled    = "order_canceled"
-	MsgPositionOpened   = "position_opened"
-	MsgPositionClosed   = "position_closed"
-	MsgTakeProfit       = "take_profit"
-	MsgStopLoss         = "stop_loss"
-	MsgTPPlaced         = "tp_placed"
-	MsgSLPlaced         = "sl_placed"
+	MsgLimitPlaced        = "limit_placed"
+	MsgCloseLimitPlaced   = "close_limit_placed"
+	MsgOrderCanceled      = "order_canceled"
+	MsgPositionOpened     = "position_opened"
+	MsgPositionClosed     = "position_closed"
+	MsgTakeProfit         = "take_profit"
+	MsgStopLoss           = "stop_loss"
+	MsgTPPlaced           = "tp_placed"
+	MsgSLPlaced           = "sl_placed"
+	MsgLiquidationWarning = "liquidation_warning"
+	MsgDeposit            = "deposit"
+	MsgWithdrawal         = "withdrawal"
 )
 
 var placeholderRe = regexp.MustCompile(`\{[^}]+\}`)
@@ -33,6 +36,18 @@ var templates = map[string]map[Locale]string{
 	MsgStopLoss: {
 		LocaleVI: "❌ <b>CẮT LỖ</b> — {COIN} {SIDE}\n{group_line}<a href=\"{link}\">{wallet}</a>\nGiá vào: {entry}\nGiá ra: {exit}\nKL: {size} · PnL ròng: <b>{net}</b>\nThời gian: {duration}",
 		LocaleEN: "❌ <b>STOP LOSS</b> — {COIN} {SIDE}\n{group_line}<a href=\"{link}\">{wallet}</a>\nEntry: {entry}\nExit: {exit}\nSize: {size} · Net PnL: <b>{net}</b>\nDuration: {duration}",
+	},
+	MsgLiquidationWarning: {
+		LocaleVI: "⚠️ <b>CẢNH BÁO THANH LÝ</b> — {coin} {side}\n{group_line}<a href=\"{link}\">{wallet}</a>\nKL: {size} · Giá thanh lý: {liquidation_price}\nKhoảng cách: <b>{distance}%</b>",
+		LocaleEN: "⚠️ <b>LIQUIDATION WARNING</b> — {coin} {side}\n{group_line}<a href=\"{link}\">{wallet}</a>\nSize: {size} · Liquidation: {liquidation_price}\nDistance: <b>{distance}%</b>",
+	},
+	MsgDeposit: {
+		LocaleVI: "⬇️ <b>NẠP TIỀN</b>\n{group_line}<a href=\"{link}\">{wallet}</a>\nSố lượng: {amount} {coin}\nGiá trị: {usdc_value} USDC",
+		LocaleEN: "⬇️ <b>DEPOSIT</b>\n{group_line}<a href=\"{link}\">{wallet}</a>\nAmount: {amount} {coin}\nValue: {usdc_value} USDC",
+	},
+	MsgWithdrawal: {
+		LocaleVI: "⬆️ <b>RÚT TIỀN</b>\n{group_line}<a href=\"{link}\">{wallet}</a>\nSố lượng: {amount} {coin}\nGiá trị: {usdc_value} USDC",
+		LocaleEN: "⬆️ <b>WITHDRAWAL</b>\n{group_line}<a href=\"{link}\">{wallet}</a>\nAmount: {amount} {coin}\nValue: {usdc_value} USDC",
 	},
 }
 

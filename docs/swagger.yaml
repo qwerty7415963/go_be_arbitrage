@@ -785,6 +785,26 @@ definitions:
       venue_id:
         type: string
     type: object
+  notificationpref.Patch:
+    properties:
+      deposits_withdrawals:
+        type: boolean
+      liquidation_warnings:
+        type: boolean
+      order_algo_fills:
+        type: boolean
+    type: object
+  notificationpref.Preferences:
+    properties:
+      deposits_withdrawals:
+        type: boolean
+      liquidation_warnings:
+        type: boolean
+      order_algo_fills:
+        type: boolean
+      updated_at:
+        type: string
+    type: object
   opportunity.LegMeta:
     properties:
       best_ask:
@@ -2476,6 +2496,158 @@ definitions:
         items:
           $ref: '#/definitions/trader.TransferDTO'
         type: array
+    type: object
+  traderfollow.FollowKey:
+    properties:
+      alias:
+        type: string
+      venue:
+        type: string
+      wallet_address:
+        type: string
+    type: object
+  traderfollow.FollowListItem:
+    properties:
+      account_value:
+        type: number
+      alias:
+        type: string
+      data_status:
+        type: string
+      display_name:
+        type: string
+      followed_at:
+        type: string
+      in_groups:
+        items:
+          type: string
+        type: array
+      last_trade_at:
+        type: string
+      max_drawdown_pct:
+        type: number
+      notify_enabled:
+        type: boolean
+      open_positions:
+        type: integer
+      pnl:
+        type: number
+      profit_factor:
+        type: number
+      realized_pnl:
+        type: number
+      roi:
+        type: number
+      trade_count:
+        type: integer
+      unrealized_pnl:
+        type: number
+      updated_at:
+        type: string
+      venue:
+        type: string
+      venue_id:
+        type: string
+      volume:
+        type: number
+      wallet_address:
+        type: string
+      win_rate:
+        type: number
+    type: object
+  traderfollow.FollowOneRequest:
+    properties:
+      group_id:
+        type: string
+      notify_enabled:
+        type: boolean
+    type: object
+  traderfollow.FollowOverview:
+    properties:
+      account_value:
+        type: number
+      as_of:
+        type: string
+      following_count:
+        type: integer
+      group_only_wallets:
+        type: integer
+      groups_count:
+        type: integer
+      overlap_wallets:
+        type: integer
+      partial:
+        type: boolean
+      unique_wallets:
+        type: integer
+      unrealized_pnl:
+        type: number
+    type: object
+  traderfollow.FollowRequest:
+    properties:
+      group_id:
+        type: string
+      notify_enabled:
+        type: boolean
+      wallets:
+        items:
+          $ref: '#/definitions/traderfollow.MemberInput'
+        type: array
+    required:
+    - wallets
+    type: object
+  traderfollow.FollowStatus:
+    properties:
+      alias:
+        type: string
+      display_name:
+        type: string
+      followed_at:
+        type: string
+      in_groups:
+        items:
+          $ref: '#/definitions/traderfollow.GroupRef'
+        type: array
+      is_followed:
+        type: boolean
+      notify_enabled:
+        type: boolean
+      telegram_connected:
+        type: boolean
+    type: object
+  traderfollow.GroupRef:
+    properties:
+      id:
+        type: string
+      name:
+        type: string
+    type: object
+  traderfollow.MemberInput:
+    properties:
+      alias:
+        type: string
+      notify_enabled:
+        type: boolean
+      venue:
+        type: string
+      wallet_address:
+        type: string
+    type: object
+  traderfollow.UnfollowRequest:
+    properties:
+      wallets:
+        items:
+          $ref: '#/definitions/traderfollow.MemberInput'
+        type: array
+    required:
+    - wallets
+    type: object
+  traderfollow.UpdateFollowRequest:
+    properties:
+      alias:
+        type: string
+      notify_enabled:
+        type: boolean
     type: object
   tradergroup.AddMembersRequest:
     properties:
@@ -4908,6 +5080,101 @@ paths:
       summary: Get recent trades
       tags:
       - market
+  /v1/notification-preferences:
+    get:
+      description: Current per-type Telegram notification toggles; row created with
+        all-true defaults on first access. Requires JWT.
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            allOf:
+            - $ref: '#/definitions/api.Response'
+            - properties:
+                data:
+                  $ref: '#/definitions/notificationpref.Preferences'
+              type: object
+        "401":
+          description: Unauthorized
+          schema:
+            allOf:
+            - $ref: '#/definitions/api.Response'
+            - properties:
+                error:
+                  $ref: '#/definitions/api.ErrorBody'
+              type: object
+        "403":
+          description: Forbidden
+          schema:
+            allOf:
+            - $ref: '#/definitions/api.Response'
+            - properties:
+                error:
+                  $ref: '#/definitions/api.ErrorBody'
+              type: object
+      security:
+      - BearerAuth: []
+      summary: Get notification preferences
+      tags:
+      - notification-preferences
+    patch:
+      consumes:
+      - application/json
+      description: Partial update of per-type Telegram notification toggles; upserts
+        the row. Requires JWT.
+      parameters:
+      - description: Partial preference patch
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/notificationpref.Patch'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            allOf:
+            - $ref: '#/definitions/api.Response'
+            - properties:
+                data:
+                  $ref: '#/definitions/notificationpref.Preferences'
+              type: object
+        "400":
+          description: Bad Request
+          schema:
+            allOf:
+            - $ref: '#/definitions/api.Response'
+            - properties:
+                error:
+                  $ref: '#/definitions/api.ErrorBody'
+              type: object
+        "401":
+          description: Unauthorized
+          schema:
+            allOf:
+            - $ref: '#/definitions/api.Response'
+            - properties:
+                error:
+                  $ref: '#/definitions/api.ErrorBody'
+              type: object
+        "403":
+          description: Forbidden
+          schema:
+            allOf:
+            - $ref: '#/definitions/api.Response'
+            - properties:
+                error:
+                  $ref: '#/definitions/api.ErrorBody'
+              type: object
+      security:
+      - BearerAuth: []
+      summary: Update notification preferences
+      tags:
+      - notification-preferences
   /v1/opportunities:
     get:
       description: All in-memory opportunities from the live scanner, newest first;
@@ -7050,6 +7317,567 @@ paths:
       summary: Telegram link status
       tags:
       - telegram
+  /v1/trader-follows:
+    delete:
+      consumes:
+      - application/json
+      description: Removes the caller's follows. Group membership is not removed (unchanged).
+        Requires JWT.
+      parameters:
+      - description: Wallets to unfollow
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/traderfollow.UnfollowRequest'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            allOf:
+            - $ref: '#/definitions/api.Response'
+            - properties:
+                data:
+                  additionalProperties:
+                    format: int64
+                    type: integer
+                  type: object
+              type: object
+        "400":
+          description: Bad Request
+          schema:
+            allOf:
+            - $ref: '#/definitions/api.Response'
+            - properties:
+                error:
+                  $ref: '#/definitions/api.ErrorBody'
+              type: object
+        "401":
+          description: Unauthorized
+          schema:
+            allOf:
+            - $ref: '#/definitions/api.Response'
+            - properties:
+                error:
+                  $ref: '#/definitions/api.ErrorBody'
+              type: object
+        "403":
+          description: Forbidden
+          schema:
+            allOf:
+            - $ref: '#/definitions/api.Response'
+            - properties:
+                error:
+                  $ref: '#/definitions/api.ErrorBody'
+              type: object
+      security:
+      - BearerAuth: []
+      summary: Bulk unfollow wallets
+      tags:
+      - trader-follows
+    get:
+      description: The caller's follows with period metrics, group membership and
+        live summary data. Requires JWT.
+      parameters:
+      - default: 1
+        description: Page number
+        in: query
+        name: page
+        type: integer
+      - default: 20
+        description: Page size (1..100)
+        in: query
+        name: page_size
+        type: integer
+      - default: 30D
+        description: Metrics period
+        in: query
+        name: period
+        type: string
+      - description: Wallet/display-name search
+        in: query
+        name: search
+        type: string
+      - default: followed_at
+        description: Sort field
+        in: query
+        name: sort
+        type: string
+      - default: desc
+        description: Sort direction
+        enum:
+        - asc
+        - desc
+        in: query
+        name: dir
+        type: string
+      - default: all
+        description: Filter
+        in: query
+        name: filter
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            allOf:
+            - $ref: '#/definitions/api.Response'
+            - properties:
+                data:
+                  items:
+                    $ref: '#/definitions/traderfollow.FollowListItem'
+                  type: array
+              type: object
+        "401":
+          description: Unauthorized
+          schema:
+            allOf:
+            - $ref: '#/definitions/api.Response'
+            - properties:
+                error:
+                  $ref: '#/definitions/api.ErrorBody'
+              type: object
+        "403":
+          description: Forbidden
+          schema:
+            allOf:
+            - $ref: '#/definitions/api.Response'
+            - properties:
+                error:
+                  $ref: '#/definitions/api.ErrorBody'
+              type: object
+      security:
+      - BearerAuth: []
+      summary: List followed wallets
+      tags:
+      - trader-follows
+    post:
+      consumes:
+      - application/json
+      description: Upserts follows and atomically adds each wallet to the selected
+        group. Optional top-level group_id selects the group; omitted uses the caller's
+        default (earliest) group, lazily creating "Main" when none exists. group_id
+        must be owned by the caller (GROUP-001/GROUP-003). Requires JWT.
+      parameters:
+      - description: Wallets to follow and optional group_id
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/traderfollow.FollowRequest'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            allOf:
+            - $ref: '#/definitions/api.Response'
+            - properties:
+                data:
+                  additionalProperties:
+                    format: int64
+                    type: integer
+                  type: object
+              type: object
+        "400":
+          description: Bad Request
+          schema:
+            allOf:
+            - $ref: '#/definitions/api.Response'
+            - properties:
+                error:
+                  $ref: '#/definitions/api.ErrorBody'
+              type: object
+        "401":
+          description: Unauthorized
+          schema:
+            allOf:
+            - $ref: '#/definitions/api.Response'
+            - properties:
+                error:
+                  $ref: '#/definitions/api.ErrorBody'
+              type: object
+        "403":
+          description: Forbidden
+          schema:
+            allOf:
+            - $ref: '#/definitions/api.Response'
+            - properties:
+                error:
+                  $ref: '#/definitions/api.ErrorBody'
+              type: object
+        "404":
+          description: Not Found
+          schema:
+            allOf:
+            - $ref: '#/definitions/api.Response'
+            - properties:
+                error:
+                  $ref: '#/definitions/api.ErrorBody'
+              type: object
+      security:
+      - BearerAuth: []
+      summary: Bulk follow wallets
+      tags:
+      - trader-follows
+  /v1/trader-follows/{venue}/{address}:
+    delete:
+      description: Removes the caller's follow for one wallet. Group membership is
+        not removed (unchanged). Requires JWT.
+      parameters:
+      - description: Venue code
+        in: path
+        name: venue
+        required: true
+        type: string
+      - description: Wallet address
+        in: path
+        name: address
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            allOf:
+            - $ref: '#/definitions/api.Response'
+            - properties:
+                data:
+                  additionalProperties:
+                    format: int64
+                    type: integer
+                  type: object
+              type: object
+        "401":
+          description: Unauthorized
+          schema:
+            allOf:
+            - $ref: '#/definitions/api.Response'
+            - properties:
+                error:
+                  $ref: '#/definitions/api.ErrorBody'
+              type: object
+        "403":
+          description: Forbidden
+          schema:
+            allOf:
+            - $ref: '#/definitions/api.Response'
+            - properties:
+                error:
+                  $ref: '#/definitions/api.ErrorBody'
+              type: object
+      security:
+      - BearerAuth: []
+      summary: Unfollow one wallet
+      tags:
+      - trader-follows
+    get:
+      description: Whether the caller follows the wallet, notify/alias settings, group
+        memberships and Telegram connection state. Requires JWT.
+      parameters:
+      - description: Venue code
+        in: path
+        name: venue
+        required: true
+        type: string
+      - description: Wallet address
+        in: path
+        name: address
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            allOf:
+            - $ref: '#/definitions/api.Response'
+            - properties:
+                data:
+                  $ref: '#/definitions/traderfollow.FollowStatus'
+              type: object
+        "400":
+          description: Bad Request
+          schema:
+            allOf:
+            - $ref: '#/definitions/api.Response'
+            - properties:
+                error:
+                  $ref: '#/definitions/api.ErrorBody'
+              type: object
+        "401":
+          description: Unauthorized
+          schema:
+            allOf:
+            - $ref: '#/definitions/api.Response'
+            - properties:
+                error:
+                  $ref: '#/definitions/api.ErrorBody'
+              type: object
+        "403":
+          description: Forbidden
+          schema:
+            allOf:
+            - $ref: '#/definitions/api.Response'
+            - properties:
+                error:
+                  $ref: '#/definitions/api.ErrorBody'
+              type: object
+      security:
+      - BearerAuth: []
+      summary: Follow status for a wallet
+      tags:
+      - trader-follows
+    put:
+      consumes:
+      - application/json
+      description: Upserts one follow and atomically adds the wallet to the selected
+        group. Optional body group_id selects the group; omitted uses the default
+        (earliest) group, lazily creating "Main" when none exists. Requires JWT.
+      parameters:
+      - description: Venue code
+        in: path
+        name: venue
+        required: true
+        type: string
+      - description: Wallet address
+        in: path
+        name: address
+        required: true
+        type: string
+      - description: Optional notify_enabled and group_id
+        in: body
+        name: request
+        schema:
+          $ref: '#/definitions/traderfollow.FollowOneRequest'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            allOf:
+            - $ref: '#/definitions/api.Response'
+            - properties:
+                data:
+                  additionalProperties:
+                    format: int64
+                    type: integer
+                  type: object
+              type: object
+        "400":
+          description: Bad Request
+          schema:
+            allOf:
+            - $ref: '#/definitions/api.Response'
+            - properties:
+                error:
+                  $ref: '#/definitions/api.ErrorBody'
+              type: object
+        "401":
+          description: Unauthorized
+          schema:
+            allOf:
+            - $ref: '#/definitions/api.Response'
+            - properties:
+                error:
+                  $ref: '#/definitions/api.ErrorBody'
+              type: object
+        "403":
+          description: Forbidden
+          schema:
+            allOf:
+            - $ref: '#/definitions/api.Response'
+            - properties:
+                error:
+                  $ref: '#/definitions/api.ErrorBody'
+              type: object
+        "404":
+          description: Not Found
+          schema:
+            allOf:
+            - $ref: '#/definitions/api.Response'
+            - properties:
+                error:
+                  $ref: '#/definitions/api.ErrorBody'
+              type: object
+      security:
+      - BearerAuth: []
+      summary: Follow one wallet
+      tags:
+      - trader-follows
+  /v1/trader-follows/{venue}/{address}/preferences:
+    patch:
+      consumes:
+      - application/json
+      description: Updates notify_enabled and/or alias for one followed wallet. Requires
+        JWT.
+      parameters:
+      - description: Venue code
+        in: path
+        name: venue
+        required: true
+        type: string
+      - description: Wallet address
+        in: path
+        name: address
+        required: true
+        type: string
+      - description: notify_enabled and/or alias
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/traderfollow.UpdateFollowRequest'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            allOf:
+            - $ref: '#/definitions/api.Response'
+            - properties:
+                data:
+                  additionalProperties:
+                    type: boolean
+                  type: object
+              type: object
+        "400":
+          description: Bad Request
+          schema:
+            allOf:
+            - $ref: '#/definitions/api.Response'
+            - properties:
+                error:
+                  $ref: '#/definitions/api.ErrorBody'
+              type: object
+        "401":
+          description: Unauthorized
+          schema:
+            allOf:
+            - $ref: '#/definitions/api.Response'
+            - properties:
+                error:
+                  $ref: '#/definitions/api.ErrorBody'
+              type: object
+        "403":
+          description: Forbidden
+          schema:
+            allOf:
+            - $ref: '#/definitions/api.Response'
+            - properties:
+                error:
+                  $ref: '#/definitions/api.ErrorBody'
+              type: object
+        "404":
+          description: Not Found
+          schema:
+            allOf:
+            - $ref: '#/definitions/api.Response'
+            - properties:
+                error:
+                  $ref: '#/definitions/api.ErrorBody'
+              type: object
+      security:
+      - BearerAuth: []
+      summary: Update follow preferences
+      tags:
+      - trader-follows
+  /v1/trader-follows/keys:
+    get:
+      description: Compact (venue, wallet_address, alias) follow keys for the caller.
+        Requires JWT.
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            allOf:
+            - $ref: '#/definitions/api.Response'
+            - properties:
+                data:
+                  items:
+                    $ref: '#/definitions/traderfollow.FollowKey'
+                  type: array
+              type: object
+        "401":
+          description: Unauthorized
+          schema:
+            allOf:
+            - $ref: '#/definitions/api.Response'
+            - properties:
+                error:
+                  $ref: '#/definitions/api.ErrorBody'
+              type: object
+        "403":
+          description: Forbidden
+          schema:
+            allOf:
+            - $ref: '#/definitions/api.Response'
+            - properties:
+                error:
+                  $ref: '#/definitions/api.ErrorBody'
+              type: object
+      security:
+      - BearerAuth: []
+      summary: List follow keys
+      tags:
+      - trader-follows
+  /v1/trader-follows/overview:
+    get:
+      description: Follow/group counts plus aggregated account value and unrealized
+        PnL. Requires JWT.
+      parameters:
+      - default: 30D
+        description: Metrics period
+        in: query
+        name: period
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            allOf:
+            - $ref: '#/definitions/api.Response'
+            - properties:
+                data:
+                  $ref: '#/definitions/traderfollow.FollowOverview'
+              type: object
+        "401":
+          description: Unauthorized
+          schema:
+            allOf:
+            - $ref: '#/definitions/api.Response'
+            - properties:
+                error:
+                  $ref: '#/definitions/api.ErrorBody'
+              type: object
+        "403":
+          description: Forbidden
+          schema:
+            allOf:
+            - $ref: '#/definitions/api.Response'
+            - properties:
+                error:
+                  $ref: '#/definitions/api.ErrorBody'
+              type: object
+      security:
+      - BearerAuth: []
+      summary: Follow overview
+      tags:
+      - trader-follows
   /v1/trader-groups:
     get:
       description: The caller's groups with member counts. Requires JWT.
@@ -7158,7 +7986,8 @@ paths:
   /v1/trader-groups/{id}:
     delete:
       description: Deletes an owned group; memberships cascade, registry rows stay.
-        Requires JWT.
+        Deleting the caller's last group is rejected with 409 GROUP-004. Requires
+        JWT.
       parameters:
       - description: Group ID
         in: path
@@ -7199,6 +8028,15 @@ paths:
               type: object
         "404":
           description: Not Found
+          schema:
+            allOf:
+            - $ref: '#/definitions/api.Response'
+            - properties:
+                error:
+                  $ref: '#/definitions/api.ErrorBody'
+              type: object
+        "409":
+          description: GROUP-004 cannot delete last group
           schema:
             allOf:
             - $ref: '#/definitions/api.Response'

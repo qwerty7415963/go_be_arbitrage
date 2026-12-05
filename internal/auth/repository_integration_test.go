@@ -374,3 +374,31 @@ func TestRepository_UpdatePasswordHash(t *testing.T) {
 		t.Errorf("expected new hash, got %s", found.PasswordHash)
 	}
 }
+
+// EnsureDefaultGroup seeds exactly one "Main" group and is idempotent.
+func TestRepository_EnsureDefaultGroup(t *testing.T) {
+	pool := setupIntegrationDB(t)
+	repo := NewRepository(pool)
+	ctx := context.Background()
+
+	user := testUser()
+	if err := repo.CreateUser(ctx, user); err != nil {
+		t.Fatalf("create user: %v", err)
+	}
+	t.Cleanup(func() { _, _ = pool.Exec(context.Background(), `DELETE FROM trader_groups WHERE user_id=$1`, user.ID) })
+
+	if err := repo.EnsureDefaultGroup(ctx, user.ID); err != nil {
+		t.Fatalf("ensure: %v", err)
+	}
+	if err := repo.EnsureDefaultGroup(ctx, user.ID); err != nil {
+		t.Fatalf("ensure again: %v", err)
+	}
+	var count int
+	var name string
+	if err := pool.QueryRow(ctx, `SELECT COUNT(*)::int, MIN(name) FROM trader_groups WHERE user_id=$1`, user.ID).Scan(&count, &name); err != nil {
+		t.Fatalf("query: %v", err)
+	}
+	if count != 1 || name != "Main" {
+		t.Fatalf("groups=%d name=%q want 1/Main", count, name)
+	}
+}

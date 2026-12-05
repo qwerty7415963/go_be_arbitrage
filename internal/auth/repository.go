@@ -26,6 +26,16 @@ func (r *Repository) CreateUser(ctx context.Context, user *User) error {
 	).Scan(&user.ID, &user.CreatedAt, &user.UpdatedAt)
 }
 
+// EnsureDefaultGroup seeds the user's first "Main" group. It is best-effort:
+// callers must not fail registration when the seed fails.
+func (r *Repository) EnsureDefaultGroup(ctx context.Context, userID uuid.UUID) error {
+	_, err := r.db.Exec(ctx, `
+		INSERT INTO trader_groups (user_id, name, description)
+		SELECT $1, 'Main', ''
+		WHERE NOT EXISTS (SELECT 1 FROM trader_groups WHERE user_id = $1)`, userID)
+	return err
+}
+
 func (r *Repository) GetUserByEmail(ctx context.Context, email string) (*User, error) {
 	query := `
 		SELECT id, tenant_id, COALESCE(email,''), COALESCE(password_hash,''), role, status, created_at, updated_at, last_login_at

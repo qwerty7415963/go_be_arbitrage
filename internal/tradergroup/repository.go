@@ -762,9 +762,18 @@ func (r *Repository) Update(ctx context.Context, groupID, userID uuid.UUID, name
 }
 
 // Delete removes an owned group; memberships cascade, registry rows stay (BE-030).
+// Rejects deleting the user's last remaining group (GROUP-004, 409).
 func (r *Repository) Delete(ctx context.Context, groupID, userID uuid.UUID) error {
 	if err := r.requireOwner(ctx, groupID, userID); err != nil {
 		return err
+	}
+	var count int
+	if err := r.pool.QueryRow(ctx,
+		`SELECT COUNT(*)::int FROM trader_groups WHERE user_id = $1`, userID).Scan(&count); err != nil {
+		return err
+	}
+	if count <= 1 {
+		return domain.NewError(domain.ErrCodeGroupLast, "cannot delete last group")
 	}
 	_, err := r.pool.Exec(ctx, `DELETE FROM trader_groups WHERE id = $1`, groupID)
 	return err
@@ -1128,6 +1137,7 @@ func (r *Repository) ListMembers(ctx context.Context, groupID, userID uuid.UUID,
 			&prow.DataStatus, &prow.IsPartial, &prow.CalculationVersion)
 		if err == nil && prow.Period != nil {
 			pm := prow.toMetrics(b.venueID, b.venue, b.addr, b.display)
+			mr.Metrics = pm
 			if pm.Volume != nil {
 				mr.Volume = pm.Volume
 			}

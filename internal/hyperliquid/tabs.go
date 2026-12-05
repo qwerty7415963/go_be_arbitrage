@@ -60,8 +60,24 @@ type HistoricalOrder struct {
 	StatusTimestamp int64     `json:"statusTimestamp"`
 }
 
+// infoWeight maps an /info payload to its budget weight: address-based calls
+// cost 2, non-address calls (meta, perpDexs, leaderboard) cost 1.
+func infoWeight(payload any) int {
+	switch v := payload.(type) {
+	case map[string]string:
+		if strings.TrimSpace(v["user"]) != "" {
+			return 2
+		}
+	case map[string]any:
+		if s, ok := v["user"].(string); ok && strings.TrimSpace(s) != "" {
+			return 2
+		}
+	}
+	return 1
+}
+
 func (c *Client) postInfo(ctx context.Context, payload any, out any, op string, maxBytes int64) error {
-	if err := c.pacer.Wait(ctx); err != nil {
+	if err := c.acquire(ctx, infoWeight(payload)); err != nil {
 		return err
 	}
 	body, err := json.Marshal(payload)
@@ -83,10 +99,10 @@ func (c *Client) postInfo(ctx context.Context, payload any, out any, op string, 
 		return fmt.Errorf("hyperliquid %s read: %w", op, err)
 	}
 	if resp.StatusCode != http.StatusOK {
-		c.noteStatus(resp.StatusCode)
+		c.noteResp(resp)
 		return fmt.Errorf("hyperliquid %s: status %d: %s", op, resp.StatusCode, truncate(raw, 300))
 	}
-	c.noteStatus(resp.StatusCode)
+	c.noteResp(resp)
 	if err := json.Unmarshal(raw, out); err != nil {
 		return fmt.Errorf("hyperliquid %s decode: %w", op, err)
 	}

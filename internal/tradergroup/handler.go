@@ -438,7 +438,7 @@ func (h *Handler) Duplicate(c *gin.Context) {
 
 // Delete godoc
 // @Summary      Delete trader group
-// @Description  Deletes an owned group; memberships cascade, registry rows stay. Requires JWT.
+// @Description  Deletes an owned group; memberships cascade, registry rows stay. Deleting the caller's last group is rejected with 409 GROUP-004. Requires JWT.
 // @Tags         trader-groups
 // @Produce      json
 // @Security     BearerAuth
@@ -448,6 +448,7 @@ func (h *Handler) Duplicate(c *gin.Context) {
 // @Failure      401  {object}  api.Response{error=api.ErrorBody}
 // @Failure      403  {object}  api.Response{error=api.ErrorBody}
 // @Failure      404  {object}  api.Response{error=api.ErrorBody}
+// @Failure      409  {object}  api.Response{error=api.ErrorBody}  "GROUP-004 cannot delete last group"
 // @Router       /v1/trader-groups/{id} [delete]
 func (h *Handler) Delete(c *gin.Context) {
 	userID, ok := h.getUserID(c)

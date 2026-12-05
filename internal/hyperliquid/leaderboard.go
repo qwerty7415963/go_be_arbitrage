@@ -79,6 +79,9 @@ func parsePortfolioHistory(raw [][2]json.RawMessage) []PortfolioPoint {
 // (day/week/month/allTime plus perp* variants; callers pick the windows they
 // need). Single call, no pagination.
 func (c *Client) FetchPortfolio(ctx context.Context, address string) (map[string]PortfolioSeries, error) {
+	if err := c.acquireOptional(ctx, 2); err != nil {
+		return nil, err
+	}
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	body, _ := json.Marshal(map[string]string{"type": "portfolio", "user": address})
@@ -93,10 +96,10 @@ func (c *Client) FetchPortfolio(ctx context.Context, address string) (map[string
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		c.noteStatus(resp.StatusCode)
+		c.noteResp(resp)
 		return nil, fmt.Errorf("hyperliquid portfolio: status %d", resp.StatusCode)
 	}
-	c.noteStatus(resp.StatusCode)
+	c.noteResp(resp)
 	var doc [][2]json.RawMessage
 	if err := json.NewDecoder(resp.Body).Decode(&doc); err != nil {
 		return nil, fmt.Errorf("hyperliquid portfolio decode: %w", err)
@@ -127,6 +130,9 @@ func (c *Client) FetchPortfolio(ctx context.Context, address string) (map[string
 // data); per-row problems are reported as skips by the caller via the
 // returned rows (malformed addresses are filtered here).
 func (c *Client) FetchLeaderboard(ctx context.Context) ([]LeaderboardRow, error) {
+	if err := c.acquireOptional(ctx, 1); err != nil {
+		return nil, err
+	}
 	ctx, cancel := context.WithTimeout(ctx, 90*time.Second)
 	defer cancel()
 
@@ -142,10 +148,10 @@ func (c *Client) FetchLeaderboard(ctx context.Context) ([]LeaderboardRow, error)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		c.noteStatus(resp.StatusCode)
+		c.noteResp(resp)
 		return nil, fmt.Errorf("hyperliquid leaderboard: status %d", resp.StatusCode)
 	}
-	c.noteStatus(resp.StatusCode)
+	c.noteResp(resp)
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxLeaderboardBytes))
 	if err != nil {
 		return nil, fmt.Errorf("hyperliquid leaderboard read: %w", err)

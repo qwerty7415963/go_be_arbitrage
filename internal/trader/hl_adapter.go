@@ -118,6 +118,12 @@ type HLPortfolioAdapter struct {
 
 var _ PortfolioFetcher = HLPortfolioAdapter{}
 
+// FetchPortfolioSnapshot exposes the raw portfolio windows so SyncService can
+// publish them to the live cache without a second upstream call (W3).
+func (a HLPortfolioAdapter) FetchPortfolioSnapshot(ctx context.Context, address string) (map[string]hyperliquid.PortfolioSeries, error) {
+	return a.C.FetchPortfolio(ctx, address)
+}
+
 func (a HLPortfolioAdapter) FetchPortfolio(ctx context.Context, address string) (map[string][]EquityPoint, error) {
 	raw, err := a.C.FetchPortfolio(ctx, address)
 	if err != nil {

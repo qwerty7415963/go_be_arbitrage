@@ -35,18 +35,177 @@ func (m *Mapper) MapEvent(ev trader.WalletEvent) (Intent, bool) {
 	return MapWalletEvent(ev)
 }
 
-// MapWalletEvent is the package-level mapper.
+// MapWalletEvent is the package-level mapper. For events that can produce
+// multiple intents (position snapshots), the first one is returned.
 func MapWalletEvent(ev trader.WalletEvent) (Intent, bool) {
+	intents := MapWalletEvents(ev)
+	if len(intents) == 0 {
+		return Intent{}, false
+	}
+	return intents[0], true
+}
+
+// MapWalletEvents maps a WalletEvent to zero or more intents.
+func MapWalletEvents(ev trader.WalletEvent) []Intent {
 	wallet := strings.ToLower(strings.TrimSpace(ev.Wallet))
 	switch ev.Type {
 	case trader.EvtOrderCreated:
-		return mapOrderCreated(wallet, ev)
+		if it, ok := mapOrderCreated(wallet, ev); ok {
+			return []Intent{it}
+		}
 	case trader.EvtOrderUpdated:
-		return mapOrderUpdated(wallet, ev)
+		if it, ok := mapOrderUpdated(wallet, ev); ok {
+			return []Intent{it}
+		}
 	case trader.EvtFillCreated:
-		return mapFill(wallet, ev)
+		if it, ok := mapFill(wallet, ev); ok {
+			return []Intent{it}
+		}
+	case trader.EvtPositionUpdated:
+		return mapLiquidationWarnings(wallet, ev)
+	case trader.EvtTransferCreated:
+		if it, ok := mapTransfer(wallet, ev); ok {
+			return []Intent{it}
+		}
 	}
-	return Intent{}, false
+	return nil
+}
+
+// PreferenceCategory maps an intent kind to its notification preference key.
+// Empty means the intent is not gated by any preference.
+func PreferenceCategory(kind string) string {
+	switch kind {
+	case "limit_placed", "close_limit_placed", "tp_placed", "sl_placed",
+		"order_canceled", "position_opened", "position_closed":
+		return "order_algo_fills"
+	case "liquidation_warning":
+		return "liquidation_warnings"
+	case "deposit", "withdrawal":
+		return "deposits_withdrawals"
+	}
+	return ""
+}
+
+// mapLiquidationWarnings emits one candidate per open position that has both
+// mark and liquidation prices. Threshold/hysteresis admission is applied by
+// the dispatcher.
+func mapLiquidationWarnings(wallet string, ev trader.WalletEvent) []Intent {
+	snap, ok := toPositionSnapshot(ev.Data)
+	if !ok {
+		return nil
+	}
+	out := make([]Intent, 0, len(snap.Positions))
+	for _, p := range snap.Positions {
+		if p.MarkPrice == nil || p.LiquidationPrice == nil || *p.MarkPrice == 0 {
+			continue
+		}
+		dist := math.Abs(*p.MarkPrice-*p.LiquidationPrice) / math.Abs(*p.MarkPrice) * 100.0
+		coin := strings.ToUpper(strings.TrimSpace(p.Coin))
+		if coin == "" {
+			continue
+		}
+		data := map[string]any{
+			"coin":              coin,
+			"side":              strings.ToUpper(strings.TrimSpace(p.Side)),
+			"size":              p.Size,
+			"entry_price":       p.EntryPrice,
+			"mark_price":        p.MarkPrice,
+			"liquidation_price": p.LiquidationPrice,
+			"distance":          dist,
+			"time":              snap.AsOf,
+		}
+		out = append(out, Intent{
+			Kind:     "liquidation_warning",
+			DedupKey: fmt.Sprintf("user:%s:liq:%s:%s", ev.UserID, coin, strings.ToUpper(strings.TrimSpace(p.Side))),
+			Data:     data,
+			Wallet:   wallet,
+			UserID:   ev.UserID,
+		})
+	}
+	return out
+}
+
+func mapTransfer(wallet string, ev trader.WalletEvent) (Intent, bool) {
+	t, ok := toTransferDTO(ev.Data)
+	if !ok || t.Hash == "" || t.IsDeposit == nil {
+		return Intent{}, false
+	}
+	kind := "withdrawal"
+	if *t.IsDeposit {
+		kind = "deposit"
+	}
+	data := map[string]any{
+		"coin":       stringValue(t.Token),
+		"token":      stringValue(t.Token),
+		"amount":     floatValue(t.Amount),
+		"usdc_value": floatValue(t.UsdcValue),
+		"time":       t.Time,
+		"hash":       t.Hash,
+	}
+	return Intent{
+		Kind:     kind,
+		DedupKey: fmt.Sprintf("user:%s:transfer:%s", ev.UserID, t.Hash),
+		Data:     data,
+		Wallet:   wallet,
+		UserID:   ev.UserID,
+	}, true
+}
+
+func toPositionSnapshot(data any) (trader.PositionSnapshotDTO, bool) {
+	var snap trader.PositionSnapshotDTO
+	switch v := data.(type) {
+	case trader.PositionSnapshotDTO:
+		return v, true
+	case *trader.PositionSnapshotDTO:
+		if v != nil {
+			return *v, true
+		}
+	}
+	b, err := json.Marshal(data)
+	if err != nil {
+		return snap, false
+	}
+	if err := json.Unmarshal(b, &snap); err != nil {
+		return snap, false
+	}
+	if snap.Positions == nil {
+		return snap, false
+	}
+	return snap, true
+}
+
+func toTransferDTO(data any) (trader.TransferDTO, bool) {
+	switch v := data.(type) {
+	case trader.TransferDTO:
+		return v, true
+	case *trader.TransferDTO:
+		if v != nil {
+			return *v, true
+		}
+	}
+	var t trader.TransferDTO
+	b, err := json.Marshal(data)
+	if err != nil {
+		return t, false
+	}
+	if err := json.Unmarshal(b, &t); err != nil {
+		return t, false
+	}
+	return t, t.Hash != ""
+}
+
+func stringValue(p *string) string {
+	if p == nil {
+		return ""
+	}
+	return *p
+}
+
+func floatValue(p *float64) any {
+	if p == nil {
+		return nil
+	}
+	return *p
 }
 
 // aliases

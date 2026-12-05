@@ -345,6 +345,17 @@ func TestHandler_Delete(t *testing.T) {
 	}
 }
 
+// Delete last group: GROUP-004 maps to 409.
+func TestHandler_Delete_LastGroup(t *testing.T) {
+	h := NewHandler(&mockStore{deleteFn: func(context.Context, uuid.UUID, uuid.UUID) error {
+		return domain.NewError(domain.ErrCodeGroupLast, "cannot delete last group")
+	}})
+	w := doReq(t, testRouter(h, true), "DELETE", "/v1/trader-groups/"+uuid.NewString(), "")
+	if w.Code != http.StatusConflict || errCode(t, w) != "GROUP-004" {
+		t.Fatalf("got %d %s", w.Code, w.Body.String())
+	}
+}
+
 // GRP-M-02: PATCH members — {updated} shape, validation, auth, isolation.
 func TestHandler_UpdateMembers(t *testing.T) {
 	h := NewHandler(&mockStore{updateMembersFn: func(_ context.Context, _ uuid.UUID, _ uuid.UUID, items []ValidatedMemberUpdate) (int64, error) {

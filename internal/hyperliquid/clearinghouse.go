@@ -99,7 +99,7 @@ type clearinghouseRequest struct {
 // When dex is non-empty, the request carries "dex":"<name>" (HIP-3 multi-dex).
 // Paced via the shared adaptive pacer like FetchWindow.
 func (c *Client) FetchClearinghouseState(ctx context.Context, address string, dex ...string) (*ClearinghouseState, error) {
-	if err := c.pacer.Wait(ctx); err != nil {
+	if err := c.acquire(ctx, 2); err != nil {
 		return nil, err
 	}
 	cr := clearinghouseRequest{Type: "clearinghouseState", User: address}
@@ -128,10 +128,10 @@ func (c *Client) FetchClearinghouseState(ctx context.Context, address string, de
 		return nil, fmt.Errorf("hyperliquid clearinghouse read: %w", err)
 	}
 	if resp.StatusCode != http.StatusOK {
-		c.noteStatus(resp.StatusCode)
+		c.noteResp(resp)
 		return nil, fmt.Errorf("hyperliquid clearinghouse: status %d: %s", resp.StatusCode, truncate(raw, 300))
 	}
-	c.noteStatus(resp.StatusCode)
+	c.noteResp(resp)
 
 	var state ClearinghouseState
 	if err := json.Unmarshal(raw, &state); err != nil {
@@ -152,7 +152,7 @@ type PerpDexEntry struct {
 // default dex (array index 0, null) is implicit and never included. Null or
 // malformed entries are skipped. The returned slice is never nil.
 func (c *Client) FetchPerpDexs(ctx context.Context) ([]string, error) {
-	if err := c.pacer.Wait(ctx); err != nil {
+	if err := c.acquire(ctx, 1); err != nil {
 		return nil, err
 	}
 
@@ -178,10 +178,10 @@ func (c *Client) FetchPerpDexs(ctx context.Context) ([]string, error) {
 		return nil, fmt.Errorf("hyperliquid perpDexs read: %w", err)
 	}
 	if resp.StatusCode != http.StatusOK {
-		c.noteStatus(resp.StatusCode)
+		c.noteResp(resp)
 		return nil, fmt.Errorf("hyperliquid perpDexs: status %d: %s", resp.StatusCode, truncate(raw, 300))
 	}
-	c.noteStatus(resp.StatusCode)
+	c.noteResp(resp)
 
 	var entries []json.RawMessage
 	if err := json.Unmarshal(raw, &entries); err != nil {

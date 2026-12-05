@@ -2,6 +2,7 @@ package config
 
 import (
 	"fmt"
+	"log"
 	"net/url"
 	"os"
 	"strconv"
@@ -39,6 +40,26 @@ type Config struct {
 
 	Cookie  CookieConfig  `yaml:"cookie"`
 	Captcha CaptchaConfig `yaml:"captcha"`
+
+	// HL rate budget & data reuse (contract hl-rate-budget v1.0 §4).
+	HLBudgetEnforce                  bool          `yaml:"hl_budget_enforce"`
+	HLBudgetWeightPerMin             int           `yaml:"hl_budget_weight_per_min"`
+	HLInteractiveReserveWeightPerMin int           `yaml:"hl_interactive_reserve_weight_per_min"`
+	HLBudgetRedisURL                 string        `yaml:"hl_budget_redis_url"`
+	HLPortfolioCacheTTL              time.Duration `yaml:"hl_portfolio_cache_ttl"`
+	HLPortfolioCacheMaxStale         time.Duration `yaml:"hl_portfolio_cache_max_stale"`
+	HLCacheMaxWallets                int           `yaml:"hl_cache_max_wallets"`
+	HLBootstrapCacheTTL              time.Duration `yaml:"hl_bootstrap_cache_ttl"`
+	HLWSMaxUserSubs                  int           `yaml:"hl_ws_max_user_subs"`
+	HLDBFallbackMaxAge               time.Duration `yaml:"hl_db_fallback_max_age"`
+	SyncFullLookbackHot              time.Duration `yaml:"arbitrage_sync_full_lookback_hot"`
+	SyncFullLookbackDefault          time.Duration `yaml:"arbitrage_sync_full_lookback_default"`
+	SyncPortfolioInterval            time.Duration `yaml:"arbitrage_sync_portfolio_interval"`
+	SyncPortfolioColdInterval        time.Duration `yaml:"arbitrage_sync_portfolio_cold_interval"`
+	RetentionFillBuffer              time.Duration `yaml:"arbitrage_retention_fill_buffer"`
+	RetentionTraderTrades            time.Duration `yaml:"arbitrage_retention_trader_trades"`
+	RetentionWalletEvent             time.Duration `yaml:"arbitrage_retention_wallet_event"`
+	SyncPurgeRetention               time.Duration `yaml:"arbitrage_sync_purge_retention"`
 }
 
 type ServerConfig struct {
@@ -214,7 +235,24 @@ func Load() (*Config, error) {
 			TurnstileSecretKey:         getEnv("TURNSTILE_SECRET_KEY", ""),
 			TurnstileExpectedHostnames: getEnvStringSlice("TURNSTILE_EXPECTED_HOSTNAMES", nil),
 		},
-		BucketProjectorEnabled: getEnvBool("ARBITRAGE_BUCKET_PROJECTOR_ENABLED", true),
+		BucketProjectorEnabled:    getEnvBool("ARBITRAGE_BUCKET_PROJECTOR_ENABLED", true),
+		HLBudgetEnforce:           getEnvBool("HL_BUDGET_ENFORCE", true),
+		HLBudgetWeightPerMin:      getEnvIntInRange("HL_BUDGET_WEIGHT_PER_MIN", 900, 60, 1200),
+		HLBudgetRedisURL:          getEnv("HL_BUDGET_REDIS_URL", ""),
+		HLPortfolioCacheTTL:       getEnvDurationInRange("HL_PORTFOLIO_CACHE_TTL", 60*time.Second, 10*time.Second, 300*time.Second),
+		HLPortfolioCacheMaxStale:  getEnvDurationInRange("HL_PORTFOLIO_CACHE_MAX_STALE", 5*time.Minute, 10*time.Second, 30*time.Minute),
+		HLCacheMaxWallets:         getEnvIntInRange("HL_CACHE_MAX_WALLETS", 1024, 64, 8192),
+		HLBootstrapCacheTTL:       getEnvDurationInRange("HL_BOOTSTRAP_CACHE_TTL", 60*time.Second, 10*time.Second, 300*time.Second),
+		HLWSMaxUserSubs:           getEnvIntInRange("HL_WS_MAX_USER_SUBS", 50, 0, 500),
+		HLDBFallbackMaxAge:        getEnvDurationInRange("HL_DB_FALLBACK_MAX_AGE", 24*time.Hour, time.Hour, 168*time.Hour),
+		SyncFullLookbackHot:       getEnvDurationInRange("ARBITRAGE_SYNC_FULL_LOOKBACK_HOT", 8760*time.Hour, 720*time.Hour, 8760*time.Hour),
+		SyncFullLookbackDefault:   getEnvDurationInRange("ARBITRAGE_SYNC_FULL_LOOKBACK_DEFAULT", 2160*time.Hour, 720*time.Hour, 8760*time.Hour),
+		SyncPortfolioInterval:     getEnvDurationInRange("ARBITRAGE_SYNC_PORTFOLIO_INTERVAL", 24*time.Hour, time.Hour, 168*time.Hour),
+		SyncPortfolioColdInterval: getEnvDurationInRange("ARBITRAGE_SYNC_PORTFOLIO_COLD_INTERVAL", 72*time.Hour, 24*time.Hour, 336*time.Hour),
+		RetentionFillBuffer:       getEnvDuration("ARBITRAGE_RETENTION_FILL_BUFFER", 14*24*time.Hour),
+		RetentionTraderTrades:     getEnvDuration("ARBITRAGE_RETENTION_TRADER_TRADES", 30*24*time.Hour),
+		RetentionWalletEvent:      getEnvDuration("ARBITRAGE_RETENTION_WALLET_EVENT", 30*24*time.Hour),
+		SyncPurgeRetention:        getEnvDuration("ARBITRAGE_SYNC_PURGE_RETENTION", 14*24*time.Hour),
 		Log: LogConfig{
 			Level:  getEnv("ARBITRAGE_LOG_LEVEL", "info"),
 			Format: getEnv("ARBITRAGE_LOG_FORMAT", "json"),
@@ -223,6 +261,31 @@ func Load() (*Config, error) {
 			ReadBufferSize:  getEnvInt("ARBITRAGE_WS_READ_BUFFER", 1024),
 			WriteBufferSize: getEnvInt("ARBITRAGE_WS_WRITE_BUFFER", 1024),
 		},
+	}
+
+	// Reserve must not exceed the total budget; invalid values fall back to
+	// the default (clamped to the configured total).
+	reserve := 300
+	if raw := os.Getenv("HL_INTERACTIVE_RESERVE_WEIGHT_PER_MIN"); raw != "" {
+		if n, err := strconv.Atoi(strings.TrimSpace(raw)); err == nil && n >= 0 && n <= cfg.HLBudgetWeightPerMin {
+			reserve = n
+		} else {
+			log.Printf("config: invalid HL_INTERACTIVE_RESERVE_WEIGHT_PER_MIN=%q; using default %d", raw, reserve)
+		}
+	}
+	if reserve > cfg.HLBudgetWeightPerMin {
+		reserve = cfg.HLBudgetWeightPerMin
+	}
+	cfg.HLInteractiveReserveWeightPerMin = reserve
+	// SWR max-stale must be >= the fresh TTL; otherwise fall back to the
+	// documented 5m default (still clamped to the TTL).
+	if cfg.HLPortfolioCacheMaxStale < cfg.HLPortfolioCacheTTL {
+		log.Printf("config: HL_PORTFOLIO_CACHE_MAX_STALE %s < HL_PORTFOLIO_CACHE_TTL %s; using default 5m",
+			cfg.HLPortfolioCacheMaxStale, cfg.HLPortfolioCacheTTL)
+		cfg.HLPortfolioCacheMaxStale = 5 * time.Minute
+	}
+	if cfg.HLPortfolioCacheMaxStale < cfg.HLPortfolioCacheTTL {
+		cfg.HLPortfolioCacheMaxStale = cfg.HLPortfolioCacheTTL
 	}
 
 	if err := cfg.Validate(); err != nil {
@@ -503,6 +566,36 @@ func getEnvDuration(key string, defaultVal time.Duration) time.Duration {
 		}
 	}
 	return defaultVal
+}
+
+// getEnvIntInRange reads an int env var; invalid/out-of-range values fall
+// back to the default with a warning (contract §4: never crash).
+func getEnvIntInRange(key string, defaultVal, min, max int) int {
+	raw := os.Getenv(key)
+	if raw == "" {
+		return defaultVal
+	}
+	v, err := strconv.Atoi(strings.TrimSpace(raw))
+	if err != nil || v < min || v > max {
+		log.Printf("config: invalid %s=%q (want %d..%d); using default %d", key, raw, min, max, defaultVal)
+		return defaultVal
+	}
+	return v
+}
+
+// getEnvDurationInRange reads a duration env var; invalid/out-of-range values
+// fall back to the default with a warning.
+func getEnvDurationInRange(key string, defaultVal, min, max time.Duration) time.Duration {
+	raw := os.Getenv(key)
+	if raw == "" {
+		return defaultVal
+	}
+	d, err := time.ParseDuration(strings.TrimSpace(raw))
+	if err != nil || d < min || d > max {
+		log.Printf("config: invalid %s=%q (want %s..%s); using default %s", key, raw, min, max, defaultVal)
+		return defaultVal
+	}
+	return d
 }
 
 func getEnvInt64Slice(key string, defaultVal []int64) []int64 {

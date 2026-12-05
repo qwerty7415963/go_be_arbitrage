@@ -1,6 +1,7 @@
 package storage
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -135,6 +136,23 @@ func TestRetentionConfig(t *testing.T) {
 	}
 	if config.FundingRatesMaxAge != 90*24*time.Hour {
 		t.Errorf("expected 90 days, got %v", config.FundingRatesMaxAge)
+	}
+	if config.TraderFillBufferMaxAge != 14*24*time.Hour {
+		t.Errorf("expected fill buffer 14 days, got %v", config.TraderFillBufferMaxAge)
+	}
+	if config.TraderTradesMaxAge != 30*24*time.Hour {
+		t.Errorf("expected trades 30 days, got %v", config.TraderTradesMaxAge)
+	}
+	if config.TraderWalletEventMaxAge != 30*24*time.Hour {
+		t.Errorf("expected wallet event 30 days, got %v", config.TraderWalletEventMaxAge)
+	}
+}
+
+func TestCleanupTraderFillBufferSQL(t *testing.T) {
+	for _, want := range []string{"DELETE FROM trader_fill_buffer", "filled_at", "NOW()", "$1::interval"} {
+		if !strings.Contains(cleanupTraderFillBufferSQL, want) {
+			t.Errorf("fill buffer cleanup SQL missing %q: %s", want, cleanupTraderFillBufferSQL)
+		}
 	}
 }
 

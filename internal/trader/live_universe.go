@@ -64,7 +64,7 @@ func getFillsUniverse(ctx context.Context, s *Service, venue, addr string, now t
 	if !ok || u == nil {
 		return nil, errUpstreamUnavailable
 	}
-	evictFillsUniverseIfNeeded(s.cache)
+	evictWalletCachesIfNeeded(s.cache, s.cacheMaxWallets)
 	return u, nil
 }
 

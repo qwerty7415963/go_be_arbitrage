@@ -633,7 +633,16 @@ func (s *TestSuite) authCleanup(t *testing.T) {
 	s.db.Exec(context.Background(), "DELETE FROM users WHERE email LIKE '%e2e-auth%'")
 }
 
-func e2eRegister(t *testing.T, router *gin.Engine, email, password string) map[string]interface{} {
+func e2eRefreshCookie(w *httptest.ResponseRecorder) string {
+	for _, c := range w.Result().Cookies() {
+		if c.Name == "refresh_token" {
+			return c.Value
+		}
+	}
+	return ""
+}
+
+func e2eRegister(t *testing.T, router *gin.Engine, email, password string) (map[string]interface{}, string) {
 	t.Helper()
 	body := map[string]string{"email": email, "password": password}
 	jsonBody, _ := json.Marshal(body)
@@ -647,10 +656,10 @@ func e2eRegister(t *testing.T, router *gin.Engine, email, password string) map[s
 	}
 	var resp map[string]interface{}
 	json.Unmarshal(w.Body.Bytes(), &resp)
-	return resp["data"].(map[string]interface{})
+	return resp["data"].(map[string]interface{}), e2eRefreshCookie(w)
 }
 
-func e2eLogin(t *testing.T, router *gin.Engine, email, password string) map[string]interface{} {
+func e2eLogin(t *testing.T, router *gin.Engine, email, password string) (map[string]interface{}, string) {
 	t.Helper()
 	body := map[string]string{"email": email, "password": password}
 	jsonBody, _ := json.Marshal(body)
@@ -664,7 +673,7 @@ func e2eLogin(t *testing.T, router *gin.Engine, email, password string) map[stri
 	}
 	var resp map[string]interface{}
 	json.Unmarshal(w.Body.Bytes(), &resp)
-	return resp["data"].(map[string]interface{})
+	return resp["data"].(map[string]interface{}), e2eRefreshCookie(w)
 }
 
 // ─── AUTH-E-01: Register → Login → Me → Refresh → Logout → Refresh dies ──
@@ -678,10 +687,10 @@ func TestE2E_Auth_FullFlow(t *testing.T) {
 	defer suite.authCleanup(t)
 
 	email := fmt.Sprintf("e2e-auth-flow-%d@test.com", time.Now().UnixNano())
-	password := "testpass123"
+	password := "testpass12345"
 
 	// Step 1: Register
-	data := e2eRegister(t, suite.router, email, password)
+	data, _ := e2eRegister(t, suite.router, email, password)
 	accessToken := data["access_token"].(string)
 	_ = accessToken
 	userData := data["user"].(map[string]interface{})
@@ -696,48 +705,41 @@ func TestE2E_Auth_FullFlow(t *testing.T) {
 	_ = accessToken
 
 	// Step 2: Login
-	loginData := e2eLogin(t, suite.router, email, password)
-	loginRefresh := loginData["refresh_token"].(string)
+	_, loginRefresh := e2eLogin(t, suite.router, email, password)
 
-	// Step 3: Refresh
-	refreshBody := map[string]string{"refresh_token": loginRefresh}
-	refreshJSON, _ := json.Marshal(refreshBody)
-	refreshReq, _ := http.NewRequest("POST", "/v1/auth/refresh", bytes.NewBuffer(refreshJSON))
-	refreshReq.Header.Set("Content-Type", "application/json")
+	// Step 3: Refresh (refresh token travels in the HttpOnly cookie)
+	refreshReq, _ := http.NewRequest("POST", "/v1/auth/refresh", nil)
+	refreshReq.AddCookie(&http.Cookie{Name: "refresh_token", Value: loginRefresh})
 	refreshW := httptest.NewRecorder()
 	suite.router.ServeHTTP(refreshW, refreshReq)
 
 	if refreshW.Code != http.StatusOK {
 		t.Fatalf("refresh: expected 200, got %d: %s", refreshW.Code, refreshW.Body.String())
 	}
-
-	var refreshResp map[string]interface{}
-	json.Unmarshal(refreshW.Body.Bytes(), &refreshResp)
-	newRefreshData := refreshResp["data"].(map[string]interface{})
-	newRefreshToken := newRefreshData["refresh_token"].(string)
-
-	// Step 4: Old refresh token should be dead
-	oldRefreshBody := map[string]string{"refresh_token": loginRefresh}
-	oldRefreshJSON, _ := json.Marshal(oldRefreshBody)
-	oldRefreshReq, _ := http.NewRequest("POST", "/v1/auth/refresh", bytes.NewBuffer(oldRefreshJSON))
-	oldRefreshReq.Header.Set("Content-Type", "application/json")
-	oldRefreshW := httptest.NewRecorder()
-	suite.router.ServeHTTP(oldRefreshW, oldRefreshReq)
-
-	if oldRefreshW.Code != http.StatusUnauthorized {
-		t.Errorf("old refresh token should be dead, got %d", oldRefreshW.Code)
+	newRefreshToken := e2eRefreshCookie(refreshW)
+	if newRefreshToken == "" {
+		t.Fatalf("refresh: expected rotated refresh cookie")
 	}
 
-	// Step 5: New refresh token works
-	newRefreshBody := map[string]string{"refresh_token": newRefreshToken}
-	newRefreshJSON, _ := json.Marshal(newRefreshBody)
-	newRefreshReq, _ := http.NewRequest("POST", "/v1/auth/refresh", bytes.NewBuffer(newRefreshJSON))
-	newRefreshReq.Header.Set("Content-Type", "application/json")
+	// Step 4: New refresh token works (rotates again)
+	newRefreshReq, _ := http.NewRequest("POST", "/v1/auth/refresh", nil)
+	newRefreshReq.AddCookie(&http.Cookie{Name: "refresh_token", Value: newRefreshToken})
 	newRefreshW := httptest.NewRecorder()
 	suite.router.ServeHTTP(newRefreshW, newRefreshReq)
 
 	if newRefreshW.Code != http.StatusOK {
 		t.Errorf("new refresh token should work, got %d", newRefreshW.Code)
+	}
+
+	// Step 5: Reusing the old (already rotated) token is rejected; reuse
+	// detection revokes the whole family (migration 000043).
+	oldRefreshReq, _ := http.NewRequest("POST", "/v1/auth/refresh", nil)
+	oldRefreshReq.AddCookie(&http.Cookie{Name: "refresh_token", Value: loginRefresh})
+	oldRefreshW := httptest.NewRecorder()
+	suite.router.ServeHTTP(oldRefreshW, oldRefreshReq)
+
+	if oldRefreshW.Code != http.StatusUnauthorized {
+		t.Errorf("old refresh token should be dead, got %d", oldRefreshW.Code)
 	}
 }
 
@@ -752,15 +754,14 @@ func TestE2E_Auth_ChangePassword(t *testing.T) {
 	defer suite.authCleanup(t)
 
 	email := fmt.Sprintf("e2e-auth-changepw-%d@test.com", time.Now().UnixNano())
-	oldPass := "oldpass123"
-	newPass := "newpass456"
+	oldPass := "oldpass12345"
+	newPass := "newpass45678"
 
 	// Register
 	e2eRegister(t, suite.router, email, oldPass)
 
 	// Login to get user_id
-	loginData := e2eLogin(t, suite.router, email, oldPass)
-	_ = loginData
+	_, _ = e2eLogin(t, suite.router, email, oldPass)
 
 	// Get user_id from DB
 	var userID string
@@ -825,12 +826,11 @@ func TestE2E_Auth_DisabledUser(t *testing.T) {
 	defer suite.authCleanup(t)
 
 	email := fmt.Sprintf("e2e-auth-disabled-%d@test.com", time.Now().UnixNano())
-	password := "testpass123"
+	password := "testpass12345"
 
 	// Register and get tokens
 	e2eRegister(t, suite.router, email, password)
-	loginData := e2eLogin(t, suite.router, email, password)
-	refreshToken := loginData["refresh_token"].(string)
+	_, refreshToken := e2eLogin(t, suite.router, email, password)
 
 	// Disable user in DB
 	_, err := suite.db.Exec(context.Background(),
@@ -841,10 +841,8 @@ func TestE2E_Auth_DisabledUser(t *testing.T) {
 	}
 
 	// Refresh should fail because user is disabled
-	refreshBody := map[string]string{"refresh_token": refreshToken}
-	refreshJSON, _ := json.Marshal(refreshBody)
-	refreshReq, _ := http.NewRequest("POST", "/v1/auth/refresh", bytes.NewBuffer(refreshJSON))
-	refreshReq.Header.Set("Content-Type", "application/json")
+	refreshReq, _ := http.NewRequest("POST", "/v1/auth/refresh", nil)
+	refreshReq.AddCookie(&http.Cookie{Name: "refresh_token", Value: refreshToken})
 	refreshW := httptest.NewRecorder()
 	suite.router.ServeHTTP(refreshW, refreshReq)
 
@@ -905,7 +903,7 @@ func TestE2E_Auth_AdminSeed(t *testing.T) {
 	authHandler := auth.NewHandler(authService)
 	loginV1.POST("/auth/login", authHandler.Login)
 
-	loginData := e2eLogin(t, loginRouter, "e2e-admin@test.com", "adminpass123")
+	loginData, _ := e2eLogin(t, loginRouter, "e2e-admin@test.com", "adminpass123")
 
 	if loginData["access_token"] == nil || loginData["access_token"] == "" {
 		t.Error("expected admin access_token")

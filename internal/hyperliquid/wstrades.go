@@ -484,6 +484,9 @@ func (s *TradeStream) connect(ctx context.Context) error {
 
 // FetchPerpCoins returns the perp universe coin names (subscription source).
 func (c *Client) FetchPerpCoins(ctx context.Context) ([]string, error) {
+	if err := c.acquireOptional(ctx, 1); err != nil {
+		return nil, err
+	}
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	body, _ := json.Marshal(map[string]string{"type": "meta"})
@@ -498,10 +501,10 @@ func (c *Client) FetchPerpCoins(ctx context.Context) ([]string, error) {
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		c.noteStatus(resp.StatusCode)
+		c.noteResp(resp)
 		return nil, fmt.Errorf("hyperliquid meta: status %d", resp.StatusCode)
 	}
-	c.noteStatus(resp.StatusCode)
+	c.noteResp(resp)
 	var meta struct {
 		Universe []struct {
 			Name string `json:"name"`

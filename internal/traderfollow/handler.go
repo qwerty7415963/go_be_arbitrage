@@ -3,6 +3,7 @@ package traderfollow
 import (
 	"context"
 	"errors"
+	"io"
 	"net/http"
 	"strconv"
 
@@ -13,7 +14,7 @@ import (
 )
 
 type Store interface {
-	Follow(ctx context.Context, userID uuid.UUID, items []MemberInput) (int64, int64, error)
+	Follow(ctx context.Context, userID uuid.UUID, items []MemberInput, groupID uuid.UUID) (int64, int64, error)
 	Unfollow(ctx context.Context, userID uuid.UUID, items []MemberInput) (int64, error)
 	UpdateFollow(ctx context.Context, userID uuid.UUID, venue, addr string, req UpdateFollowRequest) error
 	Status(ctx context.Context, userID uuid.UUID, venue, addr string) (*FollowStatus, error)
@@ -58,6 +59,23 @@ func (h *Handler) getUserID(c *gin.Context) (uuid.UUID, bool) {
 	return id, true
 }
 
+// List godoc
+// @Summary      List followed wallets
+// @Description  The caller's follows with period metrics, group membership and live summary data. Requires JWT.
+// @Tags         trader-follows
+// @Produce      json
+// @Security     BearerAuth
+// @Param        page       query     int     false  "Page number" default(1)
+// @Param        page_size  query     int     false  "Page size (1..100)" default(20)
+// @Param        period     query     string  false  "Metrics period" default(30D)
+// @Param        search     query     string  false  "Wallet/display-name search"
+// @Param        sort       query     string  false  "Sort field" default(followed_at)
+// @Param        dir        query     string  false  "Sort direction" Enums(asc, desc) default(desc)
+// @Param        filter     query     string  false  "Filter" default(all)
+// @Success      200  {object}  api.Response{data=[]FollowListItem}
+// @Failure      401  {object}  api.Response{error=api.ErrorBody}
+// @Failure      403  {object}  api.Response{error=api.ErrorBody}
+// @Router       /v1/trader-follows [get]
 func (h *Handler) List(c *gin.Context) {
 	userID, ok := h.getUserID(c)
 	if !ok {
@@ -106,6 +124,16 @@ func (h *Handler) List(c *gin.Context) {
 	})
 }
 
+// Keys godoc
+// @Summary      List follow keys
+// @Description  Compact (venue, wallet_address, alias) follow keys for the caller. Requires JWT.
+// @Tags         trader-follows
+// @Produce      json
+// @Security     BearerAuth
+// @Success      200  {object}  api.Response{data=[]FollowKey}
+// @Failure      401  {object}  api.Response{error=api.ErrorBody}
+// @Failure      403  {object}  api.Response{error=api.ErrorBody}
+// @Router       /v1/trader-follows/keys [get]
 func (h *Handler) Keys(c *gin.Context) {
 	userID, ok := h.getUserID(c)
 	if !ok {
@@ -122,6 +150,17 @@ func (h *Handler) Keys(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"success": true, "data": keys})
 }
 
+// Overview godoc
+// @Summary      Follow overview
+// @Description  Follow/group counts plus aggregated account value and unrealized PnL. Requires JWT.
+// @Tags         trader-follows
+// @Produce      json
+// @Security     BearerAuth
+// @Param        period  query     string  false  "Metrics period" default(30D)
+// @Success      200  {object}  api.Response{data=FollowOverview}
+// @Failure      401  {object}  api.Response{error=api.ErrorBody}
+// @Failure      403  {object}  api.Response{error=api.ErrorBody}
+// @Router       /v1/trader-follows/overview [get]
 func (h *Handler) Overview(c *gin.Context) {
 	userID, ok := h.getUserID(c)
 	if !ok {
@@ -136,17 +175,26 @@ func (h *Handler) Overview(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"success": true, "data": ov})
 }
 
-type followReq struct {
-	Wallets       []MemberInput `json:"wallets" binding:"required"`
-	NotifyEnabled *bool         `json:"notify_enabled"`
-}
-
+// Follow godoc
+// @Summary      Bulk follow wallets
+// @Description  Upserts follows and atomically adds each wallet to the selected group. Optional top-level group_id selects the group; omitted uses the caller's default (earliest) group, lazily creating "Main" when none exists. group_id must be owned by the caller (GROUP-001/GROUP-003). Requires JWT.
+// @Tags         trader-follows
+// @Accept       json
+// @Produce      json
+// @Security     BearerAuth
+// @Param        request  body      FollowRequest  true  "Wallets to follow and optional group_id"
+// @Success      200  {object}  api.Response{data=map[string]int64}
+// @Failure      400  {object}  api.Response{error=api.ErrorBody}
+// @Failure      401  {object}  api.Response{error=api.ErrorBody}
+// @Failure      403  {object}  api.Response{error=api.ErrorBody}
+// @Failure      404  {object}  api.Response{error=api.ErrorBody}
+// @Router       /v1/trader-follows [post]
 func (h *Handler) Follow(c *gin.Context) {
 	userID, ok := h.getUserID(c)
 	if !ok {
 		return
 	}
-	var req followReq
+	var req FollowRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
 		api.RespondError(c, domain.NewError(domain.ErrCodeValidation, "invalid request body"))
 		return
@@ -159,7 +207,11 @@ func (h *Handler) Follow(c *gin.Context) {
 			}
 		}
 	}
-	added, skipped, err := h.store.Follow(c.Request.Context(), userID, req.Wallets)
+	groupID := uuid.Nil
+	if req.GroupID != nil {
+		groupID = *req.GroupID
+	}
+	added, skipped, err := h.store.Follow(c.Request.Context(), userID, req.Wallets, groupID)
 	if err != nil {
 		api.RespondError(c, appErr(err))
 		return
@@ -167,16 +219,29 @@ func (h *Handler) Follow(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"success": true, "data": gin.H{"followed": added, "skipped": skipped}})
 }
 
-type unfollowReq struct {
+type UnfollowRequest struct {
 	Wallets []MemberInput `json:"wallets" binding:"required"`
 }
 
+// Unfollow godoc
+// @Summary      Bulk unfollow wallets
+// @Description  Removes the caller's follows. Group membership is not removed (unchanged). Requires JWT.
+// @Tags         trader-follows
+// @Accept       json
+// @Produce      json
+// @Security     BearerAuth
+// @Param        request  body      UnfollowRequest  true  "Wallets to unfollow"
+// @Success      200  {object}  api.Response{data=map[string]int64}
+// @Failure      400  {object}  api.Response{error=api.ErrorBody}
+// @Failure      401  {object}  api.Response{error=api.ErrorBody}
+// @Failure      403  {object}  api.Response{error=api.ErrorBody}
+// @Router       /v1/trader-follows [delete]
 func (h *Handler) Unfollow(c *gin.Context) {
 	userID, ok := h.getUserID(c)
 	if !ok {
 		return
 	}
-	var req unfollowReq
+	var req UnfollowRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
 		api.RespondError(c, domain.NewError(domain.ErrCodeValidation, "invalid request body"))
 		return
@@ -189,6 +254,19 @@ func (h *Handler) Unfollow(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"success": true, "data": gin.H{"unfollowed": n}})
 }
 
+// Status godoc
+// @Summary      Follow status for a wallet
+// @Description  Whether the caller follows the wallet, notify/alias settings, group memberships and Telegram connection state. Requires JWT.
+// @Tags         trader-follows
+// @Produce      json
+// @Security     BearerAuth
+// @Param        venue    path      string  true  "Venue code"
+// @Param        address  path      string  true  "Wallet address"
+// @Success      200  {object}  api.Response{data=FollowStatus}
+// @Failure      400  {object}  api.Response{error=api.ErrorBody}
+// @Failure      401  {object}  api.Response{error=api.ErrorBody}
+// @Failure      403  {object}  api.Response{error=api.ErrorBody}
+// @Router       /v1/trader-follows/{venue}/{address} [get]
 func (h *Handler) Status(c *gin.Context) {
 	userID, ok := h.getUserID(c)
 	if !ok {
@@ -202,15 +280,47 @@ func (h *Handler) Status(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"success": true, "data": st})
 }
 
+type FollowOneRequest struct {
+	NotifyEnabled *bool      `json:"notify_enabled"`
+	GroupID       *uuid.UUID `json:"group_id"`
+}
+
+// FollowOne godoc
+// @Summary      Follow one wallet
+// @Description  Upserts one follow and atomically adds the wallet to the selected group. Optional body group_id selects the group; omitted uses the default (earliest) group, lazily creating "Main" when none exists. Requires JWT.
+// @Tags         trader-follows
+// @Accept       json
+// @Produce      json
+// @Security     BearerAuth
+// @Param        venue    path      string            true   "Venue code"
+// @Param        address  path      string            true   "Wallet address"
+// @Param        request  body      FollowOneRequest  false  "Optional notify_enabled and group_id"
+// @Success      200  {object}  api.Response{data=map[string]int64}
+// @Failure      400  {object}  api.Response{error=api.ErrorBody}
+// @Failure      401  {object}  api.Response{error=api.ErrorBody}
+// @Failure      403  {object}  api.Response{error=api.ErrorBody}
+// @Failure      404  {object}  api.Response{error=api.ErrorBody}
+// @Router       /v1/trader-follows/{venue}/{address} [put]
 func (h *Handler) FollowOne(c *gin.Context) {
 	userID, ok := h.getUserID(c)
 	if !ok {
 		return
 	}
-	added, skipped, err := h.store.Follow(c.Request.Context(), userID, []MemberInput{{
+	var req FollowOneRequest
+	if err := c.ShouldBindJSON(&req); err != nil && !errors.Is(err, io.EOF) {
+		api.RespondError(c, domain.NewError(domain.ErrCodeValidation, "invalid request body"))
+		return
+	}
+	groupID := uuid.Nil
+	if req.GroupID != nil {
+		groupID = *req.GroupID
+	}
+	item := MemberInput{
 		Venue:         c.Param("venue"),
 		WalletAddress: c.Param("address"),
-	}})
+		NotifyEnabled: req.NotifyEnabled,
+	}
+	added, skipped, err := h.store.Follow(c.Request.Context(), userID, []MemberInput{item}, groupID)
 	if err != nil {
 		api.RespondError(c, appErr(err))
 		return
@@ -218,6 +328,18 @@ func (h *Handler) FollowOne(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"success": true, "data": gin.H{"followed": added, "skipped": skipped}})
 }
 
+// UnfollowOne godoc
+// @Summary      Unfollow one wallet
+// @Description  Removes the caller's follow for one wallet. Group membership is not removed (unchanged). Requires JWT.
+// @Tags         trader-follows
+// @Produce      json
+// @Security     BearerAuth
+// @Param        venue    path      string  true  "Venue code"
+// @Param        address  path      string  true  "Wallet address"
+// @Success      200  {object}  api.Response{data=map[string]int64}
+// @Failure      401  {object}  api.Response{error=api.ErrorBody}
+// @Failure      403  {object}  api.Response{error=api.ErrorBody}
+// @Router       /v1/trader-follows/{venue}/{address} [delete]
 func (h *Handler) UnfollowOne(c *gin.Context) {
 	userID, ok := h.getUserID(c)
 	if !ok {
@@ -234,6 +356,22 @@ func (h *Handler) UnfollowOne(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"success": true, "data": gin.H{"unfollowed": n}})
 }
 
+// UpdatePreferences godoc
+// @Summary      Update follow preferences
+// @Description  Updates notify_enabled and/or alias for one followed wallet. Requires JWT.
+// @Tags         trader-follows
+// @Accept       json
+// @Produce      json
+// @Security     BearerAuth
+// @Param        venue    path      string               true  "Venue code"
+// @Param        address  path      string               true  "Wallet address"
+// @Param        request  body      UpdateFollowRequest  true  "notify_enabled and/or alias"
+// @Success      200  {object}  api.Response{data=map[string]bool}
+// @Failure      400  {object}  api.Response{error=api.ErrorBody}
+// @Failure      401  {object}  api.Response{error=api.ErrorBody}
+// @Failure      403  {object}  api.Response{error=api.ErrorBody}
+// @Failure      404  {object}  api.Response{error=api.ErrorBody}
+// @Router       /v1/trader-follows/{venue}/{address}/preferences [patch]
 func (h *Handler) UpdatePreferences(c *gin.Context) {
 	userID, ok := h.getUserID(c)
 	if !ok {

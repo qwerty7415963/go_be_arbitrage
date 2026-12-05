@@ -36,6 +36,19 @@ func (r *Repository) UpsertBufferFills(ctx context.Context, venueID uuid.UUID, a
 	if len(fills) == 0 {
 		return nil, nil
 	}
+	// A historical backfill can target months that retention already pruned;
+	// ensure each distinct month exists before inserting.
+	seen := make(map[string]struct{})
+	for _, f := range fills {
+		key := f.FilledAt.UTC().Format("200601")
+		if _, ok := seen[key]; ok {
+			continue
+		}
+		if err := r.ensureTraderPartition(ctx, "trader_fill_buffer", f.FilledAt); err != nil {
+			return nil, err
+		}
+		seen[key] = struct{}{}
+	}
 	var inserted []Fill
 	for _, f := range fills {
 		var tid int64
@@ -44,7 +57,7 @@ func (r *Repository) UpsertBufferFills(ctx context.Context, venueID uuid.UUID, a
 				(venue_id, wallet_address, market, exchange_tid, filled_at, side,
 				 quantity, price, closed_pnl, fee)
 			VALUES ($1,$2,$3,$4,$5, CASE WHEN $6 THEN 'BUY' ELSE 'SELL' END, $7,$8,$9,$10)
-			ON CONFLICT (venue_id, wallet_address, market, exchange_tid) DO NOTHING
+			ON CONFLICT (venue_id, wallet_address, market, exchange_tid, filled_at) DO NOTHING
 			RETURNING exchange_tid`,
 			venueID, addr, f.Market, f.Tid, f.FilledAt.UTC(), f.Buy,
 			f.Quantity, f.Price, f.ClosedPnL, f.Fee).Scan(&tid)
@@ -107,11 +120,14 @@ func (r *Repository) UpsertWalletEvent(ctx context.Context, venueID uuid.UUID, a
 	if err != nil {
 		return err
 	}
+	if err := r.ensureTraderPartition(ctx, "trader_wallet_event", occurredAt); err != nil {
+		return err
+	}
 	_, err = r.pool.Exec(ctx, `
 		INSERT INTO trader_wallet_event
 			(venue_id, wallet_address, coin, event_type, size_delta, price, realized_pnl, occurred_at, dedup_key)
 		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)
-		ON CONFLICT (dedup_key) DO NOTHING`,
+		ON CONFLICT (dedup_key, occurred_at) DO NOTHING`,
 		venueID, addr, market, eventType, sd, toNullableFloat(price), toNullableFloat(realizedPnl), occurredAt.UTC(), dedupKey)
 	return err
 }

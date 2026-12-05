@@ -23,7 +23,7 @@ func NewRepository(pool *pgxpool.Pool) *Repository {
 	return &Repository{pool: pool}
 }
 
-func (r *Repository) Follow(ctx context.Context, userID uuid.UUID, items []MemberInput) (int64, int64, error) {
+func (r *Repository) Follow(ctx context.Context, userID uuid.UUID, items []MemberInput, groupID uuid.UUID) (int64, int64, error) {
 	norm := make([]MemberInput, 0, len(items))
 	for _, it := range items {
 		it.Venue = strings.ToLower(strings.TrimSpace(it.Venue))
@@ -37,6 +37,11 @@ func (r *Repository) Follow(ctx context.Context, userID uuid.UUID, items []Membe
 		return 0, 0, err
 	}
 	defer tx.Rollback(ctx)
+
+	resolvedGroupID, err := resolveFollowGroup(ctx, tx, userID, groupID)
+	if err != nil {
+		return 0, 0, err
+	}
 
 	var added, skipped int64
 	for _, it := range items {
@@ -101,11 +106,67 @@ func (r *Repository) Follow(ctx context.Context, userID uuid.UUID, items []Membe
 				_, _ = tx.Exec(ctx, "UPDATE trader_follows SET "+strings.Join(sets, ", ")+" WHERE user_id=$1 AND venue_id=$2 AND wallet_address=$3", args...)
 			}
 		}
+		// Follow always belongs to a group: ensure membership in the same tx.
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO trader_group_members (group_id, venue_id, wallet_address, added_at, updated_at)
+			VALUES ($1, $2, $3, NOW(), NOW())
+			ON CONFLICT (group_id, venue_id, wallet_address) DO NOTHING`,
+			resolvedGroupID, venueID, it.WalletAddress); err != nil {
+			return 0, 0, err
+		}
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return 0, 0, err
 	}
 	return added, skipped, nil
+}
+
+// resolveFollowGroup validates an explicit group or resolves/creates the
+// user's default group (earliest created_at; lazy-create "Main" when none).
+func resolveFollowGroup(ctx context.Context, tx pgx.Tx, userID, groupID uuid.UUID) (uuid.UUID, error) {
+	if groupID != uuid.Nil {
+		var owner uuid.UUID
+		err := tx.QueryRow(ctx, `SELECT user_id FROM trader_groups WHERE id=$1`, groupID).Scan(&owner)
+		if err != nil {
+			if err == pgx.ErrNoRows {
+				return uuid.Nil, domain.NewError(domain.ErrCodeGroupNotFound, "group not found")
+			}
+			return uuid.Nil, err
+		}
+		if owner != userID {
+			return uuid.Nil, domain.NewError(domain.ErrCodeGroupForbidden, "not your group")
+		}
+		return groupID, nil
+	}
+
+	var id uuid.UUID
+	err := tx.QueryRow(ctx, `
+		SELECT id FROM trader_groups WHERE user_id=$1
+		ORDER BY created_at ASC, id ASC LIMIT 1`, userID).Scan(&id)
+	if err == nil {
+		return id, nil
+	}
+	if err != pgx.ErrNoRows {
+		return uuid.Nil, err
+	}
+	// Lazy-create Main; on a concurrent unique conflict, re-read.
+	err = tx.QueryRow(ctx, `
+		INSERT INTO trader_groups (user_id, name, description)
+		VALUES ($1, 'Main', '')
+		ON CONFLICT (user_id, name) DO NOTHING
+		RETURNING id`, userID).Scan(&id)
+	if err == nil {
+		return id, nil
+	}
+	if err != pgx.ErrNoRows {
+		return uuid.Nil, err
+	}
+	if err := tx.QueryRow(ctx, `
+		SELECT id FROM trader_groups WHERE user_id=$1
+		ORDER BY created_at ASC, id ASC LIMIT 1`, userID).Scan(&id); err != nil {
+		return uuid.Nil, err
+	}
+	return id, nil
 }
 
 func (r *Repository) Unfollow(ctx context.Context, userID uuid.UUID, items []MemberInput) (int64, error) {
