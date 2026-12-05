@@ -73,6 +73,12 @@ type UpdateFollowRequest struct {
 	Alias         *string `json:"alias"`
 }
 
+type FollowRequest struct {
+	Wallets       []MemberInput `json:"wallets" binding:"required"`
+	NotifyEnabled *bool         `json:"notify_enabled"`
+	GroupID       *uuid.UUID    `json:"group_id"`
+}
+
 type GroupRef struct {
 	ID   uuid.UUID `json:"id"`
 	Name string    `json:"name"`

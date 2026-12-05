@@ -88,6 +88,10 @@ func (s *Service) Register(ctx context.Context, req *RegisterRequest) (*AuthResp
 		return nil, domain.WrapError(domain.ErrCodeInternal, "failed to create user", err)
 	}
 
+	// Seed the default "Main" group best-effort; a failed seed must not fail
+	// registration (contract §3.2).
+	_ = s.repo.EnsureDefaultGroup(ctx, user.ID)
+
 	if s.auditRepo != nil {
 		actorID := user.ID.String()
 		entityType := "user"

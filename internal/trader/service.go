@@ -68,6 +68,7 @@ type Service struct {
 	appSettings       appSettingsProvider
 	assetLogoResolver AssetLogoResolver
 
+	eventObserver     func(WalletEvent)
 	overviewMu    sync.Mutex
 	overviewCache map[string]cachedOverview
 	overviewSF    singleflight.Group
@@ -132,6 +133,13 @@ func (s *Service) WithBucketProjector(p *BucketProjector) *Service {
 	s.bucketProjector = p
 	return s
 }
+// WithEventObserver registers a callback for wallet events emitted from
+// non-watcher ingestion paths (e.g. newly fetched ledger transfers).
+func (s *Service) WithEventObserver(fn func(WalletEvent)) *Service {
+	s.eventObserver = fn
+	return s
+}
+
 
 // SearchResult is one page: rows + opaque cursor for the next page (keyset
 // path) or page/total/totalPages for the numbered path (CONTRACT.md

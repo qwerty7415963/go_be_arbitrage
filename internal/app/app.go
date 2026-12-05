@@ -23,6 +23,7 @@ import (
 	"github.com/qwerty7415963/go_be_arbitrage/internal/instrument"
 	"github.com/qwerty7415963/go_be_arbitrage/internal/logger"
 	"github.com/qwerty7415963/go_be_arbitrage/internal/market"
+	"github.com/qwerty7415963/go_be_arbitrage/internal/notificationpref"
 	"github.com/qwerty7415963/go_be_arbitrage/internal/notify"
 	"github.com/qwerty7415963/go_be_arbitrage/internal/opportunity"
 	"github.com/qwerty7415963/go_be_arbitrage/internal/orderbook"
@@ -225,6 +226,8 @@ func New(cfg *config.Config) (*App, error) {
 	traderGroupHandler := tradergroup.NewHandler(traderGroupRepo)
 	traderFollowRepo := traderfollow.NewRepository(db.Pool())
 	traderFollowHandler := traderfollow.NewHandler(traderFollowRepo)
+	notificationPrefRepo := notificationpref.NewRepository(db.Pool())
+	notificationPrefHandler := notificationpref.NewHandler(notificationPrefRepo)
 
 	// Telegram notifications (contract v1.4 phase B)
 	telegramRepo := telegram.NewRepository(db.Pool())
@@ -370,6 +373,12 @@ func New(cfg *config.Config) (*App, error) {
 		log.Warn("realtime fill notifier disabled: missing telegram bot credentials")
 	}
 	realtimeTracker.Enabled = realtimeMatcher != nil
+	if notifyDispatcher != nil {
+		// Newly fetched ledger transfers feed the deposit/withdrawal intents.
+		traderService.WithEventObserver(func(ev trader.WalletEvent) {
+			notifyDispatcher.Enqueue(ev)
+		})
+	}
 
 	// Global search (wallet/market suggestions)
 	searchRepo := search.NewRepository(db.Pool())
@@ -377,7 +386,7 @@ func New(cfg *config.Config) (*App, error) {
 	searchHandler := search.NewHandler(searchService)
 
 	httpServer := httpserver.New(cfg, log)
-	httpServer.SetupPublicRoutes(healthHandler, instrumentHandler, marketHandler, orderbookHandler, unifiedHandler, authService, authHandler, web3Handler, fundingArbitrageHandler, opportunityHandler, traderHandler, traderGroupHandler, traderFollowHandler, telegramHandler, assetLogoHandler, searchHandler)
+	httpServer.SetupPublicRoutes(healthHandler, instrumentHandler, marketHandler, orderbookHandler, unifiedHandler, authService, authHandler, web3Handler, fundingArbitrageHandler, opportunityHandler, traderHandler, traderGroupHandler, traderFollowHandler, telegramHandler, assetLogoHandler, searchHandler, notificationPrefHandler)
 	httpServer.SetupAdminRoutes(venueHandler, instrumentHandler, marketHandler, orderbookHandler, storageHandler, authService, strategyHandler, riskHandler, executionHandler, reconciliationHandler, traderHandler, appSettingsHandler, assetLogoHandler, realtimeHandler)
 
 	return &App{

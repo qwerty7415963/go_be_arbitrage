@@ -17,6 +17,7 @@ import (
 	"github.com/qwerty7415963/go_be_arbitrage/internal/httpserver/middleware"
 	"github.com/qwerty7415963/go_be_arbitrage/internal/instrument"
 	"github.com/qwerty7415963/go_be_arbitrage/internal/market"
+	"github.com/qwerty7415963/go_be_arbitrage/internal/notificationpref"
 	"github.com/qwerty7415963/go_be_arbitrage/internal/opportunity"
 	"github.com/qwerty7415963/go_be_arbitrage/internal/orderbook"
 	"github.com/qwerty7415963/go_be_arbitrage/internal/realtime"
@@ -57,8 +58,9 @@ func (s *Server) SetupRoutes(
 	appSettingsHandler *appsettings.Handler,
 	assetLogoHandler *assetlogo.Handler,
 	searchHandler *search.Handler,
+	notificationPrefHandler *notificationpref.Handler,
 ) {
-	s.SetupPublicRoutes(healthHandler, instrumentHandler, marketHandler, orderbookHandler, unifiedHandler, authService, authHandler, web3Handler, fundingArbitrageHandler, opportunityHandler, traderHandler, traderGroupHandler, traderFollowHandler, telegramHandler, assetLogoHandler, searchHandler)
+	s.SetupPublicRoutes(healthHandler, instrumentHandler, marketHandler, orderbookHandler, unifiedHandler, authService, authHandler, web3Handler, fundingArbitrageHandler, opportunityHandler, traderHandler, traderGroupHandler, traderFollowHandler, telegramHandler, assetLogoHandler, searchHandler, notificationPrefHandler)
 	s.SetupAdminRoutes(venueHandler, instrumentHandler, marketHandler, orderbookHandler, storageHandler, authService, strategyHandler, riskHandler, executionHandler, reconciliationHandler, traderHandler, appSettingsHandler, assetLogoHandler, nil)
 }
 
@@ -86,6 +88,7 @@ func (s *Server) SetupPublicRoutes(
 	telegramHandler *telegram.Handler,
 	assetLogoHandler *assetlogo.Handler,
 	searchHandler *search.Handler,
+	notificationPrefHandler *notificationpref.Handler,
 ) {
 	s.publicEngine.Use(middleware.RequestID())
 	s.publicEngine.Use(middleware.Logger(s.logger))
@@ -188,6 +191,9 @@ func (s *Server) SetupPublicRoutes(
 		}
 		if telegramHandler != nil {
 			telegramHandler.RegisterRoutes(v1, middleware.JWT(authService))
+		}
+		if notificationPrefHandler != nil {
+			notificationPrefHandler.RegisterRoutes(v1, middleware.JWT(authService))
 		}
 
 		// Asset Logos read

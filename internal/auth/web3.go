@@ -134,6 +134,9 @@ func (s *Web3Service) VerifySignature(ctx context.Context, message string, signa
 		if err := s.repo.CreateUserWithWallet(ctx, user, wallet); err != nil {
 			return nil, domain.WrapError(domain.ErrCodeInternal, "failed to create user", err)
 		}
+		// Seed the default "Main" group best-effort; a failed seed must not
+		// fail registration (contract §3.2).
+		_ = s.auth.repo.EnsureDefaultGroup(ctx, user.ID)
 	}
 
 	_ = s.auth.repo.UpdateLastLogin(ctx, user.ID)

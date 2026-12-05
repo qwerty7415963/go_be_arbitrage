@@ -176,6 +176,12 @@ func TestRepo_GroupLifecycle(t *testing.T) {
 		t.Fatalf("re-remove must be no-op: %v removed=%d", err, removed)
 	}
 
+	// Keep a second group so deleting this one is allowed (GROUP-004 guard).
+	spare, err := repo.Create(ctx, userA, "Spare", "")
+	if err != nil {
+		t.Fatalf("create spare: %v", err)
+	}
+	t.Cleanup(func() { _, _ = pool.Exec(ctx, `DELETE FROM trader_groups WHERE id = $1`, spare.ID) })
 	if err := repo.Delete(ctx, g.ID, userA); err != nil {
 		t.Fatalf("delete: %v", err)
 	}
@@ -379,5 +385,31 @@ func TestRepo_ListMembers_Metrics(t *testing.T) {
 	// Empty period defaults to 30D.
 	if _, _, err := repo.ListMembers(ctx, g.ID, userA, ListMembersParams{Page: 1, PageSize: 20}); err != nil {
 		t.Errorf("default period: %v", err)
+	}
+}
+
+// GRP-004: deleting the user's last group is rejected with 409 GROUP-004.
+func TestRepo_Delete_LastGroup(t *testing.T) {
+	ctx := context.Background()
+	pool := testPool(t)
+	t.Cleanup(pool.Close)
+	repo := NewRepository(pool)
+	_, userA := testUser(t, pool)
+
+	g1, err := repo.Create(ctx, userA, "Main", "")
+	if err != nil {
+		t.Fatalf("create g1: %v", err)
+	}
+	t.Cleanup(func() { _, _ = pool.Exec(ctx, `DELETE FROM trader_groups WHERE user_id = $1`, userA) })
+	g2, err := repo.Create(ctx, userA, "Second", "")
+	if err != nil {
+		t.Fatalf("create g2: %v", err)
+	}
+
+	if err := repo.Delete(ctx, g1.ID, userA); err != nil {
+		t.Fatalf("delete first of two: %v", err)
+	}
+	if err := repo.Delete(ctx, g2.ID, userA); mustCode(t, err) != domain.ErrCodeGroupLast {
+		t.Fatalf("delete last: want GROUP-004, got %v", err)
 	}
 }

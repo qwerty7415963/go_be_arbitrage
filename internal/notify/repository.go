@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/qwerty7415963/go_be_arbitrage/internal/telegram"
 )
@@ -33,6 +34,27 @@ type NotifyTarget struct {
 	ChatID    int64
 	Locale    telegram.Locale
 	Wallet    string
+}
+
+// NotificationPreferences is the per-user Telegram delivery gate set.
+// Missing rows default to all true (opt-out).
+type NotificationPreferences struct {
+	LiquidationWarnings bool
+	OrderAlgoFills      bool
+	DepositsWithdrawals bool
+}
+
+// Enabled reports whether the given preference category is enabled.
+func (p NotificationPreferences) Enabled(category string) bool {
+	switch category {
+	case "liquidation_warnings":
+		return p.LiquidationWarnings
+	case "order_algo_fills":
+		return p.OrderAlgoFills
+	case "deposits_withdrawals":
+		return p.DepositsWithdrawals
+	}
+	return true
 }
 
 type Repository struct {
@@ -133,6 +155,26 @@ func (r *Repository) TargetsForWallet(ctx context.Context, wallet string) ([]Not
 		out = append(out, t)
 	}
 	return out, rows.Err()
+}
+
+// NotificationPreferences returns the user's gate set; defaults all true when
+// no row exists (contract §5.3).
+func (r *Repository) NotificationPreferences(ctx context.Context, userID uuid.UUID) (NotificationPreferences, error) {
+	prefs := NotificationPreferences{LiquidationWarnings: true, OrderAlgoFills: true, DepositsWithdrawals: true}
+	if r == nil || r.pool == nil {
+		return prefs, nil
+	}
+	err := r.pool.QueryRow(ctx, `
+		SELECT liquidation_warnings, order_algo_fills, deposits_withdrawals
+		FROM user_notification_preferences WHERE user_id = $1`, userID).Scan(
+		&prefs.LiquidationWarnings, &prefs.OrderAlgoFills, &prefs.DepositsWithdrawals)
+	if err != nil {
+		if err == pgx.ErrNoRows {
+			return prefs, nil
+		}
+		return prefs, err
+	}
+	return prefs, nil
 }
 
 func (r *Repository) HasDedupKey(ctx context.Context, key string) (bool, error) {

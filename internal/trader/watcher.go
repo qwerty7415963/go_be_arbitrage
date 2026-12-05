@@ -37,6 +37,7 @@ const (
 	EvtOrderCreated      = "wallet.order.created"
 	EvtActivityCreated   = "wallet.activity.created"
 	EvtStateUpdated      = "wallet.state.updated"
+	EvtTransferCreated   = "wallet.transfer.created"
 	EvtConnectionUpdated = "wallet.connection.updated"
 )
 

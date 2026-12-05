@@ -33,6 +33,11 @@ type Dispatcher struct {
 	events           chan trader.WalletEvent
 	durationProvider CloseDurationProvider
 	mu               sync.Mutex
+
+	// liquidation hysteresis state keyed by wallet|coin|side.
+	liqMu    sync.Mutex
+	liqArmed map[string]bool
+	liqGen   map[string]int
 }
 
 func NewDispatcher(args ...interface{}) *Dispatcher {
@@ -102,11 +107,16 @@ func (d *Dispatcher) HandleEvent(ctx context.Context, ev trader.WalletEvent) err
 	if d == nil {
 		return nil
 	}
-	intent, ok := MapWalletEvent(ev)
-	if !ok {
-		return nil
+	for _, intent := range MapWalletEvents(ev) {
+		if intent.Kind == "liquidation_warning" {
+			admitted, adjusted := d.admitLiquidation(intent)
+			if !admitted {
+				continue
+			}
+			intent = adjusted
+		}
+		d.coalescer.Add(intent)
 	}
-	d.coalescer.Add(intent)
 	for _, ci := range d.coalescer.FlushExpired(time.Now()) {
 		_ = d.dispatchCoalesced(ctx, ci)
 	}
@@ -123,9 +133,57 @@ func (d *Dispatcher) Flush(ctx context.Context) error {
 	return nil
 }
 
+// admitLiquidation applies the <=5% warning threshold and >10% re-arm
+// hysteresis. The first approach keeps the contract dedup key; later
+// approaches (after re-arm) get a generation suffix so they can enqueue again.
+func (d *Dispatcher) admitLiquidation(intent Intent) (bool, Intent) {
+	dist := toFloat(intent.Data["distance"])
+	coin, _ := intent.Data["coin"].(string)
+	side, _ := intent.Data["side"].(string)
+	key := strings.ToLower(strings.TrimSpace(intent.Wallet)) + "|" + coin + "|" + side
+
+	d.liqMu.Lock()
+	defer d.liqMu.Unlock()
+	if d.liqArmed == nil {
+		d.liqArmed = map[string]bool{}
+		d.liqGen = map[string]int{}
+	}
+	if dist > 10.0 {
+		d.liqArmed[key] = true
+		return false, Intent{}
+	}
+	if dist > 5.0 {
+		return false, Intent{}
+	}
+	armed, ok := d.liqArmed[key]
+	if ok && !armed {
+		return false, Intent{}
+	}
+	gen := d.liqGen[key]
+	d.liqArmed[key] = false
+	d.liqGen[key] = gen + 1
+	adjusted := intent
+	if gen > 0 {
+		adjusted.DedupKey = fmt.Sprintf("%s:g%d", intent.DedupKey, gen)
+	}
+	return true, adjusted
+}
+
 func (d *Dispatcher) Dispatch(ctx context.Context, intent Intent, meta DispatchMeta) error {
 	if d == nil {
 		return nil
+	}
+	prefUser := meta.UserID
+	if prefUser == uuid.Nil {
+		prefUser = intent.UserID
+	}
+	if prefUser != uuid.Nil && d.repo != nil {
+		if cat := PreferenceCategory(intent.Kind); cat != "" {
+			prefs, err := d.repo.NotificationPreferences(ctx, prefUser)
+			if err == nil && !prefs.Enabled(cat) {
+				return nil
+			}
+		}
 	}
 	if meta.UserID != uuid.Nil {
 		if intent.UserID == uuid.Nil {

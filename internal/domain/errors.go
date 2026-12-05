@@ -129,6 +129,7 @@ const (
 	ErrCodeGroupNotFound  ErrorCode = "GROUP-001"
 	ErrCodeGroupDuplicate ErrorCode = "GROUP-002"
 	ErrCodeGroupForbidden ErrorCode = "GROUP-003"
+	ErrCodeGroupLast      ErrorCode = "GROUP-004"
 
 	// ALERT — Group alerts
 	ErrCodeAlertNotFound      ErrorCode = "ALERT_NOT_FOUND"
@@ -321,6 +322,7 @@ var errorStatusMap = map[ErrorCode]int{
 	ErrCodeGroupNotFound:  http.StatusNotFound,
 	ErrCodeGroupDuplicate: http.StatusConflict,
 	ErrCodeGroupForbidden: http.StatusForbidden,
+	ErrCodeGroupLast:      http.StatusConflict,
 
 	ErrCodeAlertNotFound:      http.StatusNotFound,
 	ErrCodeAlertDuplicate:     http.StatusConflict,

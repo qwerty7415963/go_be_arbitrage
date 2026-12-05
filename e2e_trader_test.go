@@ -281,6 +281,10 @@ func TestE2E_Trader_FullFlow(t *testing.T) {
 	if code != http.StatusOK {
 		t.Fatalf("remove: %d", code)
 	}
+	// Keep at least one group (GROUP-004 guard) before deleting this one.
+	if code, resp := s.doJSON(t, "POST", "/v1/trader-groups", userA, `{"name":"Spare"}`); code != http.StatusCreated {
+		t.Fatalf("create spare: %d %v", code, resp)
+	}
 	code, _ = s.doJSON(t, "DELETE", "/v1/trader-groups/"+gid, userA, "")
 	if code != http.StatusNoContent {
 		t.Fatalf("delete: %d", code)

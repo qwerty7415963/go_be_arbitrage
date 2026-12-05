@@ -628,7 +628,7 @@ func (s *Service) Transfers(ctx context.Context, venueCode, rawAddr string, days
 		return nil, err
 	}
 	key := "transfers|" + venue + "|" + addr + "|" + strconv.Itoa(days)
-	val, _, _, fetchErr := s.cache.GetOrFetch(key, func() (any, error) {
+	val, freshHit, _, fetchErr := s.cache.GetOrFetch(key, func() (any, error) {
 		if s.onDemand == nil {
 			return nil, errUpstreamUnavailable
 		}
@@ -656,6 +656,21 @@ func (s *Service) Transfers(ctx context.Context, venueCode, rawAddr string, days
 			all = []TransferDTO{}
 		}
 	}
+		if !freshHit {
+			// Newly ingested transfers: emit deposit/withdrawal wallet events
+			// for the notify pipeline (dedup handles repeats).
+			for _, t := range all {
+				if t.IsDeposit == nil || s.eventObserver == nil {
+					continue
+				}
+				s.eventObserver(WalletEvent{
+					Type:   EvtTransferCreated,
+					Wallet: addr,
+					Data:   t,
+					At:     time.Now().UTC(),
+				})
+			}
+		}
 	fp := transfersFingerprint(venueID, addr, days)
 	var afterTime *time.Time
 	var afterHash string

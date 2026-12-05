@@ -2039,3 +2039,50 @@ Single user alias = trader_follows.alias; trader_group_members.alias dropped. Gr
 |----|------|----------|
 | ALIAS-E-01 | Bucket wallets | alias returned for authenticated caller; null anonymous |
 | ALIAS-E-02 | Group alerts | Telegram body prefixes group name; wallet label uses follow alias |
+
+## Follow ? Group Unification & Notification Preferences (contract v1.0)
+
+Migration `000052_notification_preferences`; follows always create a group membership in the same transaction; registration seeds `Main`; last-group delete is rejected; per-user category toggles gate Telegram outbox enqueue; new `liquidation_warning`, `deposit`, `withdrawal` intents.
+
+### Unit
+
+| ID | Target | Input | Expected |
+|----|--------|-------|----------|
+| FGN-U-01 | `resolveFollowGroup` default | No groups | Creates `Main`, returns its id |
+| FGN-U-02 | `resolveFollowGroup` explicit foreign/missing | Foreign / random uuid | GROUP-003 / GROUP-001; no follow written |
+| FGN-U-03 | `PreferenceCategory` | order/fill, liquidation, deposit/withdrawal kinds | `order_algo_fills`, `liquidation_warnings`, `deposits_withdrawals`; unknown empty |
+| FGN-U-04 | `NotificationPreferences.Enabled` | all true / zero / unknown category | all enabled / all disabled / unknown ungated |
+| FGN-U-05 | `MapWalletEvents` liquidation candidate | PositionSnapshotDTO with mark/liquidation | One intent per position; distance = \|mark-liq\|/\|mark\|*100; dedup `user:<id>:liq:<coin>:<side>` |
+| FGN-U-06 | `MapWalletEvents` transfer | is_deposit true/false/nil | `deposit` / `withdrawal` / no intent; dedup `user:<id>:transfer:<hash>` |
+| FGN-U-07 | `Dispatcher.admitLiquidation` hysteresis | 4.0 ? 4.5 ? 6.0 ? 10.5 ? 4.0 | Emit once; deadband silent; re-arm at >10; second approach emits with `:g1` suffix |
+| FGN-U-08 | Delete last group | Mock store returns GROUP-004 | Handler maps to 409 GROUP-004 |
+
+### Handler
+
+| ID | Endpoint | Scenario | Expected |
+|----|----------|----------|----------|
+| FGN-H-01 | GET /v1/notification-preferences | First access / authenticated | 200; all three toggles true + `updated_at` |
+| FGN-H-02 | PATCH /v1/notification-preferences | Partial `{liquidation_warnings:false}` | 200; only that field changes |
+| FGN-H-03 | PATCH /v1/notification-preferences | `{}` / non-boolean / anonymous | 400 / 400 / 403 |
+| FGN-H-04 | POST /v1/trader-follows | `group_id` present / absent | Store receives uuid / zero |
+| FGN-H-05 | PUT /v1/trader-follows/{venue}/{address} | Body group_id + notify / empty body | Forwarded / zero group, no error |
+| FGN-H-06 | DELETE /v1/trader-groups/{id} | Last group (store returns GROUP-004) | 409 GROUP-004 |
+
+### Integration (`//go:build integration`)
+
+| ID | Function | Scenario | Expected |
+|----|----------|----------|----------|
+| FGN-I-01 | Migration 000052 up/down | Apply, roll back, re-apply | Table created, dropped, restored |
+| FGN-I-02 | Follow lazy-ensure | User without groups follows | `Main` created; membership row exists; re-follow skipped but membership kept |
+| FGN-I-03 | Follow group ownership | Foreign / random group id | GROUP-003 / GROUP-001; transaction rolls back (no follow) |
+| FGN-I-04 | Preferences upsert | Get defaults then partial patch; patch absent row | Defaults all true; only patched field changes; absent row upserts with defaults |
+| FGN-I-05 | EnsureDefaultGroup | Register seed called twice | Exactly one `Main` group per user |
+| FGN-I-06 | Dispatcher preference gate | deposits_withdrawals off then on | No outbox row while off; one row when on |
+| FGN-I-07 | Delete last group | Two groups ? delete one ? delete last | First succeeds; last returns GROUP-004 |
+
+### E2E (`//go:build e2e`)
+
+| ID | Flow | Steps | Expected |
+|----|------|-------|----------|
+| FGN-E-01 | Register ? follow with group | register ? list groups (`Main`) ? follow with `group_id` ? group members | Follow + membership atomic; default group present |
+| FGN-E-02 | Toggle preference gates delivery | register ? connect telegram ? PATCH toggle off ? dispatch category ? toggle on | No outbox while off; outbox when on |
