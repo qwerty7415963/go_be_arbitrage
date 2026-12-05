@@ -360,6 +360,36 @@ func TestHandler_Login_NonExistentEmail(t *testing.T) {
 	}
 }
 
+// ─── AUTH-H-05b: Login with non-standard admin email ──────────
+// The seeded admin email may not have a TLD (e.g. admin@arbitrage).
+// Login must accept it since it is only looked up as an exact string.
+
+func TestHandler_Login_NonStandardEmail(t *testing.T) {
+	pool := setupTestDB(t)
+	repo := NewRepository(pool)
+	svc := testCfg()
+	service := NewService(svc, repo)
+	handler := NewHandler(service)
+	router := setupHandlerRouter(handler)
+
+	email := fmt.Sprintf("handler-test-admin-%d@arbitrage", time.Now().UnixNano())
+	password := "adminpass12345"
+	if err := service.ResetAdminPassword(context.Background(), email, password); err != nil {
+		t.Fatalf("seed admin failed: %v", err)
+	}
+
+	body := map[string]string{"email": email, "password": password}
+	jsonBody, _ := json.Marshal(body)
+	req, _ := http.NewRequest("POST", "/v1/auth/login", bytes.NewBuffer(jsonBody))
+	req.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+	router.ServeHTTP(w, req)
+
+	if w.Code != http.StatusOK {
+		t.Fatalf("expected 200 for non-standard email, got %d: %s", w.Code, w.Body.String())
+	}
+}
+
 // ─── AUTH-H-06: Refresh success ───────────────────────────────
 
 func TestHandler_Refresh_Success(t *testing.T) {
