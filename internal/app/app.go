@@ -503,14 +503,36 @@ func traderSyncOptions(cfg *config.Config) trader.SyncOptions {
 	if cfg.SyncPortfolioColdInterval > 0 {
 		opts.PortfolioColdInterval = cfg.SyncPortfolioColdInterval
 	}
+	if cfg.SyncPurgeRetention > 0 {
+		opts.PurgeRetention = cfg.SyncPurgeRetention
+	}
 	return opts
+}
+
+// retentionConfigFromConfig derives the cleanup windows from env config,
+// falling back to DefaultRetentionConfig for unset values.
+func retentionConfigFromConfig(cfg *config.Config) storage.RetentionConfig {
+	rc := storage.DefaultRetentionConfig()
+	if cfg == nil {
+		return rc
+	}
+	if cfg.RetentionFillBuffer > 0 {
+		rc.TraderFillBufferMaxAge = cfg.RetentionFillBuffer
+	}
+	if cfg.RetentionTraderTrades > 0 {
+		rc.TraderTradesMaxAge = cfg.RetentionTraderTrades
+	}
+	if cfg.RetentionWalletEvent > 0 {
+		rc.TraderWalletEventMaxAge = cfg.RetentionWalletEvent
+	}
+	return rc
 }
 
 // runRetentionWorker runs full retention cleanup on start and every interval
 // until ctx ends. Deletions are idempotent; per-table counts go to the log.
-func runRetentionWorker(ctx context.Context, log *logger.Logger, svc *storage.RetentionService) {
+func runRetentionWorker(ctx context.Context, log *logger.Logger, svc *storage.RetentionService, retentionCfg storage.RetentionConfig) {
 	run := func() {
-		res, err := svc.RunFullCleanup(ctx, storage.DefaultRetentionConfig())
+		res, err := svc.RunFullCleanup(ctx, retentionCfg)
 		fields := []any{
 			"raw_market_events", res.RawMarketEvents,
 			"market_trades", res.MarketTrades,
@@ -521,6 +543,7 @@ func runRetentionWorker(ctx context.Context, log *logger.Logger, svc *storage.Re
 			"trader_daily", res.TraderDaily,
 			"trader_market_daily", res.TraderMarketDaily,
 			"trader_equity", res.TraderEquity,
+			"trader_fill_buffer", res.TraderFillBuffer,
 			"dead_traders", res.DeadTraders,
 		}
 		if err != nil {
@@ -623,7 +646,7 @@ func (a *App) Run() error {
 	// windows plus trader daily/equity past 400d. Manual trigger remains at
 	// POST /v1/storage/retention/cleanup.
 	if a.retentionService != nil {
-		go runRetentionWorker(ctx, a.logger, a.retentionService)
+		go runRetentionWorker(ctx, a.logger, a.retentionService, retentionConfigFromConfig(a.config))
 	}
 
 	if a.assetLogoResolver != nil {

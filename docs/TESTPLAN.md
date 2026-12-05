@@ -778,6 +778,12 @@ closed pool, leaking rows.
 | RET-I-02 | Daily/equity retention | Rows older than window + recent | Old deleted, recent kept (400d default) |
 | RET-I-03 | Dead-wallet prune | Dead pruned; traded/grouped/never-synced kept; re-entry | Seeded dead gone; others stay; address re-enters |
 | RET-I-04 | Full cleanup partial | Missing orderbook_* tables in this DB | Continues past them; trader counts present; error joined |
+| RET-U-05 | DefaultRetentionConfig windows (D2) | `DefaultRetentionConfig()` | FillBuffer=14d, Trades=30d, WalletEvent=30d |
+| RET-U-06 | Fill-buffer cleanup SQL | `cleanupTraderFillBufferSQL` | Deletes from `trader_fill_buffer` on `filled_at < NOW() - $1::interval` |
+| RET-I-06 | Global fill-buffer purge | Staged fills 30d old + 1h old, window 14d | Old row deleted; recent row kept (scoped counts) |
+| CFG-U-01 | Retention env defaults | New retention env vars unset | fill=14d, trades=30d, wallet=30d, purge=14d |
+| CFG-U-02 | Retention env overrides | New retention env vars set | Parsed durations override defaults |
+| RET-U-07 | PurgeRetention default | `DefaultSyncOptions()` | 14d (was 60d) |
 
 ### 19.5 Deferred (still)
 

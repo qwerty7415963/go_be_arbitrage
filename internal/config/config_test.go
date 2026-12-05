@@ -302,3 +302,55 @@ func TestGetEnvDuration(t *testing.T) {
 		t.Errorf("expected default 10s, got %v", dur)
 	}
 }
+
+// TestLoad_RetentionDefaults: D2 retention windows come from config defaults.
+func TestLoad_RetentionDefaults(t *testing.T) {
+	t.Setenv("ARBITRAGE_JWT_SECRET", "0123456789abcdef0123456789abcdef")
+	for _, k := range []string{
+		"ARBITRAGE_RETENTION_FILL_BUFFER", "ARBITRAGE_RETENTION_TRADER_TRADES",
+		"ARBITRAGE_RETENTION_WALLET_EVENT", "ARBITRAGE_SYNC_PURGE_RETENTION",
+	} {
+		t.Setenv(k, "")
+	}
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	if cfg.RetentionFillBuffer != 14*24*time.Hour {
+		t.Fatalf("fill buffer default = %v", cfg.RetentionFillBuffer)
+	}
+	if cfg.RetentionTraderTrades != 30*24*time.Hour {
+		t.Fatalf("trader trades default = %v", cfg.RetentionTraderTrades)
+	}
+	if cfg.RetentionWalletEvent != 30*24*time.Hour {
+		t.Fatalf("wallet event default = %v", cfg.RetentionWalletEvent)
+	}
+	if cfg.SyncPurgeRetention != 14*24*time.Hour {
+		t.Fatalf("sync purge default = %v", cfg.SyncPurgeRetention)
+	}
+}
+
+// TestLoad_RetentionOverrides: env values override the retention defaults.
+func TestLoad_RetentionOverrides(t *testing.T) {
+	t.Setenv("ARBITRAGE_JWT_SECRET", "0123456789abcdef0123456789abcdef")
+	t.Setenv("ARBITRAGE_RETENTION_FILL_BUFFER", "168h")
+	t.Setenv("ARBITRAGE_RETENTION_TRADER_TRADES", "720h")
+	t.Setenv("ARBITRAGE_RETENTION_WALLET_EVENT", "480h")
+	t.Setenv("ARBITRAGE_SYNC_PURGE_RETENTION", "336h")
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	if cfg.RetentionFillBuffer != 7*24*time.Hour {
+		t.Fatalf("fill buffer override = %v", cfg.RetentionFillBuffer)
+	}
+	if cfg.RetentionTraderTrades != 30*24*time.Hour {
+		t.Fatalf("trader trades override = %v", cfg.RetentionTraderTrades)
+	}
+	if cfg.RetentionWalletEvent != 20*24*time.Hour {
+		t.Fatalf("wallet event override = %v", cfg.RetentionWalletEvent)
+	}
+	if cfg.SyncPurgeRetention != 14*24*time.Hour {
+		t.Fatalf("sync purge override = %v", cfg.SyncPurgeRetention)
+	}
+}

@@ -56,6 +56,10 @@ type Config struct {
 	SyncFullLookbackDefault          time.Duration `yaml:"arbitrage_sync_full_lookback_default"`
 	SyncPortfolioInterval            time.Duration `yaml:"arbitrage_sync_portfolio_interval"`
 	SyncPortfolioColdInterval        time.Duration `yaml:"arbitrage_sync_portfolio_cold_interval"`
+	RetentionFillBuffer              time.Duration `yaml:"arbitrage_retention_fill_buffer"`
+	RetentionTraderTrades            time.Duration `yaml:"arbitrage_retention_trader_trades"`
+	RetentionWalletEvent             time.Duration `yaml:"arbitrage_retention_wallet_event"`
+	SyncPurgeRetention               time.Duration `yaml:"arbitrage_sync_purge_retention"`
 }
 
 type ServerConfig struct {
@@ -245,6 +249,10 @@ func Load() (*Config, error) {
 		SyncFullLookbackDefault:   getEnvDurationInRange("ARBITRAGE_SYNC_FULL_LOOKBACK_DEFAULT", 2160*time.Hour, 720*time.Hour, 8760*time.Hour),
 		SyncPortfolioInterval:     getEnvDurationInRange("ARBITRAGE_SYNC_PORTFOLIO_INTERVAL", 24*time.Hour, time.Hour, 168*time.Hour),
 		SyncPortfolioColdInterval: getEnvDurationInRange("ARBITRAGE_SYNC_PORTFOLIO_COLD_INTERVAL", 72*time.Hour, 24*time.Hour, 336*time.Hour),
+		RetentionFillBuffer:       getEnvDuration("ARBITRAGE_RETENTION_FILL_BUFFER", 14*24*time.Hour),
+		RetentionTraderTrades:     getEnvDuration("ARBITRAGE_RETENTION_TRADER_TRADES", 30*24*time.Hour),
+		RetentionWalletEvent:      getEnvDuration("ARBITRAGE_RETENTION_WALLET_EVENT", 30*24*time.Hour),
+		SyncPurgeRetention:        getEnvDuration("ARBITRAGE_SYNC_PURGE_RETENTION", 14*24*time.Hour),
 		Log: LogConfig{
 			Level:  getEnv("ARBITRAGE_LOG_LEVEL", "info"),
 			Format: getEnv("ARBITRAGE_LOG_FORMAT", "json"),

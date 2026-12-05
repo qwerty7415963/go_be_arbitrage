@@ -28,6 +28,7 @@ type RetentionResult struct {
 	TraderMarketDaily       int64 `json:"trader_market_daily"`
 	TraderEquity            int64 `json:"trader_equity"`
 	TraderEquityIntraday    int64 `json:"trader_equity_intraday"`
+	TraderFillBuffer        int64 `json:"trader_fill_buffer"`
 	TraderTrades            int64 `json:"trader_trades"`
 	TraderWalletEvent       int64 `json:"trader_wallet_event"`
 	TraderWalletEvents      int64 `json:"trader_wallet_events"`
@@ -160,6 +161,17 @@ func (s *RetentionService) CleanupTraderEquity(ctx context.Context, maxAge time.
 	return result.RowsAffected(), nil
 }
 
+const cleanupTraderFillBufferSQL = `DELETE FROM trader_fill_buffer WHERE filled_at < NOW() - $1::interval`
+
+// CleanupTraderFillBuffer deletes staged fills older than maxAge.
+func (s *RetentionService) CleanupTraderFillBuffer(ctx context.Context, maxAge time.Duration) (int64, error) {
+	result, err := s.db.Exec(ctx, cleanupTraderFillBufferSQL, maxAge.String())
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 // CleanupTraderTrades deletes durable closed trades older than maxAge.
 func (s *RetentionService) CleanupTraderTrades(ctx context.Context, maxAge time.Duration) (int64, error) {
 	query := `DELETE FROM trader_trades WHERE closed_at < NOW() - $1::interval`
@@ -245,6 +257,8 @@ func (s *RetentionService) RunFullCleanup(ctx context.Context, config RetentionC
 		func() (int64, error) { return s.CleanupTraderEquity(ctx, config.TraderEquityMaxAge) })
 	run("trader_equity_intraday", func(n int64) { result.TraderEquityIntraday = n },
 		func() (int64, error) { return s.CleanupTraderEquityIntraday(ctx, config.TraderEquityIntradayMaxAge) })
+	run("trader_fill_buffer", func(n int64) { result.TraderFillBuffer = n },
+		func() (int64, error) { return s.CleanupTraderFillBuffer(ctx, config.TraderFillBufferMaxAge) })
 	run("trader_trades", func(n int64) { result.TraderTrades = n },
 		func() (int64, error) { return s.CleanupTraderTrades(ctx, config.TraderTradesMaxAge) })
 	run("trader_wallet_event", func(n int64) {
@@ -276,6 +290,7 @@ type RetentionConfig struct {
 	TraderDailyMaxAge                 time.Duration
 	TraderEquityMaxAge                time.Duration
 	TraderEquityIntradayMaxAge        time.Duration
+	TraderFillBufferMaxAge            time.Duration
 	TraderTradesMaxAge                time.Duration
 	TraderWalletEventMaxAge           time.Duration
 	GroupAlertEventMaxAge             time.Duration
@@ -294,8 +309,9 @@ func DefaultRetentionConfig() RetentionConfig {
 		TraderDailyMaxAge:                 400 * 24 * time.Hour,
 		TraderEquityMaxAge:                400 * 24 * time.Hour,
 		TraderEquityIntradayMaxAge:        14 * 24 * time.Hour,
-		TraderTradesMaxAge:                60 * 24 * time.Hour,
-		TraderWalletEventMaxAge:           90 * 24 * time.Hour,
+		TraderFillBufferMaxAge:            14 * 24 * time.Hour,
+		TraderTradesMaxAge:                30 * 24 * time.Hour,
+		TraderWalletEventMaxAge:           30 * 24 * time.Hour,
 		GroupAlertEventMaxAge:             365 * 24 * time.Hour,
 		TraderPositionSnapshotDailyMaxAge: 400 * 24 * time.Hour,
 		TraderPruneEnabled:                true,

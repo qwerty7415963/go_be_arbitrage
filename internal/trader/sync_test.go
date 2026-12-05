@@ -78,6 +78,13 @@ func TestPositionsSyncEligible(t *testing.T) {
 	}
 }
 
+// SYNC-U-07 (D2): raw fill staging retention defaults to 14d.
+func TestDefaultSyncOptions_PurgeRetention(t *testing.T) {
+	if got := DefaultSyncOptions().PurgeRetention; got != 14*24*time.Hour {
+		t.Fatalf("PurgeRetention default = %v", got)
+	}
+}
+
 // SYNC-U-05 (W5): cold portfolio cadence defaults to 72h and is preserved by
 // withDefaults; hot keeps PortfolioInterval (24h).
 func TestSyncOptions_PortfolioCadenceDefaults(t *testing.T) {

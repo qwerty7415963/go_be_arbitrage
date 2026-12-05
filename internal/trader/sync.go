@@ -24,7 +24,7 @@ type SyncOptions struct {
 	FullLookbackHot     time.Duration
 	FullLookbackDefault time.Duration
 	// PurgeRetention bounds raw fill staging (never retained permanently).
-	// 60d covers day-recompute, incremental overlap and crash replay; daily
+	// 14d covers day-recompute, incremental overlap and crash replay; daily
 	// rows are the durable record.
 	PurgeRetention time.Duration
 	// StaleAfter marks period rows stale past this data age.
@@ -63,7 +63,7 @@ func DefaultSyncOptions() SyncOptions {
 		FullLookback:             365 * 24 * time.Hour,
 		FullLookbackHot:          365 * 24 * time.Hour,
 		FullLookbackDefault:      90 * 24 * time.Hour,
-		PurgeRetention:           60 * 24 * time.Hour,
+		PurgeRetention:           14 * 24 * time.Hour,
 		StaleAfter:               24 * time.Hour,
 		LBRefFresh:               24 * time.Hour,
 		WalletTimeout:            10 * time.Minute,
