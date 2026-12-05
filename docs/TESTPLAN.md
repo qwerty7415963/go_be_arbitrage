@@ -784,6 +784,14 @@ closed pool, leaking rows.
 | CFG-U-01 | Retention env defaults | New retention env vars unset | fill=14d, trades=30d, wallet=30d, purge=14d |
 | CFG-U-02 | Retention env overrides | New retention env vars set | Parsed durations override defaults |
 | RET-U-07 | PurgeRetention default | `DefaultSyncOptions()` | 14d (was 60d) |
+| PART-I-01 | Migration 000054 up | goto 53, seed 3 months, migrate up | `trader_fill_buffer`/`trader_wallet_event`/`trader_trades` relkind=`p`; children from oldest month through current+2; rows preserved |
+| PART-I-02 | Migration 000054 down | migrate down 1 after up | Tables relkind=`r`, zero partitions, all rows preserved; original PK/UNIQUE/index names restored |
+| PART-I-03 | Migration 000054 re-up | migrate up again | Tables partitioned again; rows preserved |
+| PART-I-04 | EnsureTraderPartitions | `now` three months ahead in a dedicated DB | Current + next partitions created for all three tables |
+| PART-I-05 | DropTraderPartitionsOlderThan | Old months + recent row; cutoff = first of current month | Whole old partitions detached/dropped; pre-cutoff rows gone; in-window row kept; unsupported table rejected |
+| PART-I-06 | Partition query parity | Same rows in plain vs partitioned temp table | Identical ordered query results (wallet/time window) |
+| PART-I-07 | Partitioned write paths | `UpsertBufferFills`, `UpsertWalletEvent`, `ReplaceTradesForDay` on 000054 schema | Fill/event upserts idempotent on widened keys; day-replace idempotent; reads return expected rows |
+| PART-I-08 | Historical write recreates partition | Write a date whose month was pruned by retention | Write path recreates that monthly partition and the row lands successfully |
 
 ### 19.5 Deferred (still)
 

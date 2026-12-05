@@ -237,6 +237,22 @@ func (s *RetentionService) RunFullCleanup(ctx context.Context, config RetentionC
 		set(n)
 	}
 
+	// Partitioned trader tables: make sure the current + next month exist,
+	// then drop whole partitions that are fully older than the window. Counts
+	// are not folded into RetentionResult (which tracks deleted rows); any
+	// boundary rows are still removed by the row-level cleanups below (D7).
+	if err := s.EnsureTraderPartitions(ctx, time.Now()); err != nil {
+		errs = append(errs, fmt.Errorf("ensure_trader_partitions: %w", err))
+	}
+	dropPartitions := func(table, timeCol string, maxAge time.Duration) {
+		if _, err := s.DropTraderPartitionsOlderThan(ctx, table, timeCol, time.Now().Add(-maxAge)); err != nil {
+			errs = append(errs, fmt.Errorf("%s partition drop: %w", table, err))
+		}
+	}
+	dropPartitions("trader_fill_buffer", "filled_at", config.TraderFillBufferMaxAge)
+	dropPartitions("trader_trades", "closed_at", config.TraderTradesMaxAge)
+	dropPartitions("trader_wallet_event", "occurred_at", config.TraderWalletEventMaxAge)
+
 	run("raw_market_events", func(n int64) { result.RawMarketEvents = n },
 		func() (int64, error) { return s.CleanupRawMarketEvents(ctx, config.RawMarketEventsMaxAge) })
 	run("market_trades", func(n int64) { result.MarketTrades = n },

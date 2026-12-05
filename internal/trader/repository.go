@@ -555,6 +555,9 @@ func (r *Repository) GetPositionSummary(ctx context.Context, venueID uuid.UUID, 
 func (r *Repository) ReplaceTradesForDay(ctx context.Context, venueID uuid.UUID, addr string, day time.Time, trades []CompletedTrade) error {
 	day = day.UTC().Truncate(24 * time.Hour)
 	next := day.Add(24 * time.Hour)
+	if err := r.ensureTraderPartition(ctx, "trader_trades", day); err != nil {
+		return err
+	}
 	tx, err := r.pool.Begin(ctx)
 	if err != nil {
 		return err

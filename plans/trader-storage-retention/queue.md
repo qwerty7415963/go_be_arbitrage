@@ -3,8 +3,8 @@
 Contract version: v1.0
 Execution: sequential groups. Commit + verify between groups. C on hold.
 
-## Batch A (active) — Group A: retention gap + windows + config (L2)
-Status: dispatched
+## Batch A — Group A: retention gap + windows + config (L2)
+Status: DONE — verified + committed `ea89e1b`
 Scope (contract §3):
 1. `internal/storage/retention_service.go`: `CleanupTraderFillBuffer` + `RetentionResult.TraderFillBuffer` + `RetentionConfig.TraderFillBufferMaxAge` + wire into `RunFullCleanup`.
 2. `internal/app/app.go`: add `trader_fill_buffer` to retention log fields.
@@ -15,7 +15,7 @@ Scope (contract §3):
 
 Acceptance: §3.4 + §8 (Group A).
 
-## Batch B (blocked on A commit) — Group B: partitioning (L3)
-Migration 000054 + partition-drop retention + constraint/index adjustments + parity tests.
+## Batch B — Group B: partitioning (L3)
+Status: DONE — verified (build/vet/unit/integration/migration up-down-up) + committed
 
 ## Batch C (hold) — deferred

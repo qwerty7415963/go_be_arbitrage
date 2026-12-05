@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/qwerty7415963/go_be_arbitrage/migrations"
@@ -434,5 +435,135 @@ func TestMigrate_Down(t *testing.T) {
 	msg, _ = RunMigrate(url, []string{"version"})
 	if want := fmt.Sprintf("version %d (dirty=false)", target); msg != want {
 		t.Errorf("expected %q after re-up, got %q", want, msg)
+	}
+}
+
+// TestMigrate_000054_TraderPartitionedRetentionUpDown verifies the partition
+// migration: the three trader time-series tables become monthly RANGE parents
+// with copied rows, and the down migration restores the original plain shape
+// without losing data.
+func TestMigrate_000054_TraderPartitionedRetentionUpDown(t *testing.T) {
+	url := setupMigrateTestDB(t)
+	if _, err := RunMigrate(url, []string{"goto", "53"}); err != nil {
+		t.Fatalf("migrate goto 53: %v", err)
+	}
+
+	host, port := migrateEnv(t)
+	ctx := context.Background()
+	pool, err := pgxpool.New(ctx,
+		fmt.Sprintf("postgres://test:test@%s:%s/%s?sslmode=disable", host, port, migrateTestDBName))
+	if err != nil {
+		t.Fatalf("connect to migrated db: %v", err)
+	}
+	defer pool.Close()
+
+	var venueID uuid.UUID
+	if err := pool.QueryRow(ctx, `
+		INSERT INTO venues (code, name, venue_type)
+		VALUES ('mig-054', 'Mig 054', 'PERP_DEX') RETURNING id`).Scan(&venueID); err != nil {
+		t.Fatalf("venue: %v", err)
+	}
+	const wallet = "0x00000000000000000000000000000000000000b1"
+	if _, err := pool.Exec(ctx, `
+		INSERT INTO trader_registry (venue_id, wallet_address, discovery_source)
+		VALUES ($1, $2, 'manual')`, venueID, wallet); err != nil {
+		t.Fatalf("registry: %v", err)
+	}
+
+	now := time.Now().UTC()
+	rows := []time.Time{now.AddDate(0, -2, 0), now.AddDate(0, -1, 0), now.Add(-time.Hour)}
+	for i, ts := range rows {
+		if _, err := pool.Exec(ctx, `
+			INSERT INTO trader_fill_buffer
+				(venue_id, wallet_address, market, exchange_tid, filled_at, side, quantity, price)
+			VALUES ($1, $2, 'MIG-054', $3, $4, 'BUY', 1, 2)`,
+			venueID, wallet, int64(1000+i), ts); err != nil {
+			t.Fatalf("fill %d: %v", i, err)
+		}
+		if _, err := pool.Exec(ctx, `
+			INSERT INTO trader_wallet_event
+				(venue_id, wallet_address, coin, event_type, size_delta, occurred_at, dedup_key)
+			VALUES ($1, $2, 'MIG-054', 'position_opened', 1, $3, $4)`,
+			venueID, wallet, ts, fmt.Sprintf("mig-dedup-%d", i)); err != nil {
+			t.Fatalf("event %d: %v", i, err)
+		}
+		if _, err := pool.Exec(ctx, `
+			INSERT INTO trader_trades
+				(venue_id, wallet_address, market, side, opened_at, closed_at, volume, pnl, fees, fills)
+			VALUES ($1, $2, 'MIG-054', 'LONG', $3, $4, 10, 1, 0.1, 1)`,
+			venueID, wallet, ts.Add(-time.Hour), ts); err != nil {
+			t.Fatalf("trade %d: %v", i, err)
+		}
+	}
+
+	if _, err := RunMigrate(url, []string{"up"}); err != nil {
+		t.Fatalf("migrate up 000054: %v", err)
+	}
+
+	tables := []string{"trader_fill_buffer", "trader_wallet_event", "trader_trades"}
+	relkind := func(table string) string {
+		var kind string
+		if err := pool.QueryRow(ctx,
+			`SELECT relkind FROM pg_class WHERE oid = to_regclass($1)`, table).Scan(&kind); err != nil {
+			t.Fatalf("relkind %s: %v", table, err)
+		}
+		return kind
+	}
+	rowCount := func(table string) int {
+		var n int
+		if err := pool.QueryRow(ctx, `SELECT count(*) FROM `+table).Scan(&n); err != nil {
+			t.Fatalf("count %s: %v", table, err)
+		}
+		return n
+	}
+	for _, table := range tables {
+		if kind := relkind(table); kind != "p" {
+			t.Fatalf("%s must be partitioned after up, got relkind=%s", table, kind)
+		}
+		var children int
+		if err := pool.QueryRow(ctx,
+			`SELECT count(*) FROM pg_inherits WHERE inhparent = to_regclass($1)`, table).Scan(&children); err != nil {
+			t.Fatalf("children %s: %v", table, err)
+		}
+		if children < 3 {
+			t.Fatalf("%s needs partitions from 2 months ago through next month, got %d", table, children)
+		}
+		if n := rowCount(table); n != len(rows) {
+			t.Fatalf("%s rows after up = %d, want %d", table, n, len(rows))
+		}
+	}
+
+	// Down restores plain tables and keeps every row.
+	if _, err := RunMigrate(url, []string{"down", "1"}); err != nil {
+		t.Fatalf("migrate down 000054: %v", err)
+	}
+	for _, table := range tables {
+		if kind := relkind(table); kind != "r" {
+			t.Fatalf("%s must be plain after down, got relkind=%s", table, kind)
+		}
+		var children int
+		if err := pool.QueryRow(ctx,
+			`SELECT count(*) FROM pg_inherits WHERE inhparent = to_regclass($1)`, table).Scan(&children); err != nil {
+			t.Fatalf("children after down %s: %v", table, err)
+		}
+		if children != 0 {
+			t.Fatalf("%s must have no partitions after down, got %d", table, children)
+		}
+		if n := rowCount(table); n != len(rows) {
+			t.Fatalf("%s rows after down = %d, want %d", table, n, len(rows))
+		}
+	}
+
+	// Re-up partitions again and preserves the rows.
+	if _, err := RunMigrate(url, []string{"up"}); err != nil {
+		t.Fatalf("migrate up after down: %v", err)
+	}
+	for _, table := range tables {
+		if kind := relkind(table); kind != "p" {
+			t.Fatalf("%s must be partitioned after re-up, got relkind=%s", table, kind)
+		}
+		if n := rowCount(table); n != len(rows) {
+			t.Fatalf("%s rows after re-up = %d, want %d", table, n, len(rows))
+		}
 	}
 }
