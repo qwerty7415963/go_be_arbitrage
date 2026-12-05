@@ -79,21 +79,22 @@ type Member struct {
 
 // MemberRow is one row of the members list (contract §6.3).
 type MemberRow struct {
-	VenueID       uuid.UUID  `json:"venue_id"`
-	Venue         string     `json:"venue"`
-	WalletAddress string     `json:"wallet_address"`
-	DisplayName   *string    `json:"display_name"`
-	Note          *string    `json:"note"`
-	AccountValue  *float64   `json:"account_value"`
-	UnrealizedPnL *float64   `json:"unrealized_pnl"`
-	ROI           *float64   `json:"roi"`
-	Volume        *float64   `json:"volume"`
-	OpenPositions int        `json:"open_positions"`
-	LastTradeAt   *time.Time `json:"last_trade_at"`
-	UpdatedAt     time.Time  `json:"updated_at"`
-	DataStatus    string     `json:"data_status"`
-	InGroups      []GroupRef `json:"in_groups"`
-	IsFollowed    bool       `json:"is_followed"`
+	VenueID       uuid.UUID             `json:"venue_id"`
+	Venue         string                `json:"venue"`
+	WalletAddress string                `json:"wallet_address"`
+	DisplayName   *string               `json:"display_name"`
+	Note          *string               `json:"note"`
+	AccountValue  *float64              `json:"account_value"`
+	UnrealizedPnL *float64              `json:"unrealized_pnl"`
+	ROI           *float64              `json:"roi"`
+	Volume        *float64              `json:"volume"`
+	OpenPositions int                   `json:"open_positions"`
+	LastTradeAt   *time.Time            `json:"last_trade_at"`
+	UpdatedAt     time.Time             `json:"updated_at"`
+	DataStatus    string                `json:"data_status"`
+	InGroups      []GroupRef            `json:"in_groups"`
+	IsFollowed    bool                  `json:"is_followed"`
+	Metrics       *trader.PeriodMetrics `json:"metrics"`
 }
 
 // OverviewStats is the groups overview aggregate (contract §6.1).

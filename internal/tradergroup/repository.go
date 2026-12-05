@@ -1137,6 +1137,7 @@ func (r *Repository) ListMembers(ctx context.Context, groupID, userID uuid.UUID,
 			&prow.DataStatus, &prow.IsPartial, &prow.CalculationVersion)
 		if err == nil && prow.Period != nil {
 			pm := prow.toMetrics(b.venueID, b.venue, b.addr, b.display)
+			mr.Metrics = pm
 			if pm.Volume != nil {
 				mr.Volume = pm.Volume
 			}

@@ -368,12 +368,17 @@ func TestRepo_ListMembers_Metrics(t *testing.T) {
 	if err != nil || len(members) != 2 {
 		t.Fatalf("list: %v n=%d", err, len(members))
 	}
-	byAddr := map[string]*MemberRow{}
+	var withMetrics *MemberRow
 	for _, m := range members {
-		byAddr[m.WalletAddress] = m
+		if m.Metrics != nil && m.Metrics.PnL != nil {
+			withMetrics = m
+		}
 	}
-	_ = byAddr
-	_ = pnl
+	if withMetrics == nil {
+		t.Errorf("expected one member to carry period metrics (pnl=%v)", pnl)
+	} else if *withMetrics.Metrics.PnL != pnl {
+		t.Errorf("member pnl = %v, want %v", *withMetrics.Metrics.PnL, pnl)
+	}
 
 	if _, _, err := repo.ListMembers(ctx, g.ID, userA, ListMembersParams{Period: "10D", Page: 1, PageSize: 20}); mustCode(t, err) != domain.ErrCodeInvalidFilter {
 		t.Errorf("bad period: %v", err)
