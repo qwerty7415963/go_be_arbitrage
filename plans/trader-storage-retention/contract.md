@@ -1,7 +1,8 @@
-# Trader Storage Retention & Growth Control — Contract v1.0
+# Trader Storage Retention & Growth Control — Contract v1.1
 
-> **Status:** Draft — pending approval
+> **Status:** A + B shipped; C closed (no code) — see §5
 > **Date:** 2026-12-05
+> **Shipped:** Group A `ea89e1b`; Group B `60bd315` (migration 000054)
 > **Canonical:** `go_be_arbitrage/plans/trader-storage-retention/contract.md`
 > **Mirror:** none (BE-only task, no FE work)
 > **Change control:** any change requires human approval + version bump. Workers are read-only on this file.
@@ -14,7 +15,7 @@ Hard rules > `AGENTS.md` > this contract > task instructions.
 
 Stop the unbounded disk growth of the trader scanner tables (`trader_fill_buffer` ~25GB, `trader_wallet_event` ~29GB, `trader_trades` ~4.6GB) by (a) closing the missing global-retention gap, (b) shrinking retention windows, (c) making windows env-configurable, and (d) moving to time-partitioned storage so retention becomes `DROP PARTITION` instead of slow, bloat-producing `DELETE`.
 
-Work is delivered in **three sequential groups** (A → B → C). Each group is **verified, committed, then the next group starts**. Group C is **deferred (hold)** and is not dispatched now.
+Work is delivered in **three sequential groups** (A → B → C). Each group is **verified and committed before the next starts**. Group C was re-assessed after B and closed without code (see §5).
 
 ### 1.2 In scope
 
@@ -27,7 +28,7 @@ Work is delivered in **three sequential groups** (A → B → C). Each group is 
 - No API changes; no response-shape changes; no FE changes. `POST /v1/storage/retention/cleanup` and `GET/POST` trader endpoints keep identical contracts.
 - No change to ingestion/fetch logic beyond retention wiring.
 - No change to `trader_daily_stats` / `trader_period_metrics` / `trader_market_daily_stats` retention semantics.
-- Group C (numeric precision reduction + `coin`/`market` normalization) — **deferred**, see §5.
+- Group C (numeric precision reduction + `coin`/`market` normalization) — **closed, not implemented**; see §5.
 
 ### 1.4 Decisions
 
@@ -48,7 +49,7 @@ Work is delivered in **three sequential groups** (A → B → C). Each group is 
 |-------|------|------|---------------|
 | A | Logic + config, no schema | L2 | After human approves this contract |
 | B | Schema migration (partition) | L3 | After A is verified + committed |
-| C | Type/normalization refactor | (deferred) | **Hold — not dispatched** |
+| C | Type/normalization refactor | — | Closed — not implemented, see §5 |
 
 Each group produces its own `checkpoints.md` entry and is human-committed before the next begins. No code for B starts until A's acceptance + commit.
 
@@ -126,13 +127,24 @@ Convert the three tables to monthly RANGE-partitioned tables. Approach (non-dest
 - E2E smoke (`-tags=e2e`): trader activity + market-detail + overview buckets return expected rows after cutover.
 - `docs/TESTPLAN.md` updated.
 
-## 5. Group C — deferred (HOLD)
+## 5. Group C — final decision (v1.1): not implemented as code
 
-Not dispatched now. Captured for later planning:
+After Group A (leak fix + tighter windows) and Group B (partitioning), the root cause of unbounded growth is removed: raw fills are pruned globally, windows are bounded (14d/30d/30d), and retention is `DROP PARTITION` instead of bloat-producing `DELETE`. The original Group C ideas were re-assessed and **rejected**:
 
-- Reduce `NUMERIC(30,12)` precision where full scale is unneeded (PnL/quantity/price vs. counts).
-- Normalize repeated `coin`/`market`/`wallet_address` TEXT columns (wallet_address is already lower-cased) to smaller types/ids.
-- Reconsider `dedup_key` TEXT storage (hash to a fixed-size value) after the partition work lands.
+| Idea | Decision | Rationale |
+|------|----------|-----------|
+| Reduce `NUMERIC(30,12)` precision | Rejected | Money/PnL/price correctness risk (tiny asset prices ~1e-8, large notional); violates the money-safety rule; marginal size win. |
+| Normalize `coin`/`market`/`wallet_address` to IDs | Rejected | Cross-cutting refactor across many queries + API; high risk, out of proportion to benefit. |
+| Hash `dedup_key` to a fixed size | Rejected | `exchange_tid` is not stored in `trader_wallet_event`, so the original key cannot be reconstructed — a down migration would be lossy; marginal win once the table is 30d-partitioned. |
+
+The remaining growth is **existing historical bloat** from the old row-`DELETE` retention, which is reclaimed operationally (no code, no money/API change):
+
+- `pg_repack` (preferred, online) or `VACUUM (FULL, ANALYZE)` (locks) on the three tables to reclaim dead space.
+- Lower autovacuum thresholds on hot/boundary partitions (e.g. `autovacuum_vacuum_scale_factor = 0.05`) so dead tuples do not accumulate.
+- Review `pg_stat_user_indexes.idx_scan`; drop any B-added index (`idx_fill_buffer_wallet_market_time`, `idx_wallet_event_wallet_market_time`) that shows zero scans in production.
+- Confirm retention drops partitions: old months disappear from `pg_inherits` and the `trader_*` counts in the retention log.
+
+Acceptance: table+index sizes drop after reclaim; no code change; money/API semantics untouched. Any future proposal to change money column precision or normalize identifiers requires a fresh contract (v2) with explicit money-risk review.
 
 ## 6. Retention values summary
 
@@ -182,7 +194,7 @@ Group B (after A committed):
 3. Verify write/read paths + parity integration test.
 4. Full test matrix + `docs/TESTPLAN.md`.
 
-Group C: deferred (hold).
+Group C: closed without code (see §5); remaining work is operational reclaim.
 
 ## 11. Risks
 
@@ -193,4 +205,4 @@ Group C: deferred (hold).
 
 ## 12. Version
 
-- v1 (this draft). Bump on any scope/contract change per change control.
+- v1.1 (A+B shipped, C closed). Bump on any scope/contract change per change control.

@@ -18,4 +18,5 @@ Acceptance: §3.4 + §8 (Group A).
 ## Batch B — Group B: partitioning (L3)
 Status: DONE — verified (build/vet/unit/integration/migration up-down-up) + committed
 
-## Batch C (hold) — deferred
+## Batch C — closed (not implemented)
+Re-assessed after B: money-precision + id-normalization rejected (risk); dedup_key hash not reversible. Remaining work is operational reclaim (pg_repack/VACUUM, autovacuum tuning, index review). See contract §5.
