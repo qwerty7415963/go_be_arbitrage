@@ -20,6 +20,15 @@ func (s *HyperliquidUserStreamSink) OnRawUserFill(addr string, fill hyperliquid.
 	s.Mgr.OnRawUserFill(addr, fill)
 }
 
+// OnUserFillsSnapshot forwards the userFills subscribe snapshot so the app
+// wiring actually consumes it (contract hl-rate-budget v1.0 W6).
+func (s *HyperliquidUserStreamSink) OnUserFillsSnapshot(addr string, fills []hyperliquid.Fill) {
+	if s == nil || s.Mgr == nil {
+		return
+	}
+	s.Mgr.OnUserFillsSnapshot(addr, fills)
+}
+
 func (s *HyperliquidUserStreamSink) OnOrder(addr string, upd hyperliquid.WsOrderUpdate) {
 	if s == nil || s.Mgr == nil {
 		return

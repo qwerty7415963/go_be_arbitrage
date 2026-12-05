@@ -253,7 +253,8 @@ func (r *Repository) GetPeriodMetrics(ctx context.Context, venueID uuid.UUID, ad
 			p.win_rate, p.trade_count, p.volume, p.gross_profit, p.gross_loss,
 			p.profit_factor, p.avg_trade_pnl, p.long_count, p.long_wins,
 			p.short_count, p.short_wins, p.max_drawdown_pct, p.avg_holding_time_sec,
-			p.last_trade_at, p.data_status, p.is_partial, p.calculation_version
+			p.last_trade_at, p.data_status, p.is_partial, p.calculation_version,
+			p.updated_at
 		FROM trader_period_metrics p JOIN venues v ON v.id = p.venue_id
 		WHERE p.venue_id = $1 AND p.wallet_address = $2 AND p.period = $3`,
 		venueID, addr, period,
@@ -261,7 +262,7 @@ func (r *Repository) GetPeriodMetrics(ctx context.Context, venueID uuid.UUID, ad
 		&m.WinRate, &m.TradeCount, &m.Volume, &m.GrossProfit, &m.GrossLoss,
 		&m.ProfitFactor, &m.AvgTradePnL, &m.LongCount, &m.LongWins, &m.ShortCount,
 		&m.ShortWins, &m.MaxDrawdownPct, &m.AvgHoldingTimeSec, &m.LastTradeAt,
-		&status, &m.IsPartial, &m.CalculationVersion)
+		&status, &m.IsPartial, &m.CalculationVersion, &m.UpdatedAt)
 	if pnlSource != nil {
 		m.PnLSource = *pnlSource
 	}

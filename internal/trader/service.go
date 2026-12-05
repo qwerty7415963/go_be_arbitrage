@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
 	"sync"
 	"time"
@@ -67,8 +68,18 @@ type Service struct {
 	syncCache         *OnDemandCache
 	appSettings       appSettingsProvider
 	assetLogoResolver AssetLogoResolver
-
 	eventObserver     func(WalletEvent)
+
+	// HL rate budget / data reuse (contract hl-rate-budget v1.0).
+	portfolioCacheTTL   time.Duration
+	portfolioMaxStale   time.Duration
+	cacheMaxWallets     int
+	dbFallbackMaxAge    time.Duration
+	portfolioRefreshCh  chan string
+	portfolioRefreshMu  sync.Mutex
+	portfolioRefreshing map[string]bool
+	portfolioWorkerOnce sync.Once
+
 	overviewMu    sync.Mutex
 	overviewCache map[string]cachedOverview
 	overviewSF    singleflight.Group
@@ -91,15 +102,21 @@ type Service struct {
 
 func NewService(repo *Repository, groups GroupOwner, cursorSecret []byte, appSettings ...appSettingsProvider) *Service {
 	s := &Service{repo: repo, groups: groups, secret: cursorSecret,
-		cache:              NewOnDemandCache(LiveCacheTTL),
-		syncCache:          NewOnDemandCache(SyncCacheTTL),
-		overviewCache:      map[string]cachedOverview{},
-		bucketDetailCache:  map[string]cachedBucketDetail{},
-		bucketWalletsCache: map[string]cachedBucketWallets{},
-		bucketMarketsCache: map[string]cachedBucketMarkets{},
-		marketDetailCache:  map[string]cachedMarketDetail{},
-		marketWalletsCache: map[string]cachedMarketWallets{},
-		marketTradesCache:  map[string]cachedMarketTrades{}}
+		cache:               NewOnDemandCache(LiveCacheTTL),
+		syncCache:           NewOnDemandCache(SyncCacheTTL),
+		portfolioCacheTTL:   LiveCacheTTL,
+		portfolioMaxStale:   5 * time.Minute,
+		cacheMaxWallets:     defaultCacheMaxWallets,
+		dbFallbackMaxAge:    defaultDBFallbackMaxAge,
+		portfolioRefreshCh:  make(chan string, portfolioRefreshQueueSize),
+		portfolioRefreshing: map[string]bool{},
+		overviewCache:       map[string]cachedOverview{},
+		bucketDetailCache:   map[string]cachedBucketDetail{},
+		bucketWalletsCache:  map[string]cachedBucketWallets{},
+		bucketMarketsCache:  map[string]cachedBucketMarkets{},
+		marketDetailCache:   map[string]cachedMarketDetail{},
+		marketWalletsCache:  map[string]cachedMarketWallets{},
+		marketTradesCache:   map[string]cachedMarketTrades{}}
 	if len(appSettings) > 0 {
 		s.appSettings = appSettings[0]
 	}
@@ -113,6 +130,13 @@ func (s *Service) WithOnDemand(c OnDemandClient, cache *OnDemandCache) *Service 
 	if cache != nil {
 		s.cache = cache
 	}
+	return s
+}
+
+// WithEventObserver registers a callback for wallet events emitted from
+// non-watcher ingestion paths (e.g. newly fetched ledger transfers).
+func (s *Service) WithEventObserver(fn func(WalletEvent)) *Service {
+	s.eventObserver = fn
 	return s
 }
 
@@ -133,13 +157,6 @@ func (s *Service) WithBucketProjector(p *BucketProjector) *Service {
 	s.bucketProjector = p
 	return s
 }
-// WithEventObserver registers a callback for wallet events emitted from
-// non-watcher ingestion paths (e.g. newly fetched ledger transfers).
-func (s *Service) WithEventObserver(fn func(WalletEvent)) *Service {
-	s.eventObserver = fn
-	return s
-}
-
 
 // SearchResult is one page: rows + opaque cursor for the next page (keyset
 // path) or page/total/totalPages for the numbered path (CONTRACT.md
@@ -340,9 +357,9 @@ func (s *Service) Detail(ctx context.Context, venueCode, rawAddr, period string,
 		// LIVE: no EnsureSyncState, no GetPeriodMetrics (WS-E teardown).
 		key := "detail-live|" + venue + "|" + addr + "|" + period
 		now := time.Now().UTC()
-		val, _, _, fetchErr := s.cache.GetOrFetch(key, func() (any, error) {
+		val, _, _, fetchErr := s.cache.GetOrFetchCacheable(key, func() (any, error) {
 			return fetchLivePerformance(ctx, s, venueID, addr, venue, period, PerformanceModePerps, false, now)
-		})
+		}, liveSnapshotCacheable)
 		if fetchErr != nil {
 			if stale, _, found := s.cache.get(key); found {
 				if snap, ok := stale.(*LivePerformanceSnapshot); ok && snap != nil {
@@ -351,16 +368,22 @@ func (s *Service) Detail(ctx context.Context, venueCode, rawAddr, period string,
 					return &Detail{Registry: reg, Metrics: m, Period: period, DataStatus: DataError, AsOf: &asOf, MetricsSource: "live"}, nil
 				}
 			}
+			// W3: no live cache → synced read model within the fallback age.
+			if m := s.dbFallbackMetrics(ctx, venueID, addr, period); m != nil {
+				asOf := dbFallbackAsOf(m)
+				slog.Warn("live detail db fallback", "wallet", addr, "venue", venue,
+					"period", period, "as_of", asOf)
+				return &Detail{Registry: reg, Metrics: m, Period: period, DataStatus: DataError, AsOf: &asOf, MetricsSource: "synced"}, nil
+			}
 			return &Detail{Registry: reg, Metrics: nil, Period: period, DataStatus: DataError, AsOf: nil, MetricsSource: "live"}, nil
 		}
 		snap, ok := val.(*LivePerformanceSnapshot)
-		if !ok || snap == nil {
-			return &Detail{Registry: reg, Metrics: nil, Period: period, DataStatus: DataError, AsOf: nil, MetricsSource: "live"}, nil
+		if !ok {
+			snap = nil
 		}
-		asOf := snap.AsOf.UTC()
-		m := liveSnapshotToPeriodMetrics(snap, venueID, venue, addr, period, reg.DisplayName, DataReady)
-		// ALL equity-only (LB missing, portfolio ok): metrics null, still ready.
-		return &Detail{Registry: reg, Metrics: m, Period: period, DataStatus: DataReady, AsOf: &asOf, MetricsSource: "live"}, nil
+		return buildLiveDetail(reg, venueID, venue, addr, period, snap, func() *PeriodMetrics {
+			return s.dbFallbackMetrics(ctx, venueID, addr, period)
+		}), nil
 	}
 	// SYNCED read model.
 	key := "detail-sync|" + venue + "|" + addr + "|" + period
@@ -408,6 +431,122 @@ func (s *Service) Detail(ctx context.Context, venueCode, rawAddr, period string,
 	}
 	d.MetricsSource = "synced"
 	return d, nil
+}
+
+// dbFallbackMetrics returns the synced period metrics when their vintage is
+// within HL_DB_FALLBACK_MAX_AGE (contract hl-rate-budget v1.0 W3). It never
+// writes the live cache, so a fresher live value is never overwritten.
+func (s *Service) dbFallbackMetrics(ctx context.Context, venueID uuid.UUID, addr, period string) *PeriodMetrics {
+	if s == nil || s.repo == nil {
+		return nil
+	}
+	m, err := s.repo.GetPeriodMetrics(ctx, venueID, addr, period)
+	if err != nil || m == nil {
+		return nil
+	}
+	vintage := m.UpdatedAt
+	if vintage.IsZero() {
+		vintage = m.AsOf
+	}
+	if vintage.IsZero() || time.Since(vintage.UTC()) > s.dbFallbackMaxAge {
+		return nil
+	}
+	return m
+}
+
+// buildLiveDetail maps one successful live snapshot into the Detail payload.
+// W3 fallback rules (contract hl-rate-budget v1.0):
+//   - empty snapshot: DataError (no payload to serve, no DB fallback);
+//   - non-nil metrics with DataStatus=DataError: try DB fallback; when absent
+//     keep the live payload but report DataStatus=DataError (never ready);
+//   - nil metrics (ALL equity-only success): DataReady, no DB fallback.
+func buildLiveDetail(reg *RegistryEntry, venueID uuid.UUID, venue, addr, period string,
+	snap *LivePerformanceSnapshot, dbFallback func() *PeriodMetrics) *Detail {
+	displayName := (*string)(nil)
+	if reg != nil {
+		displayName = reg.DisplayName
+	}
+	if snap == nil {
+		return &Detail{Registry: reg, Metrics: nil, Period: period,
+			DataStatus: DataError, AsOf: nil, MetricsSource: "live"}
+	}
+	degraded := snap.Metrics != nil && snap.Metrics.DataStatus == DataError
+	// R6: nil metrics is only the ALL equity-only success path when usable
+	// equity/series exist; otherwise it is degraded like Performance.
+	nilUnusable := snap.Metrics == nil && !hasUsableLiveSeries(snap)
+	if degraded || nilUnusable {
+		if dbFallback != nil {
+			if dbm := dbFallback(); dbm != nil {
+				asOf := dbFallbackAsOf(dbm)
+				slog.Warn("live detail db fallback (degraded live metrics)", "wallet", addr,
+					"venue", venue, "period", period, "as_of", asOf)
+				return &Detail{Registry: reg, Metrics: dbm, Period: period,
+					DataStatus: DataError, AsOf: &asOf, MetricsSource: "synced"}
+			}
+		}
+		asOf := snap.AsOf.UTC()
+		m := liveSnapshotToPeriodMetrics(snap, venueID, venue, addr, period, displayName, DataError)
+		return &Detail{Registry: reg, Metrics: m, Period: period,
+			DataStatus: DataError, AsOf: &asOf, MetricsSource: "live"}
+	}
+	asOf := snap.AsOf.UTC()
+	m := liveSnapshotToPeriodMetrics(snap, venueID, venue, addr, period, displayName, DataReady)
+	// ALL equity-only (LB missing, portfolio ok): metrics null, still ready.
+	return &Detail{Registry: reg, Metrics: m, Period: period,
+		DataStatus: DataReady, AsOf: &asOf, MetricsSource: "live"}
+}
+
+// dbFallbackAsOf resolves the DB fallback vintage (as_of, else updated_at).
+func dbFallbackAsOf(m *PeriodMetrics) time.Time {
+	if m == nil {
+		return time.Time{}
+	}
+	asOf := m.AsOf
+	if asOf.IsZero() {
+		asOf = m.UpdatedAt
+	}
+	return asOf.UTC()
+}
+
+// dbFallbackPerformance maps the synced fallback into the live performance
+// shape with metrics_source=synced and data_status=error (W3). Equity/series
+// stay empty because the DB read model is only consulted for degradation.
+func (s *Service) dbFallbackPerformance(ctx context.Context, venueID uuid.UUID, addr, period, mode string, seriesOnly bool) *PerformanceDTO {
+	m := s.dbFallbackMetrics(ctx, venueID, addr, period)
+	if m == nil {
+		return nil
+	}
+	if seriesOnly {
+		return &PerformanceDTO{
+			Period: period, Mode: mode, Metrics: nil,
+			Equity: []EquityPointDTO{}, Series: ensureSeries(nil),
+			MetricsSource: "synced",
+		}
+	}
+	return &PerformanceDTO{
+		Period: period, Mode: mode,
+		Metrics: performanceMetricsFromPeriod(m, DataError),
+		Equity:  []EquityPointDTO{}, Series: ensureSeries(nil),
+		MetricsSource: "synced",
+	}
+}
+
+// performanceMetricsFromPeriod maps the DB read model to the live
+// performance metrics shape (M3 shared metrics source; status is caller
+// controlled).
+func performanceMetricsFromPeriod(m *PeriodMetrics, status DataStatus) *PerformanceMetricsDTO {
+	if m == nil {
+		return nil
+	}
+	asOf := dbFallbackAsOf(m)
+	return &PerformanceMetricsDTO{
+		ROI: m.ROI, PnL: m.PnL, WinRate: m.WinRate, Volume: m.Volume,
+		TradeCount: m.TradeCount, ProfitFactor: m.ProfitFactor,
+		MaxDrawdownPct: m.MaxDrawdownPct,
+		LongWins:       m.LongWins, LongCount: m.LongCount,
+		ShortWins: m.ShortWins, ShortCount: m.ShortCount,
+		DataStatus: status, IsPartial: m.IsPartial, MetricsAsOf: &asOf,
+	}
 }
 
 // liveSnapshotToPeriodMetrics converts a live performance snapshot into the

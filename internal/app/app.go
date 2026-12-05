@@ -276,7 +276,29 @@ func New(cfg *config.Config) (*App, error) {
 		// 2s-floor pacer is untouched. TTL 12s cache + single-flight behind
 		// it; graceful degradation on HL error.
 		hlLive = hyperliquid.NewLiveClient("", 12*time.Second, 200*time.Millisecond, 4)
-		traderService.WithOnDemand(hlLive, trader.NewOnDemandCache(trader.LiveCacheTTL))
+		// Global weighted budget (contract hl-rate-budget v1.0 W4): one Budget
+		// shared by sync (background) and live (interactive); disabled keeps
+		// the legacy AdaptivePacer behavior.
+		if cfg.HLBudgetEnforce {
+			weight := cfg.HLBudgetWeightPerMin
+			if weight <= 0 {
+				weight = 900
+			}
+			reserve := cfg.HLInteractiveReserveWeightPerMin
+			if reserve < 0 {
+				reserve = 0
+			}
+			if reserve > weight {
+				reserve = weight
+			}
+			hlBudget := hyperliquid.NewBudget(weight, reserve)
+			hlClient.WithBudget(hlBudget)
+			hlLive.WithBudget(hlBudget)
+		}
+		liveCache := trader.NewOnDemandCache(trader.LiveCacheTTL)
+		traderService.WithOnDemand(hlLive, liveCache).
+			WithCacheConfig(cfg.HLPortfolioCacheTTL, cfg.HLPortfolioCacheMaxStale, cfg.HLCacheMaxWallets).
+			WithDBFallbackMaxAge(cfg.HLDBFallbackMaxAge)
 		appSettingsService.WithPerpDexFetcher(hlLive)
 		traderGroupRepo.WithFundingFetcher(func(ctx context.Context, venueCode, addr string, startMs, endMs int64) ([]hyperliquid.FundingUpdate, error) {
 			return hlLive.FetchUserFunding(ctx, addr, startMs, endMs)
@@ -290,7 +312,10 @@ func New(cfg *config.Config) (*App, error) {
 		userStreamSink := &trader.HyperliquidUserStreamSink{}
 		userStream := hyperliquid.NewUserStream("wss://api.hyperliquid.xyz/ws", userStreamSink)
 		userStream.SetAckTimeout(5 * time.Second)
-		watcherManager = trader.NewWatcherManager(activityHub, hlLive, userStream, 4)
+		userStream.SetMaxSubsPerConn(cfg.HLWSMaxUserSubs)
+		watcherManager = trader.NewWatcherManager(activityHub, hlLive, userStream, 4).
+			WithBootstrapCache(liveCache, cfg.HLBootstrapCacheTTL, cfg.HLCacheMaxWallets).
+			WithUserSubCap(cfg.HLWSMaxUserSubs)
 		watcherManager = watcherManager.WithPositionProvider(func(ctx context.Context, wallet string) (*trader.PositionSnapshotDTO, error) {
 			var dexes []string
 			if appSettingsService != nil {
@@ -320,9 +345,12 @@ func New(cfg *config.Config) (*App, error) {
 		// LIVE (no positions-30s sync, no durable trades writes, no POST
 		// /sync priority lane). Live reads use hlLive (WS-A).
 		traderSyncSvc = trader.NewSyncService(traderRepo,
-			trader.HLFillAdapter{C: hlClient}, venueID, traderSyncOptions()).
+			trader.HLFillAdapter{C: hlClient}, venueID, traderSyncOptions(cfg)).
 			WithPortfolio(trader.HLPortfolioAdapter{C: hlClient}).
 			WithPositions(trader.HLPositionAdapter{C: hlClient}).
+			WithLiveCache(liveCache).
+			WithPortfolioCacheTTL(cfg.HLPortfolioCacheTTL).
+			WithCacheMaxWallets(cfg.HLCacheMaxWallets).
 			WithOnSyncComplete(func(ctx context.Context) { go bucketProjector.Refresh(ctx, venueID) })
 		wsHarvest = trader.NewWSHarvestService(traderRepo, venueID, 500, time.Second)
 		wsStream = hyperliquid.NewTradeStream("", hyperliquid.DefaultMaxCoins,
@@ -342,6 +370,12 @@ func New(cfg *config.Config) (*App, error) {
 	notifyWorker = notify.NewWorker(notifyRepo, notifySender)
 	if watcherManager != nil && notifyDispatcher != nil {
 		watcherManager.AddObserver(func(ev trader.WalletEvent) {
+			notifyDispatcher.Enqueue(ev)
+		})
+	}
+	if notifyDispatcher != nil {
+		// Newly fetched ledger transfers feed the deposit/withdrawal intents.
+		traderService.WithEventObserver(func(ev trader.WalletEvent) {
 			notifyDispatcher.Enqueue(ev)
 		})
 	}
@@ -373,12 +407,6 @@ func New(cfg *config.Config) (*App, error) {
 		log.Warn("realtime fill notifier disabled: missing telegram bot credentials")
 	}
 	realtimeTracker.Enabled = realtimeMatcher != nil
-	if notifyDispatcher != nil {
-		// Newly fetched ledger transfers feed the deposit/withdrawal intents.
-		traderService.WithEventObserver(func(ev trader.WalletEvent) {
-			notifyDispatcher.Enqueue(ev)
-		})
-	}
 
 	// Global search (wallet/market suggestions)
 	searchRepo := search.NewRepository(db.Pool())
@@ -388,6 +416,14 @@ func New(cfg *config.Config) (*App, error) {
 	httpServer := httpserver.New(cfg, log)
 	httpServer.SetupPublicRoutes(healthHandler, instrumentHandler, marketHandler, orderbookHandler, unifiedHandler, authService, authHandler, web3Handler, fundingArbitrageHandler, opportunityHandler, traderHandler, traderGroupHandler, traderFollowHandler, telegramHandler, assetLogoHandler, searchHandler, notificationPrefHandler)
 	httpServer.SetupAdminRoutes(venueHandler, instrumentHandler, marketHandler, orderbookHandler, storageHandler, authService, strategyHandler, riskHandler, executionHandler, reconciliationHandler, traderHandler, appSettingsHandler, assetLogoHandler, realtimeHandler)
+
+	// W1 read policy: sync=1/search are DB-only; live=1 is the explicit
+	// interactive opt-in and must never be used by batch/crawl flows.
+	log.Info("trader read policy",
+		"sync_default", true,
+		"live_flag", "live=1",
+		"batch_paths", "POST /traders/search, GET /traders/:wallet?sync=1, performance?sync=1",
+		"budget_enforce", cfg.HLBudgetEnforce)
 
 	return &App{
 		config:             cfg,
@@ -446,10 +482,27 @@ const (
 )
 
 // traderSyncOptions is the production sync tuning: pooled workers over the
-// shared venue limiter; see trader.DefaultSyncOptions for the rest.
-func traderSyncOptions() trader.SyncOptions {
+// shared venue limiter; see trader.DefaultSyncOptions for the rest. Contract
+// hl-rate-budget v1.0 W5 tiers the first backfill and portfolio cadence.
+func traderSyncOptions(cfg *config.Config) trader.SyncOptions {
 	opts := trader.DefaultSyncOptions()
 	opts.Workers = traderSyncWorkers
+	if cfg == nil {
+		return opts
+	}
+	if cfg.SyncFullLookbackHot > 0 {
+		opts.FullLookbackHot = cfg.SyncFullLookbackHot
+		opts.FullLookback = cfg.SyncFullLookbackHot
+	}
+	if cfg.SyncFullLookbackDefault > 0 {
+		opts.FullLookbackDefault = cfg.SyncFullLookbackDefault
+	}
+	if cfg.SyncPortfolioInterval > 0 {
+		opts.PortfolioInterval = cfg.SyncPortfolioInterval
+	}
+	if cfg.SyncPortfolioColdInterval > 0 {
+		opts.PortfolioColdInterval = cfg.SyncPortfolioColdInterval
+	}
 	return opts
 }
 

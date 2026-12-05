@@ -6,17 +6,23 @@ import (
 	"log"
 	"os"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/qwerty7415963/go_be_arbitrage/internal/hyperliquid"
 )
 
 // SyncOptions tunes the sync engine. Zero values are replaced by
 // DefaultSyncOptions().
 type SyncOptions struct {
-	// FullLookback bounds first-time backfills (ALL period = 365d).
-	FullLookback time.Duration
+	// FullLookback bounds first-time backfills (legacy ALL period = 365d).
+	// FullLookbackHot/FullLookbackDefault tier the first pass by registry
+	// last_trade_at (contract hl-rate-budget v1.0 W5).
+	FullLookback        time.Duration
+	FullLookbackHot     time.Duration
+	FullLookbackDefault time.Duration
 	// PurgeRetention bounds raw fill staging (never retained permanently).
 	// 60d covers day-recompute, incremental overlap and crash replay; daily
 	// rows are the durable record.
@@ -33,8 +39,10 @@ type SyncOptions struct {
 	ColdAfter time.Duration
 	// ColdInterval is the minimum gap between cold-wallet passes.
 	ColdInterval time.Duration
-	// PortfolioInterval is the minimum gap between equity refreshes.
-	PortfolioInterval time.Duration
+	// PortfolioInterval is the minimum gap between equity refreshes for hot
+	// wallets; PortfolioColdInterval applies to cold wallets (W5).
+	PortfolioInterval     time.Duration
+	PortfolioColdInterval time.Duration
 	// WalletEventsIncremental enables incremental wallet event projection.
 	WalletEventsIncremental bool
 	// TradeReconstructIncremental enables incremental trade reconstruction.
@@ -53,6 +61,8 @@ type SyncOptions struct {
 func DefaultSyncOptions() SyncOptions {
 	o := SyncOptions{
 		FullLookback:             365 * 24 * time.Hour,
+		FullLookbackHot:          365 * 24 * time.Hour,
+		FullLookbackDefault:      90 * 24 * time.Hour,
 		PurgeRetention:           60 * 24 * time.Hour,
 		StaleAfter:               24 * time.Hour,
 		LBRefFresh:               24 * time.Hour,
@@ -61,8 +71,29 @@ func DefaultSyncOptions() SyncOptions {
 		ColdAfter:                7 * 24 * time.Hour,
 		ColdInterval:             24 * time.Hour,
 		PortfolioInterval:        24 * time.Hour,
+		PortfolioColdInterval:    72 * time.Hour,
 		IncrementalOverlap:       5 * time.Minute,
 		IncrementalCanaryPercent: 100,
+	}
+	if v := os.Getenv("ARBITRAGE_SYNC_FULL_LOOKBACK_HOT"); v != "" {
+		if d, err := time.ParseDuration(v); err == nil {
+			o.FullLookbackHot = d
+		}
+	}
+	if v := os.Getenv("ARBITRAGE_SYNC_FULL_LOOKBACK_DEFAULT"); v != "" {
+		if d, err := time.ParseDuration(v); err == nil {
+			o.FullLookbackDefault = d
+		}
+	}
+	if v := os.Getenv("ARBITRAGE_SYNC_PORTFOLIO_INTERVAL"); v != "" {
+		if d, err := time.ParseDuration(v); err == nil {
+			o.PortfolioInterval = d
+		}
+	}
+	if v := os.Getenv("ARBITRAGE_SYNC_PORTFOLIO_COLD_INTERVAL"); v != "" {
+		if d, err := time.ParseDuration(v); err == nil {
+			o.PortfolioColdInterval = d
+		}
 	}
 	if v := os.Getenv("ARBITRAGE_WALLET_EVENTS_INCREMENTAL"); v != "" {
 		o.WalletEventsIncremental = v == "true" || v == "1"
@@ -88,6 +119,12 @@ func (o *SyncOptions) withDefaults() SyncOptions {
 	if o.FullLookback > 0 {
 		d.FullLookback = o.FullLookback
 	}
+	if o.FullLookbackHot > 0 {
+		d.FullLookbackHot = o.FullLookbackHot
+	}
+	if o.FullLookbackDefault > 0 {
+		d.FullLookbackDefault = o.FullLookbackDefault
+	}
 	if o.PurgeRetention > 0 {
 		d.PurgeRetention = o.PurgeRetention
 	}
@@ -111,6 +148,9 @@ func (o *SyncOptions) withDefaults() SyncOptions {
 	}
 	if o.PortfolioInterval > 0 {
 		d.PortfolioInterval = o.PortfolioInterval
+	}
+	if o.PortfolioColdInterval > 0 {
+		d.PortfolioColdInterval = o.PortfolioColdInterval
 	}
 	if o.IncrementalCanaryPercent > 0 {
 		d.IncrementalCanaryPercent = o.IncrementalCanaryPercent
@@ -143,20 +183,31 @@ var periodLookbacks = map[string]time.Duration{
 // recompute-based (never blind increments): reruns are identical (BE-020) and
 // crash recovery only replays (BE-033).
 type SyncService struct {
-	repo           *Repository
-	fetch          FillFetcher
-	portfolio      PortfolioFetcher // optional; nil skips equity (V1.1 wiring sets it)
-	positions      PositionFetcher  // optional; nil skips position persistence
-	venueID        uuid.UUID
-	opts           SyncOptions
-	onSyncComplete func(ctx context.Context)
-	logf           func(format string, args ...any)
-	counters       syncCounters
+	repo              *Repository
+	fetch             FillFetcher
+	portfolio         PortfolioFetcher // optional; nil skips equity (V1.1 wiring sets it)
+	positions         PositionFetcher  // optional; nil skips position persistence
+	liveCache         *OnDemandCache   // optional; publishes portfolio for live reuse (W3)
+	portfolioCacheTTL time.Duration    // published entry TTL (HL_PORTFOLIO_CACHE_TTL)
+	cacheMaxWallets   int              // wallet-key bound (HL_CACHE_MAX_WALLETS)
+	venueID           uuid.UUID
+	opts              SyncOptions
+	onSyncComplete    func(ctx context.Context)
+	logf              func(format string, args ...any)
+	counters          syncCounters
+}
+
+// rawPortfolioFetcher is implemented by venue adapters that can expose the
+// raw portfolio windows so a sync pass can warm the live portfolio cache
+// without a second upstream call (contract hl-rate-budget v1.0 W3).
+type rawPortfolioFetcher interface {
+	FetchPortfolioSnapshot(ctx context.Context, address string) (map[string]hyperliquid.PortfolioSeries, error)
 }
 
 func NewSyncService(repo *Repository, fetch FillFetcher, venueID uuid.UUID, opts SyncOptions) *SyncService {
 	return &SyncService{repo: repo, fetch: fetch, venueID: venueID,
-		opts: opts.withDefaults(), logf: log.Printf}
+		opts: opts.withDefaults(), logf: log.Printf,
+		cacheMaxWallets: defaultCacheMaxWallets}
 }
 
 // WithPortfolio enables the equity-curve job (V1.1); nil disables it.
@@ -168,6 +219,32 @@ func (s *SyncService) WithPortfolio(p PortfolioFetcher) *SyncService {
 // WithPositions enables durable position persistence for hot wallets.
 func (s *SyncService) WithPositions(p PositionFetcher) *SyncService {
 	s.positions = p
+	return s
+}
+
+// WithLiveCache attaches the shared on-demand cache; a successful syncEquity
+// publishes "portfolio|venue|wallet" best-effort so live detail/performance
+// reuse the sync fetch (contract hl-rate-budget v1.0 W3).
+func (s *SyncService) WithLiveCache(c *OnDemandCache) *SyncService {
+	s.liveCache = c
+	return s
+}
+
+// WithPortfolioCacheTTL sets the TTL used when a sync pass warms the live
+// portfolio cache (M6; defaults to the cache TTL when unset).
+func (s *SyncService) WithPortfolioCacheTTL(d time.Duration) *SyncService {
+	if d > 0 {
+		s.portfolioCacheTTL = d
+	}
+	return s
+}
+
+// WithCacheMaxWallets bounds wallet-key eviction after a sync publish using
+// the configured HL_CACHE_MAX_WALLETS (R4).
+func (s *SyncService) WithCacheMaxWallets(n int) *SyncService {
+	if n > 0 {
+		s.cacheMaxWallets = n
+	}
 	return s
 }
 
@@ -213,8 +290,14 @@ func (s *SyncService) SyncWallet(ctx context.Context, addr string, now time.Time
 		return err
 	}
 
+	lastTrade := s.registryLastTrade(ctx, addr)
 	full := state.BackfillCompletedAt == nil
 	start := now.Add(-s.opts.FullLookback)
+	if full {
+		// W5: tier the first pass by recent activity; missing last_trade_at
+		// falls back to the default (non-hot) lookback.
+		start = now.Add(-lookbackForTier(lastTrade, now, s.opts))
+	}
 	if !full && state.FillsLastTime != nil {
 		overlap := s.opts.IncrementalOverlap
 		if overlap <= 0 {
@@ -362,22 +445,17 @@ func (s *SyncService) SyncWallet(ctx context.Context, addr string, now time.Time
 		return err
 	}
 
+	hot := tierFor(lastTrade, true, now, s.opts.ColdAfter) == tierHot
+	portfolioInterval := s.opts.PortfolioInterval
+	if !hot {
+		portfolioInterval = s.opts.PortfolioColdInterval
+	}
 	if s.portfolio != nil && (state.LastPortfolioSyncAt == nil ||
-		now.Sub(*state.LastPortfolioSyncAt) >= s.opts.PortfolioInterval) {
+		now.Sub(*state.LastPortfolioSyncAt) >= portfolioInterval) {
 		s.syncEquity(ctx, addr, now)
 	}
 
-	hot := false
-	if state.BackfillCompletedAt != nil {
-		var lastTrade *time.Time
-		_ = s.repo.pool.QueryRow(ctx, `
-			SELECT last_trade_at FROM trader_registry
-			WHERE venue_id = $1 AND wallet_address = $2`,
-			s.venueID, addr).Scan(&lastTrade)
-		tier := tierFor(lastTrade, true, now, s.opts.ColdAfter)
-		hot = tier == tierHot
-	}
-	if hot && s.positions != nil {
+	if positionsSyncEligible(state, hot) && s.positions != nil {
 		snap, err := s.positions.FetchPositions(ctx, addr)
 		if err != nil {
 			s.logf("sync %s: positions fetch failed: %v", addr, err)
@@ -411,10 +489,26 @@ func (s *SyncService) SyncWallet(ctx context.Context, addr string, now time.Time
 // Failures are auxiliary: logged, counted in sync state, never failing the
 // wallet pass (fills metrics are authoritative for readiness).
 func (s *SyncService) syncEquity(ctx context.Context, addr string, now time.Time) {
-	windows, err := s.portfolio.FetchPortfolio(ctx, addr)
-	if err != nil {
-		s.logf("sync %s: portfolio failed: %v", addr, err)
-		return
+	var windows map[string][]EquityPoint
+	var raw map[string]hyperliquid.PortfolioSeries
+	if rp, ok := s.portfolio.(rawPortfolioFetcher); ok {
+		r, err := rp.FetchPortfolioSnapshot(ctx, addr)
+		if err != nil {
+			s.logf("sync %s: portfolio failed: %v", addr, err)
+			return
+		}
+		raw = r
+		windows = equityWindowsFromPortfolio(r)
+	} else {
+		w, err := s.portfolio.FetchPortfolio(ctx, addr)
+		if err != nil {
+			s.logf("sync %s: portfolio failed: %v", addr, err)
+			return
+		}
+		windows = w
+	}
+	if s.liveCache != nil && raw != nil {
+		s.publishPortfolioCache(addr, raw, time.Now().UTC())
 	}
 	var points []EquityPoint
 	for _, w := range []string{"day", "week", "month", "allTime"} {
@@ -441,6 +535,40 @@ func (s *SyncService) syncEquity(ctx context.Context, addr string, now time.Time
 		UPDATE trader_sync_state SET last_portfolio_sync_at = $3, updated_at = NOW()
 		WHERE venue_id = $1 AND wallet_address = $2`,
 		s.venueID, addr, now.UTC())
+}
+
+// equityWindowsFromPortfolio derives the durable equity windows from the raw
+// portfolio payload (base windows only, mirroring HLPortfolioAdapter).
+func equityWindowsFromPortfolio(raw map[string]hyperliquid.PortfolioSeries) map[string][]EquityPoint {
+	out := map[string][]EquityPoint{}
+	for _, window := range []string{"day", "week", "month", "allTime"} {
+		for _, p := range raw[window].AccountValue {
+			v, err := strconv.ParseFloat(strings.TrimSpace(p.Value), 64)
+			if err != nil || p.Time <= 0 {
+				continue
+			}
+			out[window] = append(out[window], EquityPoint{
+				Time: time.UnixMilli(p.Time).UTC(), Value: v,
+			})
+		}
+	}
+	return out
+}
+
+// publishPortfolioCache warms the shared live portfolio entry, skipping when
+// a fresher live entry already exists (W3 best-effort publisher).
+func (s *SyncService) publishPortfolioCache(addr string, raw map[string]hyperliquid.PortfolioSeries, fetchedAt time.Time) {
+	if s.liveCache == nil || raw == nil {
+		return
+	}
+	key := portfolioCacheKey(DefaultVenue, strings.ToLower(strings.TrimSpace(addr)))
+	if s.liveCache.setIfFresher(key, raw, s.portfolioCacheTTL, fetchedAt.UTC()) {
+		maxWallets := s.cacheMaxWallets
+		if maxWallets <= 0 {
+			maxWallets = defaultCacheMaxWallets
+		}
+		evictWalletCachesIfNeeded(s.liveCache, maxWallets)
+	}
 }
 
 // recomputeAffected rebuilds every day touched by this run from full buffer
@@ -699,6 +827,33 @@ func tierFor(lastTrade *time.Time, backfillCompleted bool, now time.Time, coldAf
 		return tierCold
 	}
 	return tierHot
+}
+
+// registryLastTrade reads the registry last_trade_at used for tiering
+// (nil for missing/never-traded wallets).
+func (s *SyncService) registryLastTrade(ctx context.Context, addr string) *time.Time {
+	var lastTrade *time.Time
+	_ = s.repo.pool.QueryRow(ctx, `
+		SELECT last_trade_at FROM trader_registry
+		WHERE venue_id = $1 AND wallet_address = $2`,
+		s.venueID, addr).Scan(&lastTrade)
+	return lastTrade
+}
+
+// positionsSyncEligible preserves the pre-W5 positions gate: positions are
+// fetched only after the first backfill completed and only for hot wallets.
+// The W5 hot computation is used for portfolio cadence, not to widen this.
+func positionsSyncEligible(state *SyncState, hot bool) bool {
+	return state != nil && state.BackfillCompletedAt != nil && hot
+}
+
+// lookbackForTier resolves the first-backfill window (W5): hot wallets keep
+// the full hot lookback; cold/missing keep the shorter default.
+func lookbackForTier(lastTrade *time.Time, now time.Time, opts SyncOptions) time.Duration {
+	if tierFor(lastTrade, true, now, opts.ColdAfter) == tierHot {
+		return opts.FullLookbackHot
+	}
+	return opts.FullLookbackDefault
 }
 
 // fanOut runs fn over items with at most workers goroutines, counting

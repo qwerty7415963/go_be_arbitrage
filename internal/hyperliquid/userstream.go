@@ -38,6 +38,7 @@ type UserStreamStats struct {
 	Messages                  int64
 	SnapshotsIgnored          int64
 	UserFillsSnapshotsIgnored int64
+	UserFillsSnapshotsTaken   int64
 }
 
 type userStreamConn struct {
@@ -66,10 +67,16 @@ type UserStream struct {
 	Handler      any
 	EventHandler any
 
-	mu       sync.Mutex
-	active   map[string]bool
-	conns    []*userStreamConn
-	lastSend time.Time
+	mu            sync.Mutex
+	active        map[string]bool
+	refs          map[string]int // per-address subscription refcount (R2)
+	conns         []*userStreamConn
+	lastSend      time.Time
+	maxSubsPerCon int
+	// sleepFn overrides the reconnect backoff wait (deterministic tests).
+	sleepFn func(context.Context, time.Duration) bool
+
+	snapshotsConsumed atomic.Int64
 
 	pending    map[string]int
 	acks       map[string]chan struct{}
@@ -89,6 +96,7 @@ func NewUserStream(args ...any) *UserStream {
 		Endpoint: DefaultUserStreamURL,
 		Addr:     DefaultUserStreamURL,
 		active:   map[string]bool{},
+		refs:     map[string]int{},
 		pending:  map[string]int{},
 		acks:     map[string]chan struct{}{},
 		errs:     map[string]error{},
@@ -195,6 +203,26 @@ func (us *UserStream) callDial(ctx context.Context) (any, error) {
 	return conn, err
 }
 
+// SetMaxSubsPerConn overrides the per-connection subscription cap
+// (HL_WS_MAX_USER_SUBS). Zero keeps the package default.
+func (us *UserStream) SetMaxSubsPerConn(n int) {
+	if us == nil || n < 0 {
+		return
+	}
+	us.mu.Lock()
+	us.maxSubsPerCon = n
+	us.mu.Unlock()
+}
+
+func (us *UserStream) subsPerConnCap() int {
+	us.mu.Lock()
+	defer us.mu.Unlock()
+	if us.maxSubsPerCon > 0 {
+		return us.maxSubsPerCon
+	}
+	return MaxSubsPerConn
+}
+
 // SetAckTimeout enables subscription ack waiting. Zero disables it (legacy/tests).
 func (us *UserStream) SetAckTimeout(d time.Duration) {
 	us.mu.Lock()
@@ -211,6 +239,9 @@ func (us *UserStream) Subscribe(ctx context.Context, addr string) error {
 	if us.active == nil {
 		us.active = map[string]bool{}
 	}
+	if us.refs == nil {
+		us.refs = map[string]int{}
+	}
 	if us.pending == nil {
 		us.pending = map[string]int{}
 	}
@@ -220,14 +251,22 @@ func (us *UserStream) Subscribe(ctx context.Context, addr string) error {
 	if us.errs == nil {
 		us.errs = map[string]error{}
 	}
-	if us.active[addr] {
+	if us.refs[addr] > 0 {
+		// Duplicate subscribe: count the owner, but only the first ref owns
+		// the connection/frames (R2).
+		us.refs[addr]++
 		us.mu.Unlock()
 		return nil
+	}
+	us.refs[addr] = 1
+	capPerConn := us.maxSubsPerCon
+	if capPerConn <= 0 {
+		capPerConn = MaxSubsPerConn
 	}
 	var conn *userStreamConn
 	for _, c := range us.conns {
 		c.mu.Lock()
-		if len(c.subs) < MaxSubsPerConn {
+		if len(c.subs) < capPerConn {
 			conn = c
 		}
 		c.mu.Unlock()
@@ -238,6 +277,11 @@ func (us *UserStream) Subscribe(ctx context.Context, addr string) error {
 	if conn == nil {
 		raw, err := us.callDial(ctx)
 		if err != nil {
+			if us.refs[addr] > 1 {
+				us.refs[addr]--
+			} else {
+				delete(us.refs, addr)
+			}
 			us.mu.Unlock()
 			return err
 		}
@@ -293,6 +337,20 @@ func (us *UserStream) Subscribe(ctx context.Context, addr string) error {
 func (us *UserStream) Unsubscribe(addr string) error {
 	addr = strings.ToLower(strings.TrimSpace(addr))
 	us.mu.Lock()
+	if us.refs == nil {
+		us.refs = map[string]int{}
+	}
+	refs := us.refs[addr]
+	if refs <= 0 {
+		us.mu.Unlock()
+		return nil
+	}
+	if refs > 1 {
+		us.refs[addr] = refs - 1
+		us.mu.Unlock()
+		return nil
+	}
+	delete(us.refs, addr)
 	if !us.active[addr] {
 		us.mu.Unlock()
 		return nil
@@ -406,6 +464,14 @@ func (us *UserStream) handleDrop(ctx context.Context, dead *userStreamConn) {
 	go us.reconnect(ctx, addrs)
 }
 
+// wait sleeps for the reconnect backoff (overrideable in tests).
+func (us *UserStream) wait(ctx context.Context, d time.Duration) bool {
+	if us.sleepFn != nil {
+		return us.sleepFn(ctx, d)
+	}
+	return sleepCtx(ctx, d)
+}
+
 func (us *UserStream) reconnect(ctx context.Context, addrs []string) {
 	backoff := time.Second
 	for {
@@ -430,31 +496,97 @@ func (us *UserStream) reconnect(ctx context.Context, addrs []string) {
 		if backoff > 0 {
 			jitter = time.Duration(rand.Int63n(int64(backoff/4) + 1))
 		}
-		if !sleepCtx(ctx, backoff+jitter) {
+		if !us.wait(ctx, backoff+jitter) {
+			return
+		}
+		// H5: the active set may have changed during backoff; re-read it
+		// before dialing/re-subscribing a stale snapshot of subscriptions.
+		us.mu.Lock()
+		kept := toSub[:0]
+		for _, a := range toSub {
+			if us.active[a] {
+				kept = append(kept, a)
+			}
+		}
+		toSub = append([]string(nil), kept...)
+		us.mu.Unlock()
+		if len(toSub) == 0 {
 			return
 		}
 
-		raw, err := us.callDial(ctx)
-		if err != nil {
+		capPerConn := us.subsPerConnCap()
+		var created []*userStreamConn
+		failed := false
+		for start := 0; start < len(toSub); start += capPerConn {
+			end := start + capPerConn
+			if end > len(toSub) {
+				end = len(toSub)
+			}
+			raw, err := us.callDial(ctx)
+			if err != nil {
+				failed = true
+				break
+			}
+			conn := &userStreamConn{stream: us, conn: raw, subs: map[string]bool{}, done: make(chan struct{})}
+			for _, a := range toSub[start:end] {
+				conn.subs[a] = true
+			}
+			created = append(created, conn)
+		}
+		if failed {
+			for _, c := range created {
+				connClose(c.conn)
+			}
 			us.reconnects.Add(1)
 			backoff = nextBackoff(backoff)
 			continue
 		}
-		conn := &userStreamConn{stream: us, conn: raw, subs: map[string]bool{}, done: make(chan struct{})}
 		us.mu.Lock()
-		us.conns = append(us.conns, conn)
-		for _, a := range toSub {
-			conn.subs[a] = true
-			us.pending[a] = 2
-			if us.acks[a] == nil {
-				us.acks[a] = make(chan struct{}, 1)
+		liveConns := created[:0]
+		for _, conn := range created {
+			for a := range conn.subs {
+				if !us.active[a] {
+					delete(conn.subs, a)
+				}
 			}
-			delete(us.errs, a)
+			if len(conn.subs) == 0 {
+				connClose(conn.conn)
+				continue
+			}
+			liveConns = append(liveConns, conn)
+		}
+		if len(liveConns) == 0 {
+			us.mu.Unlock()
+			return
+		}
+		created = liveConns
+		for _, conn := range created {
+			us.conns = append(us.conns, conn)
+			for a := range conn.subs {
+				us.pending[a] = 2
+				if us.acks[a] == nil {
+					us.acks[a] = make(chan struct{}, 1)
+				}
+				delete(us.errs, a)
+			}
 		}
 		us.mu.Unlock()
-		go us.readLoop(ctx, conn)
-		for _, a := range toSub {
-			us.sendSubscribe(conn, a)
+		for _, conn := range created {
+			go us.readLoop(ctx, conn)
+			conn.mu.Lock()
+			subs := make([]string, 0, len(conn.subs))
+			for a := range conn.subs {
+				subs = append(subs, a)
+			}
+			conn.mu.Unlock()
+			for _, a := range subs {
+				us.mu.Lock()
+				active := us.active[a]
+				us.mu.Unlock()
+				if active {
+					us.sendSubscribe(conn, a)
+				}
+			}
 		}
 		us.reconnects.Add(1)
 		return
@@ -535,11 +667,6 @@ func (us *UserStream) dispatch(raw []byte, conn *userStreamConn) {
 		if err := json.Unmarshal(env.Data, &msg); err != nil {
 			return
 		}
-		if msg.IsSnapshot != nil && *msg.IsSnapshot {
-			us.snapshotsIgnored.Add(1)
-			log.Printf("hyperliquid: userfills_snapshots_ignored fills=%d", len(msg.Fills))
-			return
-		}
 		addr := msg.User
 		if addr == "" {
 			conn.mu.Lock()
@@ -551,6 +678,17 @@ func (us *UserStream) dispatch(raw []byte, conn *userStreamConn) {
 			conn.mu.Unlock()
 		}
 		addr = strings.ToLower(strings.TrimSpace(addr))
+		if msg.IsSnapshot != nil && *msg.IsSnapshot {
+			// W6: seed the wallet activity buffer from the subscribe snapshot
+			// (bounded downstream) instead of ignoring it.
+			if us.callSinkSnapshot(addr, msg.Fills) {
+				us.snapshotsConsumed.Add(1)
+				return
+			}
+			us.snapshotsIgnored.Add(1)
+			log.Printf("hyperliquid: userfills_snapshots_ignored fills=%d", len(msg.Fills))
+			return
+		}
 		for _, f := range msg.Fills {
 			us.callSinkFill(addr, f)
 		}
@@ -601,6 +739,20 @@ func (us *UserStream) callSinkFill(addr string, fill Fill) {
 	}
 }
 
+// callSinkSnapshot delivers the userFills subscribe snapshot to a sink that
+// supports OnUserFillsSnapshot (W6). Returns false when unsupported.
+func (us *UserStream) callSinkSnapshot(addr string, fills []Fill) bool {
+	sink := us.sink()
+	if sink == nil {
+		return false
+	}
+	if s, ok := sink.(interface{ OnUserFillsSnapshot(string, []Fill) }); ok {
+		s.OnUserFillsSnapshot(addr, fills)
+		return true
+	}
+	return false
+}
+
 func (us *UserStream) callSinkOrder(addr string, upd WsOrderUpdate) {
 	sink := us.sink()
 	if sink == nil {
@@ -649,6 +801,7 @@ func (us *UserStream) Stats() UserStreamStats {
 		Messages:                  us.frames.Load(),
 		SnapshotsIgnored:          us.snapshotsIgnored.Load(),
 		UserFillsSnapshotsIgnored: us.snapshotsIgnored.Load(),
+		UserFillsSnapshotsTaken:   us.snapshotsConsumed.Load(),
 	}
 }
 

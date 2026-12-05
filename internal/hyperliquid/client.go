@@ -7,7 +7,9 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"log/slog"
 	"net/http"
+	"sync/atomic"
 	"time"
 )
 
@@ -63,6 +65,68 @@ type Client struct {
 	http         *http.Client
 	minInterval  time.Duration
 	pacer        *AdaptivePacer
+	// Global weighted budget (contract hl-rate-budget v1.0 W4). Nil keeps the
+	// legacy AdaptivePacer-only behavior (HL_BUDGET_ENFORCE=false).
+	budget       *Budget
+	priority     Priority
+	retryAfterNs atomic.Int64
+}
+
+// WithBudget wires the shared weighted budget (nil = pacer-only behavior).
+func (c *Client) WithBudget(b *Budget) *Client {
+	c.budget = b
+	return c
+}
+
+// WithPriority sets the budget class for this client's calls.
+func (c *Client) WithPriority(p Priority) *Client {
+	c.priority = p
+	return c
+}
+
+// acquire waits for admission: budget when enforced, else the adaptive pacer
+// (exact pre-budget behavior).
+func (c *Client) acquire(ctx context.Context, weight int) error {
+	if c.budget != nil {
+		return c.budget.Acquire(ctx, weight, c.priority)
+	}
+	return c.pacer.Wait(ctx)
+}
+
+// acquireOptional counts toward the budget when enforced but preserves the
+// legacy unpaced behavior when the budget is disabled (calls that never used
+// the adaptive pacer before W4).
+func (c *Client) acquireOptional(ctx context.Context, weight int) error {
+	if c.budget == nil {
+		return nil
+	}
+	return c.budget.Acquire(ctx, weight, c.priority)
+}
+
+// lastRetryAfter reports the most recent 429 Retry-After duration.
+func (c *Client) lastRetryAfter() time.Duration {
+	return time.Duration(c.retryAfterNs.Load())
+}
+
+// noteResp records status side effects including the 429 Retry-After header
+// (global pause when a budget is wired).
+func (c *Client) noteResp(resp *http.Response) {
+	if resp == nil {
+		return
+	}
+	c.noteStatus(resp.StatusCode)
+	if resp.StatusCode == http.StatusTooManyRequests {
+		d := ParseRetryAfter(resp.Header.Get("Retry-After"), time.Now())
+		c.retryAfterNs.Store(int64(d))
+		if c.budget != nil {
+			c.budget.Report429(d)
+		}
+		path := ""
+		if resp.Request != nil && resp.Request.URL != nil {
+			path = resp.Request.URL.Path
+		}
+		slog.Warn("hyperliquid 429", "path", path, "priority", c.priority.String(), "retry_after_s", d.Seconds())
+	}
 }
 
 func NewClient(baseURL string, timeout, minInterval time.Duration, maxBackoff ...time.Duration) *Client {
@@ -93,7 +157,8 @@ type fillsByTimeRequest struct {
 // FetchWindow performs one userFillsByTime call for [startMs, endMs]
 // (inclusive). Rows arrive newest-first.
 func (c *Client) FetchWindow(ctx context.Context, address string, startMs, endMs int64) ([]Fill, error) {
-	if err := c.pacer.Wait(ctx); err != nil {
+	// Address-based /info call = weight 2 (contract §8 W4).
+	if err := c.acquire(ctx, 2); err != nil {
 		return nil, err
 	}
 
@@ -125,10 +190,10 @@ func (c *Client) FetchWindow(ctx context.Context, address string, startMs, endMs
 		return nil, fmt.Errorf("hyperliquid read: %w", err)
 	}
 	if resp.StatusCode != http.StatusOK {
-		c.noteStatus(resp.StatusCode)
+		c.noteResp(resp)
 		return nil, fmt.Errorf("hyperliquid info: status %d: %s", resp.StatusCode, truncate(raw, 300))
 	}
-	c.noteStatus(resp.StatusCode)
+	c.noteResp(resp)
 
 	var fills []Fill
 	if err := json.Unmarshal(raw, &fills); err != nil {

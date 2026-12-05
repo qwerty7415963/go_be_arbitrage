@@ -3,7 +3,9 @@ package hyperliquid
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -320,5 +322,113 @@ func (a *usSinkAdapter) OnOrder(addr string, upd WsOrderUpdate) {
 	select {
 	case a.orders <- upd:
 	default:
+	}
+}
+
+// TestUserStream_ReconnectSkipsUnsubscribedDuringBackoff (H5): re-read the
+// active set after the backoff sleep so an unsubscribe during the wait is not
+// re-subscribed by a stale snapshot.
+func TestUserStream_ReconnectSkipsUnsubscribedDuringBackoff(t *testing.T) {
+	conn := newFakeUSConn()
+	var dials atomic.Int64
+	dial := func(_ context.Context, _ string) (*fakeUSConn, error) {
+		dials.Add(1)
+		return conn, nil
+	}
+	us := NewUserStream("wss://example/ws", dial)
+	sleeping := make(chan struct{})
+	release := make(chan struct{})
+	var once sync.Once
+	us.sleepFn = func(ctx context.Context, _ time.Duration) bool {
+		once.Do(func() { close(sleeping) })
+		select {
+		case <-release:
+			return true
+		case <-ctx.Done():
+			return false
+		}
+	}
+	ctx := context.Background()
+	if err := us.Subscribe(ctx, "0xabc"); err != nil {
+		t.Fatalf("subscribe: %v", err)
+	}
+	if got := dials.Load(); got != 1 {
+		t.Fatalf("initial dials = %d", got)
+	}
+
+	// Force a reconnect (upstream drop) and unsubscribe while it backs off.
+	conn.errCh <- io.EOF
+	select {
+	case <-sleeping:
+	case <-time.After(2 * time.Second):
+		t.Fatal("reconnect did not enter backoff")
+	}
+	if err := us.Unsubscribe("0xabc"); err != nil {
+		t.Fatalf("unsubscribe: %v", err)
+	}
+	close(release)
+	time.Sleep(150 * time.Millisecond)
+	if got := dials.Load(); got != 1 {
+		t.Fatalf("unsubscribed wallet must not be re-dialed, dials=%d", got)
+	}
+	us.mu.Lock()
+	_, active := us.active["0xabc"]
+	us.mu.Unlock()
+	if active {
+		t.Fatal("wallet must stay unsubscribed")
+	}
+}
+
+// TestUserStream_RefcountedSubscribeUnsubscribe (R2): duplicate owners keep
+// the address active; only the final unsubscribe writes the wire unsubscribe
+// and closes the connection.
+func TestUserStream_RefcountedSubscribeUnsubscribe(t *testing.T) {
+	conn := newFakeUSConn()
+	us := NewUserStream("wss://example/ws",
+		func(_ context.Context, _ string) (*fakeUSConn, error) { return conn, nil })
+	ctx := context.Background()
+	if err := us.Subscribe(ctx, "0xabc"); err != nil {
+		t.Fatalf("first subscribe: %v", err)
+	}
+	if err := us.Subscribe(ctx, "0xabc"); err != nil {
+		t.Fatalf("duplicate subscribe: %v", err)
+	}
+	if got := us.Stats().ActiveSubscriptions; got != 1 {
+		t.Fatalf("active subscriptions = %d, want 1", got)
+	}
+	conn.mu.Lock()
+	frames := len(conn.written)
+	conn.mu.Unlock()
+	if frames != 2 {
+		t.Fatalf("duplicate subscribe must not write frames, got %d", frames)
+	}
+	if err := us.Unsubscribe("0xabc"); err != nil {
+		t.Fatalf("first unsubscribe: %v", err)
+	}
+	conn.mu.Lock()
+	closed := conn.closed
+	frames = len(conn.written)
+	conn.mu.Unlock()
+	if closed || frames != 2 {
+		t.Fatalf("nested unsubscribe must keep the sub: closed=%v frames=%d", closed, frames)
+	}
+	if got := us.Stats().ActiveSubscriptions; got != 1 {
+		t.Fatalf("active subscriptions after nested unsub = %d", got)
+	}
+	if err := us.Unsubscribe("0xabc"); err != nil {
+		t.Fatalf("final unsubscribe: %v", err)
+	}
+	conn.mu.Lock()
+	closed = conn.closed
+	conn.mu.Unlock()
+	if !closed {
+		t.Fatal("final unsubscribe must close the connection")
+	}
+	if got := us.Stats().ActiveSubscriptions; got != 0 {
+		t.Fatalf("active subscriptions after final unsub = %d", got)
+	}
+	// Idempotent extra unsubscribe.
+	if err := us.Unsubscribe("0xabc"); err != nil {
+		t.Fatalf("idempotent unsubscribe: %v", err)
 	}
 }

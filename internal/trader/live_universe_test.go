@@ -23,6 +23,7 @@ type countingUniverseFake struct {
 	fillsErr       error
 	funding        []hyperliquid.FundingUpdate
 	portfolio      map[string]hyperliquid.PortfolioSeries
+	portfolioErr   error
 	delay          time.Duration
 }
 
@@ -75,6 +76,12 @@ func (f *countingUniverseFake) FetchUserFunding(_ context.Context, _ string, _, 
 
 func (f *countingUniverseFake) FetchPortfolio(_ context.Context, _ string) (map[string]hyperliquid.PortfolioSeries, error) {
 	f.portfolioCalls.Add(1)
+	if f.delay > 0 {
+		time.Sleep(f.delay)
+	}
+	if f.portfolioErr != nil {
+		return nil, f.portfolioErr
+	}
 	if f.portfolio == nil {
 		return map[string]hyperliquid.PortfolioSeries{}, nil
 	}

@@ -178,6 +178,84 @@ func TestValidate_RealtimeAlwaysOn(t *testing.T) {
 	}
 }
 
+// TestLoad_HLRateBudgetDefaults: contract §4 defaults are applied and safe.
+func TestLoad_HLRateBudgetDefaults(t *testing.T) {
+	os.Setenv("ARBITRAGE_JWT_SECRET", "0123456789abcdef0123456789abcdef")
+	defer os.Unsetenv("ARBITRAGE_JWT_SECRET")
+	for _, k := range []string{
+		"HL_BUDGET_ENFORCE", "HL_BUDGET_WEIGHT_PER_MIN", "HL_INTERACTIVE_RESERVE_WEIGHT_PER_MIN",
+		"HL_PORTFOLIO_CACHE_TTL", "HL_PORTFOLIO_CACHE_MAX_STALE", "HL_CACHE_MAX_WALLETS",
+		"HL_BOOTSTRAP_CACHE_TTL", "HL_WS_MAX_USER_SUBS", "HL_DB_FALLBACK_MAX_AGE",
+		"ARBITRAGE_SYNC_FULL_LOOKBACK_HOT", "ARBITRAGE_SYNC_FULL_LOOKBACK_DEFAULT",
+		"ARBITRAGE_SYNC_PORTFOLIO_INTERVAL", "ARBITRAGE_SYNC_PORTFOLIO_COLD_INTERVAL",
+	} {
+		os.Unsetenv(k)
+		defer os.Unsetenv(k)
+	}
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	if !cfg.HLBudgetEnforce || cfg.HLBudgetWeightPerMin != 900 || cfg.HLInteractiveReserveWeightPerMin != 300 {
+		t.Fatalf("budget defaults: %+v", cfg)
+	}
+	if cfg.HLPortfolioCacheTTL != time.Minute || cfg.HLPortfolioCacheMaxStale != 5*time.Minute {
+		t.Fatalf("cache defaults: %v/%v", cfg.HLPortfolioCacheTTL, cfg.HLPortfolioCacheMaxStale)
+	}
+	if cfg.HLCacheMaxWallets != 1024 || cfg.HLBootstrapCacheTTL != time.Minute || cfg.HLWSMaxUserSubs != 50 {
+		t.Fatalf("bounds defaults: %+v", cfg)
+	}
+	if cfg.HLDBFallbackMaxAge != 24*time.Hour {
+		t.Fatalf("db fallback default: %v", cfg.HLDBFallbackMaxAge)
+	}
+	if cfg.SyncFullLookbackHot != 8760*time.Hour || cfg.SyncFullLookbackDefault != 2160*time.Hour {
+		t.Fatalf("lookback defaults: %v/%v", cfg.SyncFullLookbackHot, cfg.SyncFullLookbackDefault)
+	}
+	if cfg.SyncPortfolioInterval != 24*time.Hour || cfg.SyncPortfolioColdInterval != 72*time.Hour {
+		t.Fatalf("portfolio cadence defaults: %v/%v", cfg.SyncPortfolioInterval, cfg.SyncPortfolioColdInterval)
+	}
+}
+
+// TestLoad_HLRateBudgetInvalidFallsBack: out-of-range/invalid values use
+// defaults (never crash), and the reserve cannot exceed the total budget.
+func TestLoad_HLRateBudgetInvalidFallsBack(t *testing.T) {
+	os.Setenv("ARBITRAGE_JWT_SECRET", "0123456789abcdef0123456789abcdef")
+	os.Setenv("HL_BUDGET_WEIGHT_PER_MIN", "100")
+	os.Setenv("HL_INTERACTIVE_RESERVE_WEIGHT_PER_MIN", "900")
+	os.Setenv("HL_PORTFOLIO_CACHE_TTL", "300s")
+	os.Setenv("HL_PORTFOLIO_CACHE_MAX_STALE", "10s")
+	os.Setenv("HL_CACHE_MAX_WALLETS", "5")
+	os.Setenv("HL_DB_FALLBACK_MAX_AGE", "bogus")
+	defer func() {
+		for _, k := range []string{
+			"ARBITRAGE_JWT_SECRET", "HL_BUDGET_WEIGHT_PER_MIN",
+			"HL_INTERACTIVE_RESERVE_WEIGHT_PER_MIN", "HL_PORTFOLIO_CACHE_TTL",
+			"HL_PORTFOLIO_CACHE_MAX_STALE", "HL_CACHE_MAX_WALLETS", "HL_DB_FALLBACK_MAX_AGE",
+		} {
+			os.Unsetenv(k)
+		}
+	}()
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	if cfg.HLBudgetWeightPerMin != 100 {
+		t.Fatalf("valid total must be kept: %d", cfg.HLBudgetWeightPerMin)
+	}
+	if cfg.HLInteractiveReserveWeightPerMin != 100 {
+		t.Fatalf("reserve must clamp to total: %d", cfg.HLInteractiveReserveWeightPerMin)
+	}
+	if cfg.HLPortfolioCacheMaxStale < cfg.HLPortfolioCacheTTL {
+		t.Fatalf("max stale must be >= ttl: %v < %v", cfg.HLPortfolioCacheMaxStale, cfg.HLPortfolioCacheTTL)
+	}
+	if cfg.HLCacheMaxWallets != 1024 {
+		t.Fatalf("invalid wallets must default: %d", cfg.HLCacheMaxWallets)
+	}
+	if cfg.HLDBFallbackMaxAge != 24*time.Hour {
+		t.Fatalf("invalid max age must default: %v", cfg.HLDBFallbackMaxAge)
+	}
+}
+
 func TestDSN(t *testing.T) {
 	cfg := &Config{
 		Database: DatabaseConfig{

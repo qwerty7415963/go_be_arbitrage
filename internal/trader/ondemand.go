@@ -91,13 +91,63 @@ func (c *OnDemandCache) get(key string) (any, bool, bool) {
 }
 
 func (c *OnDemandCache) set(key string, data any) {
+	c.setWithTTL(key, data, 0)
+}
+
+// setWithTTL stores an entry with a per-key TTL. ttl <= 0 uses the cache-
+// wide TTL (same as set).
+func (c *OnDemandCache) setWithTTL(key string, data any, ttl time.Duration) {
 	if c == nil {
 		return
+	}
+	if ttl <= 0 {
+		ttl = c.ttl
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	now := time.Now()
-	c.m[key] = cacheItem{data: data, expiresAt: now.Add(c.ttl), fetchedAt: now}
+	c.m[key] = cacheItem{data: data, expiresAt: now.Add(ttl), fetchedAt: now}
+}
+
+// getEntry returns the stored entry including fetchedAt/expiresAt so callers
+// can implement stale-while-revalidate without extending the TTL.
+func (c *OnDemandCache) getEntry(key string) (cacheItem, bool) {
+	if c == nil {
+		return cacheItem{}, false
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	it, ok := c.m[key]
+	return it, ok
+}
+
+// setIfFresher stores data only when the key has no entry or the existing
+// entry is older than fetchedAt (best-effort cache warming: never replaces a
+// fresher live value with an older published one). It reports whether the
+// entry was written.
+func (c *OnDemandCache) setIfFresher(key string, data any, ttl time.Duration, fetchedAt time.Time) bool {
+	if c == nil {
+		return false
+	}
+	if ttl <= 0 {
+		ttl = c.ttl
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if it, ok := c.m[key]; ok && !it.fetchedAt.Before(fetchedAt) {
+		return false
+	}
+	c.m[key] = cacheItem{data: data, expiresAt: fetchedAt.Add(ttl), fetchedAt: fetchedAt}
+	return true
+}
+
+// fetchOutcome is the single-flight payload. fromCache marks the inner
+// re-check hit without comparing arbitrary values (slices are not comparable),
+// and skipCache lets callers refuse to retain degraded results (M4).
+type fetchOutcome struct {
+	val       any
+	fromCache bool
+	skipCache bool
 }
 
 // GetOrFetch returns the fresh cached value when present, else coalesces
@@ -106,28 +156,50 @@ func (c *OnDemandCache) set(key string, data any) {
 // result was shared with another caller. Errors are NOT cached: callers fall
 // back to stale entries via get (graceful degradation).
 func (c *OnDemandCache) GetOrFetch(key string, fetch func() (any, error)) (val any, freshHit bool, shared bool, err error) {
+	return c.getOrFetch(key, fetch, nil)
+}
+
+// GetOrFetchCacheable is GetOrFetch with an extra predicate: when cacheable
+// reports false the fetched value is served to this burst but NOT stored, so
+// degraded snapshots cannot poison the TTL cache (contract hl-rate-budget
+// v1.0 M4).
+func (c *OnDemandCache) GetOrFetchCacheable(key string, fetch func() (any, error), cacheable func(any) bool) (val any, freshHit bool, shared bool, err error) {
+	return c.getOrFetch(key, fetch, cacheable)
+}
+
+func (c *OnDemandCache) getOrFetch(key string, fetch func() (any, error), cacheable func(any) bool) (val any, freshHit bool, shared bool, err error) {
 	if c == nil {
 		return fetchSingle(fetch)
 	}
 	if data, fresh, found := c.get(key); found && fresh {
 		return data, true, false, nil
 	}
-	v, err, shared := c.sf.Do(key, func() (any, error) {
+	res, err, shared := c.sf.Do(key, func() (any, error) {
 		if data, fresh, found := c.get(key); found && fresh {
-			return data, nil
+			return fetchOutcome{val: data, fromCache: true}, nil
 		}
-		return fetch()
+		v, ferr := fetch()
+		if ferr != nil {
+			return nil, ferr
+		}
+		return fetchOutcome{val: v, skipCache: cacheable != nil && !cacheable(v)}, nil
 	})
 	if err != nil {
 		return nil, false, shared, err
 	}
-	// If the single-flight winner returned a fresh-cached value (inner
-	// re-check hit), do not extend its TTL.
-	if data, fresh, found := c.get(key); found && fresh && data == v {
-		return v, false, shared, nil
+	out, ok := res.(fetchOutcome)
+	if !ok {
+		// A foreign single-flight winner (e.g. watcher.bootstrapValue) owns
+		// its own caching; serve its raw value without re-setting (R1).
+		return res, false, shared, nil
 	}
-	c.set(key, v)
-	return v, false, shared, nil
+	if out.fromCache {
+		return out.val, false, shared, nil
+	}
+	if !out.skipCache {
+		c.set(key, out.val)
+	}
+	return out.val, false, shared, nil
 }
 
 func fetchSingle(fetch func() (any, error)) (any, bool, bool, error) {

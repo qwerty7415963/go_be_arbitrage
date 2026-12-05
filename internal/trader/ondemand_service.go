@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"strconv"
 	"strings"
 	"sync"
@@ -655,7 +656,6 @@ func (s *Service) Transfers(ctx context.Context, venueCode, rawAddr string, days
 		} else {
 			all = []TransferDTO{}
 		}
-	}
 		if !freshHit {
 			// Newly ingested transfers: emit deposit/withdrawal wallet events
 			// for the notify pipeline (dedup handles repeats).
@@ -671,6 +671,7 @@ func (s *Service) Transfers(ctx context.Context, venueCode, rawAddr string, days
 				})
 			}
 		}
+	}
 	fp := transfersFingerprint(venueID, addr, days)
 	var afterTime *time.Time
 	var afterHash string
@@ -870,9 +871,9 @@ func (s *Service) Performance(ctx context.Context, venueCode, rawAddr, period,
 		key = "performance-live|" + venue + "|" + addr + "|series|" + mode
 	}
 	now := time.Now().UTC()
-	val, _, _, fetchErr := s.cache.GetOrFetch(key, func() (any, error) {
+	val, _, _, fetchErr := s.cache.GetOrFetchCacheable(key, func() (any, error) {
 		return fetchLivePerformance(ctx, s, venueID, addr, venue, period, mode, seriesOnly, now)
-	})
+	}, liveSnapshotCacheable)
 	if fetchErr != nil {
 		if stale, _, found := s.cache.get(key); found {
 			if snap, ok := stale.(*LivePerformanceSnapshot); ok && snap != nil {
@@ -893,6 +894,12 @@ func (s *Service) Performance(ctx context.Context, venueCode, rawAddr, period,
 				return &PerformanceDTO{Period: period, Mode: mode, Metrics: cpy.Metrics, Equity: cpy.Equity, Series: ensureSeries(cpy.Series)}, nil
 			}
 		}
+		// W3: no live cache → synced read model within the fallback age.
+		if dto := s.dbFallbackPerformance(ctx, venueID, addr, period, mode, seriesOnly); dto != nil {
+			slog.Warn("live performance db fallback", "wallet", addr, "venue", venue,
+				"period", period, "mode", mode, "series_only", seriesOnly)
+			return dto, nil
+		}
 		if seriesOnly {
 			return &PerformanceDTO{
 				Period:  period,
@@ -912,6 +919,12 @@ func (s *Service) Performance(ctx context.Context, venueCode, rawAddr, period,
 	}
 	snap, ok := val.(*LivePerformanceSnapshot)
 	if !ok || snap == nil {
+		// W3: nothing live is usable -> synced read model.
+		if dto := s.dbFallbackPerformance(ctx, venueID, addr, period, mode, seriesOnly); dto != nil {
+			slog.Warn("live performance db fallback (empty live snapshot)", "wallet", addr,
+				"venue", venue, "period", period, "mode", mode, "series_only", seriesOnly)
+			return dto, nil
+		}
 		if seriesOnly {
 			return &PerformanceDTO{
 				Period:  period,
@@ -930,7 +943,58 @@ func (s *Service) Performance(ctx context.Context, venueCode, rawAddr, period,
 		}, nil
 	}
 	if seriesOnly {
+		if !hasUsableLiveSeries(snap) {
+			if dto := s.dbFallbackPerformance(ctx, venueID, addr, period, mode, true); dto != nil {
+				slog.Warn("live performance db fallback (no live series)", "wallet", addr,
+					"venue", venue, "period", period, "mode", mode, "series_only", true)
+				return dto, nil
+			}
+		}
 		return &PerformanceDTO{Period: period, Mode: mode, Metrics: nil, Equity: []EquityPointDTO{}, Series: ensureSeries(snap.Series)}, nil
+	}
+	usableSeries := hasUsableLiveSeries(snap)
+	// Degraded non-nil metrics: prefer fresh DB metrics while keeping any
+	// usable live equity/series (M3); without DB fallback mark metrics error
+	// (W3). Nil metrics is the ALL equity-only success path and stays ready
+	// when the snapshot carries usable series (H1).
+	if !liveMetricsUsable(snap) {
+		if usableSeries {
+			if dbm := s.dbFallbackMetrics(ctx, venueID, addr, period); dbm != nil {
+				slog.Warn("live performance metrics fallback (live series kept)", "wallet", addr,
+					"venue", venue, "period", period, "mode", mode)
+				equity := snap.Equity
+				if equity == nil {
+					equity = []EquityPointDTO{}
+				}
+				status := dbm.DataStatus
+				if status == "" {
+					status = DataReady
+				}
+				return &PerformanceDTO{
+					Period: period, Mode: mode,
+					Metrics: performanceMetricsFromPeriod(dbm, status),
+					Equity:  equity, Series: ensureSeries(snap.Series),
+					MetricsSource: "synced",
+				}, nil
+			}
+		} else if dto := s.dbFallbackPerformance(ctx, venueID, addr, period, mode, false); dto != nil {
+			slog.Warn("live performance db fallback (degraded live metrics)", "wallet", addr,
+				"venue", venue, "period", period, "mode", mode, "series_only", false)
+			return dto, nil
+		}
+		metrics := snap.Metrics
+		if metrics == nil {
+			metrics = &PerformanceMetricsDTO{DataStatus: DataError, IsPartial: true}
+		} else if metrics.DataStatus != DataError {
+			cpy := *metrics
+			cpy.DataStatus = DataError
+			metrics = &cpy
+		}
+		equity := snap.Equity
+		if equity == nil {
+			equity = []EquityPointDTO{}
+		}
+		return &PerformanceDTO{Period: period, Mode: mode, Metrics: metrics, Equity: equity, Series: ensureSeries(snap.Series)}, nil
 	}
 	equity := snap.Equity
 	if equity == nil {

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"log/slog"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -36,8 +37,8 @@ const (
 	EvtOrderUpdated      = "wallet.order.updated"
 	EvtOrderCreated      = "wallet.order.created"
 	EvtActivityCreated   = "wallet.activity.created"
-	EvtStateUpdated      = "wallet.state.updated"
 	EvtTransferCreated   = "wallet.transfer.created"
+	EvtStateUpdated      = "wallet.state.updated"
 	EvtConnectionUpdated = "wallet.connection.updated"
 )
 
@@ -125,6 +126,8 @@ type WalletWatcher struct {
 	// upstreamSubscribeCalls counts Subscribe calls for this watcher
 	// (conformance: exactly 1 per watcher lifetime regardless of subs).
 	upstreamSubscribeCalls int
+	upstreamUserSubscribed bool
+	tornDown               bool
 	stopCh                 chan struct{}
 
 	// Position refresh machinery (contract v2.3).
@@ -172,6 +175,19 @@ type WatcherManager struct {
 
 	// priority wallets use user-specific WS feeds; all others use public path.
 	priority map[string]bool
+
+	// W6: user-specific subscription cap across watchers (priority exempt).
+	userSubCap int
+	userSubs   int
+	// upstreamRefs tracks per-wallet upstream subscription ownership so a
+	// stale-generation compensation cannot unsubscribe a replacement watcher
+	// (R2).
+	upstreamRefs map[string]int
+
+	// W2: shared bootstrap cache (fills/orders/funding) for RESYNC.
+	cache          *OnDemandCache
+	bootstrapTTL   time.Duration
+	cacheMaxWallet int
 }
 
 // NewWatcherManager builds the per-address watcher set. hub must be non-nil
@@ -189,10 +205,14 @@ func NewWatcherManager(hub *ActivityHub, live OnDemandClient, upstream UpstreamD
 	}
 	m := &WatcherManager{
 		hub: hub, live: live, upstream: upstream,
-		watchers:   map[string]*WalletWatcher{},
-		gate:       make(chan struct{}, gateSize),
-		observerCh: make(chan WalletEvent, 1024),
-		priority:   map[string]bool{},
+		watchers:       map[string]*WalletWatcher{},
+		gate:           make(chan struct{}, gateSize),
+		observerCh:     make(chan WalletEvent, 1024),
+		priority:       map[string]bool{},
+		userSubCap:     defaultWSMaxUserSubs,
+		bootstrapTTL:   LiveCacheTTL,
+		cacheMaxWallet: defaultCacheMaxWallets,
+		upstreamRefs:   map[string]int{},
 	}
 	go m.runObserver()
 	return m
@@ -220,6 +240,40 @@ func (m *WatcherManager) WithService(s activityProvider) *WatcherManager {
 	return m
 }
 
+const defaultWSMaxUserSubs = 50
+
+// WithBootstrapCache attaches the shared on-demand cache used by RESYNC for
+// fills/orders/funding (contract hl-rate-budget v1.0 W2/W6).
+func (m *WatcherManager) WithBootstrapCache(c *OnDemandCache, ttl time.Duration, maxWallets int) *WatcherManager {
+	if m == nil {
+		return m
+	}
+	m.mu.Lock()
+	m.cache = c
+	if ttl > 0 {
+		m.bootstrapTTL = ttl
+	}
+	if maxWallets > 0 {
+		m.cacheMaxWallet = maxWallets
+	}
+	m.mu.Unlock()
+	return m
+}
+
+// WithUserSubCap bounds non-priority user WS subscriptions; priority wallets
+// are always eligible (contract §4 HL_WS_MAX_USER_SUBS).
+func (m *WatcherManager) WithUserSubCap(n int) *WatcherManager {
+	if m == nil {
+		return m
+	}
+	m.mu.Lock()
+	if n >= 0 {
+		m.userSubCap = n
+	}
+	m.mu.Unlock()
+	return m
+}
+
 // SetPriorityWallets sets wallets allowed to use user-specific WS feeds.
 func (m *WatcherManager) SetPriorityWallets(wallets []string) {
 	if m == nil {
@@ -241,6 +295,79 @@ func (m *WatcherManager) IsPriority(wallet string) bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return m.priority[strings.ToLower(strings.TrimSpace(wallet))]
+}
+
+// acquireUpstreamUserSub claims a user WS subscription slot for the watcher.
+// Priority wallets are always eligible; others are bounded by userSubCap.
+func (m *WatcherManager) acquireUpstreamUserSub(wallet string, w *WalletWatcher) bool {
+	if m == nil {
+		return false
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.acquireUpstreamUserSubLocked(wallet, w)
+}
+
+// acquireUpstreamUserSubLocked is the m.mu-held variant used by bootstrap so
+// slot acquisition and teardown are serialized (H4). Caller holds m.mu.
+func (m *WatcherManager) acquireUpstreamUserSubLocked(wallet string, w *WalletWatcher) bool {
+	if m == nil || m.upstream == nil || w == nil || w.tornDown {
+		return false
+	}
+	wallet = strings.ToLower(strings.TrimSpace(wallet))
+	if w.upstreamUserSubscribed {
+		return true
+	}
+	if !m.priority[wallet] && (m.userSubCap <= 0 || m.userSubs >= m.userSubCap) {
+		slog.Warn("ws user subscription over cap; REST bootstrap only",
+			"wallet", wallet, "cap", m.userSubCap, "subs", m.userSubs)
+		return false
+	}
+	w.upstreamUserSubscribed = true
+	m.userSubs++
+	m.upstreamRefs[strings.ToLower(strings.TrimSpace(wallet))]++
+	return true
+}
+
+// releaseUpstreamUserSubLocked frees the watcher's subscription slot and
+// reports whether this release dropped the per-wallet upstream refcount to
+// zero (caller should then Unsubscribe). Caller holds m.mu (R2).
+func (m *WatcherManager) releaseUpstreamUserSubLocked(w *WalletWatcher) bool {
+	if m == nil || w == nil || !w.upstreamUserSubscribed {
+		return false
+	}
+	w.upstreamUserSubscribed = false
+	if m.userSubs > 0 {
+		m.userSubs--
+	}
+	wallet := strings.ToLower(strings.TrimSpace(w.addr))
+	refs := m.upstreamRefs[wallet]
+	if refs > 1 {
+		m.upstreamRefs[wallet] = refs - 1
+		return false
+	}
+	delete(m.upstreamRefs, wallet)
+	return refs > 0
+}
+
+// removeWatcherLocked marks the watcher torn down, frees its user WS slot and
+// removes it from the map. Caller holds m.mu (H4).
+func (m *WatcherManager) removeWatcherLocked(wallet string, w *WalletWatcher) (unsubscribe bool) {
+	if m == nil || w == nil {
+		return false
+	}
+	w.tornDown = true
+	unsubscribe = m.releaseUpstreamUserSubLocked(w)
+	delete(m.watchers, wallet)
+	close(w.stopCh)
+	return unsubscribe
+}
+
+// watcherAlive reports whether w is still the active watcher for wallet.
+func (m *WatcherManager) watcherAlive(wallet string, w *WalletWatcher) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return w != nil && !w.tornDown && m.watchers[wallet] == w
 }
 
 // AddObserver registers an observer invoked from emit after fan-out to
@@ -320,12 +447,12 @@ func (m *WatcherManager) Release(addr string) {
 		w.positionTimer = nil
 	}
 	w.mu.Unlock()
+	var unsubscribe bool
 	if teardown {
-		delete(m.watchers, addr)
-		close(w.stopCh)
+		unsubscribe = m.removeWatcherLocked(addr, w)
 	}
 	m.mu.Unlock()
-	if teardown && m.upstream != nil {
+	if teardown && unsubscribe && m.upstream != nil {
 		_ = m.upstream.Unsubscribe(addr)
 	}
 }
@@ -531,12 +658,12 @@ func (m *WatcherManager) Unsubscribe(c *ActivityClient) {
 		w.positionTimer = nil
 	}
 	w.mu.Unlock()
+	var unsubscribe bool
 	if teardown {
-		delete(m.watchers, wallet)
-		close(w.stopCh)
+		unsubscribe = m.removeWatcherLocked(wallet, w)
 	}
 	m.mu.Unlock()
-	if teardown && m.upstream != nil {
+	if teardown && unsubscribe && m.upstream != nil {
 		_ = m.upstream.Unsubscribe(wallet)
 	}
 }
@@ -545,26 +672,54 @@ func (m *WatcherManager) Unsubscribe(c *ActivityClient) {
 // → LIVE, emitting wallet.connection.updated at each step and
 // wallet.position.updated on the REST snapshot (positions have no WS stream).
 func (m *WatcherManager) bootstrap(wallet string, w *WalletWatcher) {
+	if !m.watcherAlive(wallet, w) {
+		return
+	}
 	m.setState(w, ConnReconnect, "", nil)
-	// Upstream user-specific subscribe only for priority wallets.
-	if m.upstream != nil && m.IsPriority(wallet) {
-		if err := m.upstream.Subscribe(context.Background(), wallet); err != nil {
-			m.mu.Lock()
-			m.upstreamSubscribes++
-			m.mu.Unlock()
-			w.mu.Lock()
-			w.upstreamSubscribeCalls++
-			w.mu.Unlock()
-			m.setState(w, ConnFailed, "upstream_subscribe_failed", err.Error())
-			// Continue with REST bootstrap; public path still works.
-		} else {
-			m.mu.Lock()
-			m.upstreamSubscribes++
-			w.mu.Lock()
-			w.upstreamSubscribeCalls++
-			w.mu.Unlock()
-			m.mu.Unlock()
+	// W6: user-specific WS for priority wallets and for any watched wallet
+	// within the subscription cap; over-cap wallets keep the REST path.
+	// H4: slot acquisition and the post-subscribe install are serialized with
+	// teardown; if the watcher disappeared while Subscribe was in flight we
+	// undo the upstream subscription so neither the DTO nor the cap slot leaks.
+	m.mu.Lock()
+	subscribed := !w.tornDown && m.watchers[wallet] == w &&
+		m.acquireUpstreamUserSubLocked(wallet, w)
+	m.mu.Unlock()
+	if subscribed {
+		subErr := m.upstream.Subscribe(context.Background(), wallet)
+		m.mu.Lock()
+		m.upstreamSubscribes++
+		alive := !w.tornDown && m.watchers[wallet] == w
+		if !alive {
+			m.releaseUpstreamUserSubLocked(w)
 		}
+		refs := m.upstreamRefs[wallet]
+		m.mu.Unlock()
+		w.mu.Lock()
+		w.upstreamSubscribeCalls++
+		w.mu.Unlock()
+		if !alive {
+			// Compensation must not kill a replacement watcher's shared
+			// upstream subscription (R2): only unsubscribe at refcount 0.
+			if refs == 0 {
+				_ = m.upstream.Unsubscribe(wallet)
+			}
+			return
+		}
+		if subErr != nil {
+			m.mu.Lock()
+			unsubscribe := m.releaseUpstreamUserSubLocked(w)
+			refs = m.upstreamRefs[wallet]
+			m.mu.Unlock()
+			if unsubscribe && refs == 0 {
+				_ = m.upstream.Unsubscribe(wallet)
+			}
+			m.setState(w, ConnFailed, "upstream_subscribe_failed", subErr.Error())
+			// Continue with REST bootstrap; public path still works.
+		}
+	}
+	if !m.watcherAlive(wallet, w) {
+		return
 	}
 	m.setState(w, ConnResync, "", nil)
 	// Concurrency gate around the REST resync (never block teardown on full).
@@ -575,11 +730,12 @@ func (m *WatcherManager) bootstrap(wallet string, w *WalletWatcher) {
 		m.mu.Lock()
 		m.resyncs++
 		m.mu.Unlock()
-		w.mu.Lock()
-		w.snapshot = *snap
-		w.mu.Unlock()
+		m.applySnapshot(w, snap)
+
+		bsnap := m.Snapshot(wallet)
+
 		m.emitPositionSnapshot(wallet, w, snap, ConnResync)
-		m.emitBootstrapChannels(wallet, w, snap)
+		m.emitBootstrapChannels(wallet, w, &bsnap)
 		m.setState(w, ConnReconcile, "", nil)
 		// RECONCILE: diff stub (snapshot is the bootstrap; no prior state to
 		// reconcile against on first subscribe). Emit state for FE badge.
@@ -597,11 +753,10 @@ func (m *WatcherManager) bootstrap(wallet string, w *WalletWatcher) {
 				m.mu.Lock()
 				m.resyncs++
 				m.mu.Unlock()
-				w.mu.Lock()
-				w.snapshot = *snap
-				w.mu.Unlock()
+				m.applySnapshot(w, snap)
+				bsnap := m.Snapshot(wallet)
 				m.emitPositionSnapshot(wallet, w, snap, ConnResync)
-				m.emitBootstrapChannels(wallet, w, snap)
+				m.emitBootstrapChannels(wallet, w, &bsnap)
 				m.setState(w, ConnReconcile, "", nil)
 				m.emit(wallet, EvtStateUpdated, map[string]any{"as_of": snap.AsOf}, ConnReconcile)
 				m.setState(w, ConnLive, "", nil)
@@ -662,9 +817,11 @@ func (m *WatcherManager) Snapshot(wallet string) WalletSnapshot {
 	return cpy
 }
 
-// resyncSnapshot fetches the REST bootstrap (fills + orders + funding +
-// ledger) for RECONCILE. Failures degrade to an empty snapshot (never nil
-// maps/slices); positions are served by §1.1 REST separately.
+// resyncSnapshot fetches the REST bootstrap (fills + orders + funding) for
+// RECONCILE. W2: each call is cached (fills/orders/funding) with stale-on-
+// error so repeated subscriptions and tab switches reuse the same data.
+// Failures degrade to an empty snapshot (never nil maps/slices); positions
+// are served by §1.1 REST separately.
 func (m *WatcherManager) resyncSnapshot(wallet string) *WalletSnapshot {
 	snap := &WalletSnapshot{Orders: map[int64]OrderDTO{}, AsOf: time.Now().UTC()}
 	if m.live == nil {
@@ -672,26 +829,111 @@ func (m *WatcherManager) resyncSnapshot(wallet string) *WalletSnapshot {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	if fills, err := m.live.FetchUserFills(ctx, wallet); err == nil {
-		snap.Fills = mapUserFills(fills)
-		if len(snap.Fills) > 200 {
-			snap.Fills = snap.Fills[:200]
+
+	venue := DefaultVenue
+	fillsKey := "fills|" + venue + "|" + wallet
+	// Fills keep the existing live TTL so the fills tab contract is unchanged.
+	if v, _ := m.bootstrapValue(ctx, fillsKey, 0, func() (any, error) {
+		fills, err := m.live.FetchUserFills(ctx, wallet)
+		if err != nil {
+			return nil, err
+		}
+		// Cache the full set (shared with the fills tab); bootstrap seeds
+		// only the newest 200 rows below.
+		return mapUserFills(fills), nil
+	}); v != nil {
+		if fills, ok := v.([]FillDTO); ok {
+			if len(fills) > 200 {
+				fills = fills[:200]
+			}
+			snap.Fills = fills
 		}
 	}
-	if orders, err := m.live.FetchOpenOrders(ctx, wallet); err == nil {
-		for _, o := range mapOpenOrders(orders, false) {
-			snap.Orders[o.Oid] = o
+
+	ordersKey := "bootstrap-orders|" + venue + "|" + wallet
+	if v, _ := m.bootstrapValue(ctx, ordersKey, -1, func() (any, error) {
+		orders, err := m.live.FetchOpenOrders(ctx, wallet)
+		if err != nil {
+			return nil, err
+		}
+		return mapOpenOrders(orders, false), nil
+	}); v != nil {
+		if orders, ok := v.([]OrderDTO); ok {
+			for _, o := range orders {
+				snap.Orders[o.Oid] = o
+			}
 		}
 	}
+
 	now := time.Now().UTC()
 	startMs := now.Add(-LiveActivityWindow).UnixMilli()
-	if fraw, err := m.live.FetchUserFunding(ctx, wallet, startMs, now.UnixMilli()); err == nil {
-		snap.Fundings = parseFundingPayments(fraw)
-		if len(snap.Fundings) > 200 {
-			snap.Fundings = snap.Fundings[:200]
+	fundingKey := "bootstrap|" + venue + "|" + wallet
+	if v, _ := m.bootstrapValue(ctx, fundingKey, -1, func() (any, error) {
+		fraw, err := m.live.FetchUserFunding(ctx, wallet, startMs, now.UnixMilli())
+		if err != nil {
+			return nil, err
+		}
+		out := parseFundingPayments(fraw)
+		if len(out) > 200 {
+			out = out[:200]
+		}
+		return out, nil
+	}); v != nil {
+		if fundings, ok := v.([]hyperliquid.FundingPayment); ok {
+			snap.Fundings = fundings
 		}
 	}
 	return snap
+}
+
+// bootstrapValue serves key from the shared cache when fresh/retained, else
+// coalesces one upstream fetch (single-flight) and caches it for bootstrapTTL.
+// On fetch error a retained (stale) value is returned with the error.
+func (m *WatcherManager) bootstrapValue(ctx context.Context, key string, ttl time.Duration, fetch func() (any, error)) (any, error) {
+	m.mu.Lock()
+	cache := m.cache
+	if ttl < 0 {
+		ttl = m.bootstrapTTL
+	}
+	maxWallets := m.cacheMaxWallet
+	m.mu.Unlock()
+	if cache == nil {
+		return fetch()
+	}
+	if ttl == 0 {
+		ttl = cache.TTL()
+	}
+	if ttl <= 0 {
+		ttl = LiveCacheTTL
+	}
+	if it, ok := cache.getEntry(key); ok && time.Now().Before(it.expiresAt) {
+		return it.data, nil
+	}
+	v, err, _ := cache.sf.Do(key, func() (any, error) {
+		if it, ok := cache.getEntry(key); ok && time.Now().Before(it.expiresAt) {
+			return it.data, nil
+		}
+		val, ferr := fetch()
+		if ferr != nil {
+			return nil, ferr
+		}
+		cache.setWithTTL(key, val, ttl)
+		evictWalletCachesIfNeeded(cache, maxWallets)
+		return val, nil
+	})
+	if err != nil {
+		if it, ok := cache.getEntry(key); ok {
+			slog.Debug("watcher bootstrap cache stale-on-error", "key", key, "err", err)
+			return it.data, err
+		}
+		return nil, err
+	}
+	// A concurrent GetOrFetch may have won the shared singleflight with its
+	// internal outcome envelope; unwrap it (R1).
+	if out, ok := v.(fetchOutcome); ok {
+		v = out.val
+	}
+	return v, nil
 }
 
 // emit publishes one wallet.* envelope to the wallet's browser subscribers
@@ -915,6 +1157,76 @@ func (m *WatcherManager) OnFill(wallet string, fill FillDTO) {
 	m.schedulePositionRefresh(wallet)
 }
 
+// OnUserFillsSnapshot seeds the wallet activity buffer from the userFills
+// subscribe snapshot (contract hl-rate-budget v1.0 W6): bounded 200, deduped,
+// no individual fill.created events (bootstrap channels carry the seed).
+func (m *WatcherManager) OnUserFillsSnapshot(wallet string, fills []hyperliquid.Fill) {
+	if m == nil || len(fills) == 0 {
+		return
+	}
+	wallet = strings.ToLower(strings.TrimSpace(wallet))
+	m.mu.Lock()
+	w, ok := m.watchers[wallet]
+	m.mu.Unlock()
+	if !ok {
+		return
+	}
+	seeded := mapUserFills(fills)
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.snapshot.Fills = mergeFills(w.snapshot.Fills, seeded, 200)
+}
+
+// mergeFills dedupes by (coin, tid), orders newest-first and bounds the result
+// (W6/M1): REST bootstrap must not replace fresher WS-seeded fills.
+func mergeFills(existing, incoming []FillDTO, max int) []FillDTO {
+	merged := make([]FillDTO, 0, len(existing)+len(incoming))
+	seen := make(map[string]bool, len(existing)+len(incoming))
+	for _, f := range existing {
+		key := fillKey(f)
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		merged = append(merged, f)
+	}
+	for _, f := range incoming {
+		key := fillKey(f)
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		merged = append(merged, f)
+	}
+	sort.SliceStable(merged, func(i, j int) bool {
+		if !merged[i].Time.Equal(merged[j].Time) {
+			return merged[i].Time.After(merged[j].Time)
+		}
+		return merged[i].Tid > merged[j].Tid
+	})
+	if max > 0 && len(merged) > max {
+		merged = merged[:max]
+	}
+	return merged
+}
+
+// applySnapshot installs a REST snapshot while preserving fresher in-memory
+// fills seeded from the WS subscription (M1).
+func (m *WatcherManager) applySnapshot(w *WalletWatcher, snap *WalletSnapshot) {
+	if w == nil || snap == nil {
+		return
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	merged := mergeFills(w.snapshot.Fills, snap.Fills, 500)
+	w.snapshot = *snap
+	w.snapshot.Fills = merged
+}
+
+func fillKey(f FillDTO) string {
+	return strings.ToUpper(strings.TrimSpace(f.Coin)) + ":" + strconv.FormatInt(f.Tid, 10)
+}
+
 // OnFunding ingests one upstream funding payment.
 func (m *WatcherManager) OnFunding(wallet string, p hyperliquid.FundingPayment) {
 	m.mu.Lock()
@@ -983,7 +1295,10 @@ func (m *WatcherManager) OnOrder(wallet string, o OrderDTO) {
 
 // Reconnect drives DISCONNECTED → RECONNECT → RESYNC → RECONCILE → LIVE for
 // an existing watcher (test double kills upstream; production WS failures
-// call this). It re-subscribes upstream and re-runs the gated REST resync.
+// call this). The upstream subscription is owned by bootstrap (and by
+// UserStream's own transport reconnect); Reconnect must not re-Subscribe or it
+// would leak one UserStream per-address ref and keep active[addr] set after
+// final teardown. It only re-runs the gated REST resync.
 func (m *WatcherManager) Reconnect(wallet string) {
 	wallet = strings.ToLower(strings.TrimSpace(wallet))
 	m.mu.Lock()
@@ -993,19 +1308,14 @@ func (m *WatcherManager) Reconnect(wallet string) {
 		return
 	}
 	m.setState(w, ConnReconnect, "reconnect_requested", nil)
-	if m.upstream != nil {
-		_ = m.upstream.Subscribe(context.Background(), wallet)
-	}
 	m.setState(w, ConnResync, "", nil)
 	select {
 	case m.gate <- struct{}{}:
 		snap := m.resyncSnapshot(wallet)
-		<-m.gate
-		w.mu.Lock()
-		w.snapshot = *snap
-		w.mu.Unlock()
+		m.applySnapshot(w, snap)
+		bsnap := m.Snapshot(wallet)
 		m.emitPositionSnapshot(wallet, w, snap, ConnResync)
-		m.emitBootstrapChannels(wallet, w, snap)
+		m.emitBootstrapChannels(wallet, w, &bsnap)
 		m.setState(w, ConnReconcile, "", nil)
 		m.emit(wallet, EvtStateUpdated, map[string]any{"as_of": snap.AsOf}, ConnReconcile)
 		m.setState(w, ConnLive, "", nil)

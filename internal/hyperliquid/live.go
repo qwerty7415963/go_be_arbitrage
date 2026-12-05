@@ -21,6 +21,8 @@ type LiveClient struct {
 	timeout time.Duration
 	// windowTimeout bounds multi-call window fetches (30d fills, funding).
 	windowTimeout time.Duration
+	// retryBackoff is used when a 429 has no Retry-After hint.
+	retryBackoff time.Duration
 }
 
 // Live defaults per contract §3: floor ~150-250ms (200ms), concurrency ~4,
@@ -48,12 +50,22 @@ func NewLiveClient(baseURL string, httpTimeout, floor time.Duration, concurrency
 		httpTimeout = LiveSingleTimeout
 	}
 	inner := NewClient(baseURL, httpTimeout, floor, 2*time.Second)
+	inner.WithPriority(PriorityInteractive)
 	return &LiveClient{
 		inner:         inner,
 		sem:           make(chan struct{}, concurrency),
 		timeout:       httpTimeout,
 		windowTimeout: LiveWindowTimeout,
+		retryBackoff:  LiveRetryBackoff,
 	}
+}
+
+// WithBudget wires the shared weighted budget into the interactive client.
+func (l *LiveClient) WithBudget(b *Budget) *LiveClient {
+	if l != nil && l.inner != nil {
+		l.inner.WithBudget(b)
+	}
+	return l
 }
 
 // WithWindowTimeout overrides the window-fetch bound (tests).
@@ -93,9 +105,17 @@ func (l *LiveClient) singleCtx(ctx context.Context) (context.Context, context.Ca
 	return context.WithTimeout(ctx, l.timeout)
 }
 
-// doWithRetry runs fn once; on an error containing "status 429" it waits
-// LiveRetryBackoff and retries once. Retry attempts are logged.
+// doWithRetry runs fn once; on an error containing "status 429" it waits for
+// the Retry-After hint (fallback LiveRetryBackoff) and retries once
+// (contract §8 W4: interactive max 1 retry respecting Retry-After).
 func (l *LiveClient) doWithRetry(ctx context.Context, fn func() error) error {
+	return l.doWithRetryWithin(ctx, l.timeout, fn)
+}
+
+// doWithRetryWithin retries a single 429, bounding the pause by the
+// per-request timeout and the caller ctx (R5) so a long Retry-After cannot
+// outlive the request budget.
+func (l *LiveClient) doWithRetryWithin(ctx context.Context, requestTimeout time.Duration, fn func() error) error {
 	err := fn()
 	if err == nil {
 		return nil
@@ -103,9 +123,19 @@ func (l *LiveClient) doWithRetry(ctx context.Context, fn func() error) error {
 	if !strings.Contains(err.Error(), "status 429") {
 		return err
 	}
-	log.Printf("hyperliquid live: 429 received, retrying after %v", LiveRetryBackoff)
+	wait := l.inner.lastRetryAfter()
+	if wait <= 0 {
+		wait = l.retryBackoff
+		if wait <= 0 {
+			wait = LiveRetryBackoff
+		}
+	}
+	if requestTimeout > 0 && wait > requestTimeout {
+		wait = requestTimeout
+	}
+	log.Printf("hyperliquid live: 429 received, retrying after %v", wait)
 	select {
-	case <-time.After(LiveRetryBackoff):
+	case <-time.After(wait):
 	case <-ctx.Done():
 		return ctx.Err()
 	}
@@ -180,9 +210,15 @@ func (l *LiveClient) FetchUserFills(ctx context.Context, address string) ([]Fill
 		return nil, err
 	}
 	defer release()
-	ctx2, cancel := l.singleCtx(ctx)
-	defer cancel()
-	return l.inner.FetchUserFills(ctx2, address)
+	var res []Fill
+	err = l.doWithRetry(ctx, func() error {
+		ctx2, cancel := l.singleCtx(ctx)
+		defer cancel()
+		var e error
+		res, e = l.inner.FetchUserFills(ctx2, address)
+		return e
+	})
+	return res, err
 }
 
 // FetchOpenOrders implements open orders (§1.5).
@@ -228,9 +264,15 @@ func (l *LiveClient) FetchHistoricalOrders(ctx context.Context, address string) 
 		return nil, err
 	}
 	defer release()
-	ctx2, cancel := l.singleCtx(ctx)
-	defer cancel()
-	return l.inner.FetchHistoricalOrders(ctx2, address)
+	var res []HistoricalOrder
+	err = l.doWithRetry(ctx, func() error {
+		ctx2, cancel := l.singleCtx(ctx)
+		defer cancel()
+		var e error
+		res, e = l.inner.FetchHistoricalOrders(ctx2, address)
+		return e
+	})
+	return res, err
 }
 
 // FetchLedgerUpdates implements non-funding transfers (§1.6).
@@ -240,9 +282,15 @@ func (l *LiveClient) FetchLedgerUpdates(ctx context.Context, address string, sta
 		return nil, err
 	}
 	defer release()
-	ctx2, cancel := l.singleCtx(ctx)
-	defer cancel()
-	return l.inner.FetchLedgerUpdates(ctx2, address, startTimeMs)
+	var res []LedgerUpdate
+	err = l.doWithRetry(ctx, func() error {
+		ctx2, cancel := l.singleCtx(ctx)
+		defer cancel()
+		var e error
+		res, e = l.inner.FetchLedgerUpdates(ctx2, address, startTimeMs)
+		return e
+	})
+	return res, err
 }
 
 // FetchUserFillsDetailed fetches raw userFillsByTime rows (including dir/oid/
@@ -255,7 +303,7 @@ func (l *LiveClient) FetchUserFillsDetailed(ctx context.Context, address string,
 	defer release()
 	var fills []Fill
 	var truncated bool
-	err = l.doWithRetry(ctx, func() error {
+	err = l.doWithRetryWithin(ctx, l.windowTimeout, func() error {
 		ctx2, cancel := l.windowCtx(ctx)
 		defer cancel()
 		var e error
@@ -277,7 +325,7 @@ func (l *LiveClient) FetchFillsWindow(ctx context.Context, address string, start
 	defer release()
 	var fills []Fill
 	var truncated bool
-	err = l.doWithRetry(ctx, func() error {
+	err = l.doWithRetryWithin(ctx, l.windowTimeout, func() error {
 		ctx2, cancel := l.windowCtx(ctx)
 		defer cancel()
 		var e error
@@ -295,9 +343,15 @@ func (l *LiveClient) FetchUserFunding(ctx context.Context, address string, start
 		return nil, err
 	}
 	defer release()
-	ctx2, cancel := l.windowCtx(ctx)
-	defer cancel()
-	return l.inner.FetchUserFunding(ctx2, address, startMs, endMs)
+	var res []FundingUpdate
+	err = l.doWithRetryWithin(ctx, l.windowTimeout, func() error {
+		ctx2, cancel := l.windowCtx(ctx)
+		defer cancel()
+		var e error
+		res, e = l.inner.FetchUserFunding(ctx2, address, startMs, endMs)
+		return e
+	})
+	return res, err
 }
 
 // FetchPortfolio implements live equity (§1.7).
