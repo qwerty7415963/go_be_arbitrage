@@ -61,7 +61,7 @@ func (s *Server) SetupRoutes(
 	notificationPrefHandler *notificationpref.Handler,
 ) {
 	s.SetupPublicRoutes(healthHandler, instrumentHandler, marketHandler, orderbookHandler, unifiedHandler, authService, authHandler, web3Handler, fundingArbitrageHandler, opportunityHandler, traderHandler, traderGroupHandler, traderFollowHandler, telegramHandler, assetLogoHandler, searchHandler, notificationPrefHandler)
-	s.SetupAdminRoutes(venueHandler, instrumentHandler, marketHandler, orderbookHandler, storageHandler, authService, strategyHandler, riskHandler, executionHandler, reconciliationHandler, traderHandler, appSettingsHandler, assetLogoHandler, nil)
+	s.SetupAdminRoutes(healthHandler, venueHandler, instrumentHandler, marketHandler, orderbookHandler, storageHandler, authService, strategyHandler, riskHandler, executionHandler, reconciliationHandler, traderHandler, appSettingsHandler, assetLogoHandler, nil)
 }
 
 func (s *Server) trustedProxies() []string {
@@ -215,6 +215,7 @@ func (s *Server) SetupPublicRoutes(
 }
 
 func (s *Server) SetupAdminRoutes(
+	healthHandler *health.Handler,
 	venueHandler *venue.Handler,
 	instrumentHandler *instrument.Handler,
 	marketHandler *market.Handler,
@@ -234,6 +235,11 @@ func (s *Server) SetupAdminRoutes(
 	s.adminEngine.Use(middleware.Logger(s.logger))
 	s.adminEngine.Use(middleware.CORS(s.config.CORS.AllowOrigins))
 	s.adminEngine.SetTrustedProxies(nil)
+
+	if healthHandler != nil {
+		s.adminEngine.GET("/health", healthHandler.Health)
+	}
+
 	s.adminEngine.Use(middleware.JWT(authService))
 	s.adminEngine.Use(middleware.RequireRole("admin"))
 
@@ -250,9 +256,10 @@ func (s *Server) SetupAdminRoutes(
 			venues.DELETE("/:id", venueHandler.Delete)
 		}
 
-		// Instruments writes
+		// Instruments read + writes
 		instruments := v1.Group("/instruments")
 		{
+			instruments.GET("", instrumentHandler.List)
 			instruments.POST("", instrumentHandler.Create)
 			instruments.PUT("/:id", instrumentHandler.Update)
 			instruments.DELETE("/:id", instrumentHandler.Delete)

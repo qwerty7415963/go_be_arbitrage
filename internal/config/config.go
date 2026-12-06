@@ -243,7 +243,8 @@ func Load() (*Config, error) {
 		HLPortfolioCacheMaxStale:  getEnvDurationInRange("HL_PORTFOLIO_CACHE_MAX_STALE", 5*time.Minute, 10*time.Second, 30*time.Minute),
 		HLCacheMaxWallets:         getEnvIntInRange("HL_CACHE_MAX_WALLETS", 1024, 64, 8192),
 		HLBootstrapCacheTTL:       getEnvDurationInRange("HL_BOOTSTRAP_CACHE_TTL", 60*time.Second, 10*time.Second, 300*time.Second),
-		HLWSMaxUserSubs:           getEnvIntInRange("HL_WS_MAX_USER_SUBS", 50, 0, 500),
+		// HL caps user-specific WS subscriptions at 10 unique users per IP (docs; mainnet observed 15). Default to the documented safe 10.
+		HLWSMaxUserSubs:           getEnvIntInRange("HL_WS_MAX_USER_SUBS", 10, 0, 500),
 		HLDBFallbackMaxAge:        getEnvDurationInRange("HL_DB_FALLBACK_MAX_AGE", 24*time.Hour, time.Hour, 168*time.Hour),
 		SyncFullLookbackHot:       getEnvDurationInRange("ARBITRAGE_SYNC_FULL_LOOKBACK_HOT", 8760*time.Hour, 720*time.Hour, 8760*time.Hour),
 		SyncFullLookbackDefault:   getEnvDurationInRange("ARBITRAGE_SYNC_FULL_LOOKBACK_DEFAULT", 2160*time.Hour, 720*time.Hour, 8760*time.Hour),

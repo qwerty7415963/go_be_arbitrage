@@ -415,7 +415,7 @@ func New(cfg *config.Config) (*App, error) {
 
 	httpServer := httpserver.New(cfg, log)
 	httpServer.SetupPublicRoutes(healthHandler, instrumentHandler, marketHandler, orderbookHandler, unifiedHandler, authService, authHandler, web3Handler, fundingArbitrageHandler, opportunityHandler, traderHandler, traderGroupHandler, traderFollowHandler, telegramHandler, assetLogoHandler, searchHandler, notificationPrefHandler)
-	httpServer.SetupAdminRoutes(venueHandler, instrumentHandler, marketHandler, orderbookHandler, storageHandler, authService, strategyHandler, riskHandler, executionHandler, reconciliationHandler, traderHandler, appSettingsHandler, assetLogoHandler, realtimeHandler)
+	httpServer.SetupAdminRoutes(healthHandler, venueHandler, instrumentHandler, marketHandler, orderbookHandler, storageHandler, authService, strategyHandler, riskHandler, executionHandler, reconciliationHandler, traderHandler, appSettingsHandler, assetLogoHandler, realtimeHandler)
 
 	// W1 read policy: sync=1/search are DB-only; live=1 is the explicit
 	// interactive opt-in and must never be used by batch/crawl flows.

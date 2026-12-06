@@ -27,7 +27,7 @@ func TestRepo_LiveDBFallback(t *testing.T) {
 	}
 	pnl, roi, vol := 12.5, 4.2, 5000.0
 	tc := int64(7)
-	asOf := time.Now().UTC().Add(-time.Hour)
+	asOf := time.Now().UTC().Add(-time.Hour).Truncate(time.Microsecond)
 	if err := repo.UpsertPeriodMetrics(ctx, &PeriodMetrics{
 		VenueID: venueID, WalletAddress: addr, Period: Period30D,
 		AsOf: asOf, PnL: &pnl, ROI: &roi, Volume: &vol, TradeCount: &tc,
@@ -159,7 +159,7 @@ func TestRepo_DegradedLiveSnapshotFallback(t *testing.T) {
 	repo := NewRepository(pool)
 	venueID := testVenue(t, pool)
 	now := time.Now().UTC()
-	asOf := now.Add(-time.Hour)
+	asOf := now.Add(-time.Hour).Truncate(time.Microsecond)
 
 	seed := func(addr, period string, pnl float64) {
 		t.Helper()

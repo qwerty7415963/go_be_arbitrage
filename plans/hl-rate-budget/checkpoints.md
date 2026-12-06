@@ -279,3 +279,31 @@ Blockers: none on product/QA; only environment blocks gates 4 (PostgreSQL `arbit
 - Test: `TestWatcher_ReconnectKeepsUpstreamRefcount` uses a real `hyperliquid.UserStream` + fake transport: initial Subscribe writes 2 frames, Reconnect adds no frames and keeps one active address, final teardown drops `active[addr]` to 0 and both manager `userSubs`/`upstreamRefs` to 0.
 - Re-run (final): `go vet ./...` PASS; `go build ./...` PASS; `go test -short -count=1 ./internal/hyperliquid/... ./internal/trader/... ./internal/config/... ./internal/httpserver/...` PASS (hyperliquid 6.185s, trader 13.925s, config 0.313s, httpserver 0.780s, middleware 0.191s). Integration-tagged tests compile (`-run NoSuchTest_CompileOnly` PASS); execution remains DB-BLOCKED at localhost:5433; race remains BLOCKED (no cgo/gcc).
 - Evidence: `internal/trader/watcher.go`, `internal/trader/watcher_teardown_test.go`, `internal/trader/userstream_sink_test.go` (fake transport now records writes); feature-path `git diff --stat` = `26 files changed, 1931 insertions(+), 201 deletions(-)` plus untracked feature files. No commit/push; unrelated dirty files untouched.
+
+## Re-verification 2026-12-06 (after qa-blockers + sync-projector-locking)
+
+- `go vet ./...` PASS; `go build ./...` PASS.
+- `go test -short -count=1 ./internal/hyperliquid/...` PASS; `go test -short -count=1 ./internal/trader/ -run 'Budget|Portfolio|Cache|Fallback|Lookback|Snapshot|SWR|Conformance'` PASS.
+- Implementation confirmed complete (W1–W6); no code changes in this pass.
+- Integration/e2e remain DB-gated: specs present (`batch_conformance_integration_test.go`, `db_fallback_integration_test.go`, `userstream_snapshot_test.go`); not executed here to avoid churning the shared dev DB at localhost:5433. Run via `make test-integration`/CI on an isolated DB.
+
+## Integration gate + §11 resolution 2026-12-06
+
+### Integration gate on isolated DB (PASS)
+Ran on a fresh `postgres:16-alpine` instance `arbitrage-postgres-itest` at `:5434` (migrated with `migrate up`; live `:5433` untouched). Env: `ARBITRAGE_DB_HOST=localhost ARBITRAGE_DB_PORT=5434 ARBITRAGE_DB_USER=test ARBITRAGE_DB_PASSWORD=test ARBITRAGE_DB_NAME=arbitrage_test`.
+- `go test -tags=integration -count=1 ./internal/trader/` for the rate-budget specs:
+  - `TestHandler_BatchReadsIssueZeroHLCalls` (W1) PASS
+  - `TestRepo_LiveDBFallback` (W3) PASS
+  - `TestSync_WarmsPortfolioCache` (W3) PASS
+  - `TestRepo_DegradedLiveSnapshotFallback` (W3/M-series) PASS
+  - `TestLivePerformance_ALLStalePortfolioNotReady` (M2) PASS
+- Fix applied to make the gate green: two assertions compared a nanosecond `time.Now()` to Postgres' microsecond-precision readback (`!.Equal(asOf)`). `asOf` is now `.Truncate(time.Microsecond)` at the seed site (`internal/trader/db_fallback_integration_test.go`). Test-only; product behavior unchanged (`as_of` is still the DB vintage).
+
+### §11 open questions — resolved (contract v1.1)
+- **WS cap (3a)**: Hyperliquid docs (corroborated by multiple clients) cap per IP at 10 WS connections, 1000 subscriptions, and **10 unique users across user-specific WS subscriptions** (mainnet observed 15). Our `HL_WS_MAX_USER_SUBS` default of 50 exceeded the documented 10-user cap. Changed default **50→10** (`internal/config/config.go`), test updated (`config_test.go`), contract §4 updated. Wallets beyond the cap use REST bootstrap (W6 fallback). Per-connection `MaxSubsPerConn=30` constant left as a conservative total-sub cap.
+- **Retry-After (3b)**: confirmed implemented — `ParseRetryAfter` handles delta-seconds and HTTP-date, invalid/absent → 0 (pacer backoff); covered by `TestParseRetryAfter` + `TestClient_429RetryAfterPausesBudget`.
+- **Per-address info limit (3)**: not published by HL; address-based limits apply to trading actions, not `/info` reads — no action.
+- **is_partial for ALL <365d (3c)**: DEFERRED (confirmed for v1). `is_partial` continues to mean "fetch incomplete/truncated"; tiered first-pass depth is surfaced via lookback config, not by overloading `is_partial`. No semantic change.
+
+### Files changed (this pass)
+- `internal/config/config.go` (WS cap default 10), `internal/config/config_test.go`, `internal/trader/db_fallback_integration_test.go` (precision), `plans/hl-rate-budget/contract.md` (v1.1), this checkpoint.

@@ -1,6 +1,6 @@
 # HL Rate Budget & Data Reuse — Contract v1.0
 
-> **Status:** Approved — v1.0 (implementation authorized 2026-12-04)
+> **Status:** Approved — v1.1 (2026-12-06; open questions resolved; impl authorized from v1.0)
 > **Date:** 2026-12-04
 > **Canonical:** `go_be_arbitrage/plans/hl-rate-budget/contract.md`
 > **Mirror:** `FE_arbitrage/plans/hl-rate-budget/contract.md` (byte-identical)
@@ -113,7 +113,7 @@ New config/env keys. If the loader uses yaml snake_case, mirror the same names.
 | `HL_PORTFOLIO_CACHE_MAX_STALE` | `5m` | `[ttl,30m]` | SWR max stale age |
 | `HL_CACHE_MAX_WALLETS` | `1024` | `[64,8192]` | Bound per-wallet cache entries |
 | `HL_BOOTSTRAP_CACHE_TTL` | `60s` | `[10s,300s]` | Watcher bootstrap cache |
-| `HL_WS_MAX_USER_SUBS` | `50` | `[0,500]` | Cap for user WS subscriptions per connection |
+| `HL_WS_MAX_USER_SUBS` | `10` | `[0,500]` | Cap for user-specific WS subscriptions. HL limits to **10 unique users per IP** (docs; mainnet observed 15) — default aligned to the documented safe value (v1.1). |
 | `HL_DB_FALLBACK_MAX_AGE` | `24h` | `[1h,168h]` | Max DB vintage used as live fallback |
 | `ARBITRAGE_SYNC_FULL_LOOKBACK_HOT` | `8760h` | `[720h,8760h]` | First backfill for hot wallets |
 | `ARBITRAGE_SYNC_FULL_LOOKBACK_DEFAULT` | `2160h` | `[720h,8760h]` | First backfill for non-hot wallets |
@@ -288,11 +288,11 @@ No change. All read endpoints remain public per current routes; no auth behavior
 - Cache memory growth; bounded eviction required.
 - Reducing first-pass lookback for non-hot wallets reduces history depth for `ALL`.
 
-**Open questions (resolve during implementation, non-blocking)**
-- Exact HL WS per-connection subscription cap.
-- Presence/format of `Retry-After` on 429.
-- Whether HL publishes any per-address info limit.
-- Whether `ALL` should expose `is_partial` when first-pass history < 365d (deferred; not in v1).
+**Open questions — RESOLVED (2026-12-06, v1.1)**
+- HL WS cap — RESOLVED: HL documents max 10 WS connections/IP, 1000 subscriptions/IP, and **10 unique users across user-specific subscriptions per IP** (mainnet observed 15). `HL_WS_MAX_USER_SUBS` default lowered 50→10; wallets beyond the cap fall back to REST bootstrap.
+- `Retry-After` — RESOLVED: parsed as delta-seconds or HTTP-date (`ParseRetryAfter`); invalid/absent → 0 → pacer backoff; covered by `TestParseRetryAfter`.
+- Per-address info limit — none published by HL; address-based limits apply to trading actions, not `/info` reads.
+- `is_partial` for `ALL` with first-pass <365d — DEFERRED (confirmed for v1): `is_partial` keeps its meaning "fetch incomplete/truncated"; tiered first-pass depth is surfaced via lookback config, not by overloading `is_partial`. Revisit in a future version if needed.
 
 ---
 
@@ -300,3 +300,4 @@ No change. All read endpoints remain public per current routes; no auth behavior
 
 - v0.1 — 2026-12-04: Draft for human review.
 - v1.0 — 2026-12-04: Approved by human; implementation authorized. No wire/API changes; BE only.
+- v1.1 — 2026-12-06: Open questions resolved. `HL_WS_MAX_USER_SUBS` default 50→10 (HL 10-unique-user/IP WS cap); `Retry-After` confirmed; `is_partial`-for-ALL deferral confirmed. No wire/API change.

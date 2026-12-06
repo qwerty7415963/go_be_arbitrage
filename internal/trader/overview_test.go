@@ -1,6 +1,7 @@
 package trader
 
 import (
+	"strings"
 	"testing"
 	"time"
 )
@@ -204,6 +205,83 @@ func TestRangeDays(t *testing.T) {
 			if err == nil {
 				t.Errorf("rangeDays(%q)=%d,nil want err", c.in, got)
 			}
+		}
+	}
+}
+
+func TestBucketMembershipCTE_AccountUsesEquityDaily(t *testing.T) {
+	sql, ok := bucketMembershipCTE("account", "apex", "30D")
+	if !ok {
+		t.Fatal("bucketMembershipCTE(account, apex) not ok")
+	}
+	for _, want := range []string{
+		"FROM trader_equity_daily",
+		"DISTINCT ON (wallet_address)",
+		"ORDER BY wallet_address, stat_date DESC",
+		"end_equity >= 5000000",
+	} {
+		if !strings.Contains(sql, want) {
+			t.Errorf("account CTE missing %q:\n%s", want, sql)
+		}
+	}
+	if strings.Contains(sql, "trader_position_summary") {
+		t.Errorf("account CTE still references trader_position_summary:\n%s", sql)
+	}
+}
+
+func TestAccountQueries_UseEquityDaily(t *testing.T) {
+	cases := []struct {
+		name string
+		sql  string
+	}{
+		{"accountBuckets", accountBucketsQuery()},
+		{"accountWalletCount", accountWalletCountQuery()},
+		{"accountDailyPnLSeries", accountDailyPnLSeriesQuery()},
+	}
+	for _, c := range cases {
+		for _, want := range []string{
+			"trader_equity_daily",
+			"DISTINCT ON (wallet_address)",
+			"ORDER BY wallet_address, stat_date DESC",
+		} {
+			if !strings.Contains(c.sql, want) {
+				t.Errorf("%s missing %q:\n%s", c.name, want, c.sql)
+			}
+		}
+		if strings.Contains(c.sql, "trader_position_summary") {
+			t.Errorf("%s still references trader_position_summary:\n%s", c.name, c.sql)
+		}
+	}
+}
+
+func TestBucketMembershipCTE_Validity(t *testing.T) {
+	valid := []struct {
+		kind, id string
+	}{
+		{"account", "apex"},
+		{"account", "whale"},
+		{"account", "large"},
+		{"account", "medium"},
+		{"account", "small"},
+		{"pnl", "extremely_profitable"},
+		{"pnl", "rekt"},
+	}
+	for _, c := range valid {
+		if _, ok := bucketMembershipCTE(c.kind, c.id, "30D"); !ok {
+			t.Errorf("bucketMembershipCTE(%q,%q) not ok", c.kind, c.id)
+		}
+	}
+	invalid := []struct {
+		kind, id string
+	}{
+		{"account", "bogus"},
+		{"pnl", "bogus"},
+		{"other", "apex"},
+		{"", ""},
+	}
+	for _, c := range invalid {
+		if _, ok := bucketMembershipCTE(c.kind, c.id, "30D"); ok {
+			t.Errorf("bucketMembershipCTE(%q,%q) unexpectedly ok", c.kind, c.id)
 		}
 	}
 }
