@@ -202,7 +202,7 @@ func TestLoad_HLRateBudgetDefaults(t *testing.T) {
 	if cfg.HLPortfolioCacheTTL != time.Minute || cfg.HLPortfolioCacheMaxStale != 5*time.Minute {
 		t.Fatalf("cache defaults: %v/%v", cfg.HLPortfolioCacheTTL, cfg.HLPortfolioCacheMaxStale)
 	}
-	if cfg.HLCacheMaxWallets != 1024 || cfg.HLBootstrapCacheTTL != time.Minute || cfg.HLWSMaxUserSubs != 50 {
+	if cfg.HLCacheMaxWallets != 1024 || cfg.HLBootstrapCacheTTL != time.Minute || cfg.HLWSMaxUserSubs != 10 {
 		t.Fatalf("bounds defaults: %+v", cfg)
 	}
 	if cfg.HLDBFallbackMaxAge != 24*time.Hour {
