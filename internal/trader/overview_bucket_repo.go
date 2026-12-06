@@ -65,9 +65,10 @@ func bucketMembershipCTE(kind, bucketID, period string) (string, bool) {
 			return "", false
 		}
 		return fmt.Sprintf(`WITH latest_equity AS (
-			SELECT wallet_address, account_value AS end_equity
-			FROM trader_position_summary
-			WHERE venue_id = $1 AND account_value IS NOT NULL
+			SELECT DISTINCT ON (wallet_address) wallet_address, end_equity
+			FROM trader_equity_daily
+			WHERE venue_id = $1 AND end_equity IS NOT NULL
+			ORDER BY wallet_address, stat_date DESC
 		),
 		bucket_wallets AS (
 			SELECT wallet_address FROM latest_equity

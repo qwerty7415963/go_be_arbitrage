@@ -108,13 +108,13 @@ func (r *Repository) UniverseSize(ctx context.Context, venueID uuid.UUID, period
 	return n, err
 }
 
-// AggregateAccountBuckets aggregates latest equity per wallet into account buckets.
-func (r *Repository) AggregateAccountBuckets(ctx context.Context, venueID uuid.UUID, period string) ([]AccountBucketAgg, int, error) {
-	q := `
+func accountBucketsQuery() string {
+	return `
 		WITH latest_equity AS (
-		  SELECT wallet_address, account_value AS end_equity
-		  FROM trader_position_summary
-		  WHERE venue_id = $1 AND account_value IS NOT NULL
+		  SELECT DISTINCT ON (wallet_address) wallet_address, end_equity
+		  FROM trader_equity_daily
+		  WHERE venue_id = $1 AND end_equity IS NOT NULL
+		  ORDER BY wallet_address, stat_date DESC
 		),
 		bucketed AS (
 		  SELECT
@@ -140,6 +140,11 @@ func (r *Repository) AggregateAccountBuckets(ctx context.Context, venueID uuid.U
 		LEFT JOIN trader_period_metrics p
 		  ON p.venue_id = $1 AND p.wallet_address = b.wallet_address AND p.period = $2
 		GROUP BY b.bucket`
+}
+
+// AggregateAccountBuckets aggregates latest equity per wallet into account buckets.
+func (r *Repository) AggregateAccountBuckets(ctx context.Context, venueID uuid.UUID, period string) ([]AccountBucketAgg, int, error) {
+	q := accountBucketsQuery()
 	rows, err := r.pool.Query(ctx, q, venueID, period)
 	if err != nil {
 		return nil, 0, err
@@ -163,12 +168,20 @@ func (r *Repository) AggregateAccountBuckets(ctx context.Context, venueID uuid.U
 	return out, n, nil
 }
 
+func accountWalletCountQuery() string {
+	return `
+		SELECT COUNT(*)::int FROM (
+		  SELECT DISTINCT ON (wallet_address) end_equity
+		  FROM trader_equity_daily
+		  WHERE venue_id = $1 AND end_equity IS NOT NULL
+		  ORDER BY wallet_address, stat_date DESC
+		) t WHERE end_equity > 0`
+}
+
 // AccountWalletCount counts distinct wallets with latest equity.
 func (r *Repository) AccountWalletCount(ctx context.Context, venueID uuid.UUID) (int, error) {
 	var n int
-	err := r.pool.QueryRow(ctx, `
-		SELECT COUNT(*)::int FROM trader_position_summary
-		WHERE venue_id = $1 AND account_value IS NOT NULL AND account_value > 0`, venueID).Scan(&n)
+	err := r.pool.QueryRow(ctx, accountWalletCountQuery(), venueID).Scan(&n)
 	return n, err
 }
 
@@ -227,13 +240,13 @@ func (r *Repository) SeriesWalletCount(ctx context.Context, venueID uuid.UUID, p
 	return n, err
 }
 
-// AggregateAccountDailyPnLSeries aggregates daily realized pnl per account bucket.
-func (r *Repository) AggregateAccountDailyPnLSeries(ctx context.Context, venueID uuid.UUID, since time.Time) ([]DailyPnLSeriesRow, error) {
-	q := `
+func accountDailyPnLSeriesQuery() string {
+	return `
 		WITH latest_equity AS (
-		  SELECT wallet_address, account_value AS end_equity
-		  FROM trader_position_summary
-		  WHERE venue_id = $1 AND account_value IS NOT NULL AND account_value > 0
+		  SELECT DISTINCT ON (wallet_address) wallet_address, end_equity
+		  FROM trader_equity_daily
+		  WHERE venue_id = $1 AND end_equity IS NOT NULL
+		  ORDER BY wallet_address, stat_date DESC
 		),
 		wallet_bucket AS (
 		  SELECT wallet_address,
@@ -245,6 +258,7 @@ func (r *Repository) AggregateAccountDailyPnLSeries(ctx context.Context, venueID
 		      ELSE 'small'
 		    END AS bucket
 		  FROM latest_equity
+		  WHERE end_equity > 0
 		)
 		SELECT d.stat_date, wb.bucket, COALESCE(SUM(d.realized_pnl), 0) AS pnl_sum
 		FROM trader_daily_stats d
@@ -252,6 +266,11 @@ func (r *Repository) AggregateAccountDailyPnLSeries(ctx context.Context, venueID
 		WHERE d.venue_id = $1 AND d.stat_date >= $2
 		GROUP BY d.stat_date, wb.bucket
 		ORDER BY d.stat_date, wb.bucket`
+}
+
+// AggregateAccountDailyPnLSeries aggregates daily realized pnl per account bucket.
+func (r *Repository) AggregateAccountDailyPnLSeries(ctx context.Context, venueID uuid.UUID, since time.Time) ([]DailyPnLSeriesRow, error) {
+	q := accountDailyPnLSeriesQuery()
 	rows, err := r.pool.Query(ctx, q, venueID, since.Format("2006-01-02"))
 	if err != nil {
 		return nil, err
