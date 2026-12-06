@@ -163,3 +163,98 @@ func TestPublishPortfolioCache_UsesConfiguredMaxWallets(t *testing.T) {
 		t.Fatalf("wallet keys = %d, want <= 3", n)
 	}
 }
+
+func TestIsDeadlockError(t *testing.T) {
+	cases := []struct {
+		name string
+		err  error
+		want bool
+	}{
+		{"nil", nil, false},
+		{"deadlock-detected", errors.New("deadlock detected (SQLSTATE 40P01)"), true},
+		{"sqlstate-only", errors.New("ERROR: 40P01"), true},
+		{"normal", errors.New("connection refused"), false},
+	}
+	for _, c := range cases {
+		if got := isDeadlockError(c.err); got != c.want {
+			t.Errorf("%s: isDeadlockError = %v, want %v", c.name, got, c.want)
+		}
+	}
+}
+
+func TestRetryDeadlock_SucceedsOnSecondAttempt(t *testing.T) {
+	calls := 0
+	err := retryDeadlock(context.Background(), 3, func() error {
+		calls++
+		if calls == 1 {
+			return errors.New("deadlock detected (SQLSTATE 40P01)")
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if calls != 2 {
+		t.Fatalf("calls = %d, want 2", calls)
+	}
+}
+
+func TestRetryDeadlock_ExhaustsCapReturningLastError(t *testing.T) {
+	calls := 0
+	var last error
+	err := retryDeadlock(context.Background(), 3, func() error {
+		calls++
+		last = fmt.Errorf("deadlock detected (SQLSTATE 40P01) attempt %d", calls)
+		return last
+	})
+	if calls != 3 {
+		t.Fatalf("calls = %d, want 3", calls)
+	}
+	if err == nil || err.Error() != last.Error() {
+		t.Fatalf("err = %v, want last error %v", err, last)
+	}
+}
+
+func TestRetryDeadlock_DoesNotRetryNonDeadlock(t *testing.T) {
+	calls := 0
+	err := retryDeadlock(context.Background(), 3, func() error {
+		calls++
+		return errors.New("connection refused")
+	})
+	if calls != 1 {
+		t.Fatalf("calls = %d, want 1", calls)
+	}
+	if err == nil || err.Error() != "connection refused" {
+		t.Fatalf("err = %v, want non-deadlock error", err)
+	}
+}
+
+func TestRetryDeadlock_AbortsOnContextCancel(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	calls := 0
+	err := retryDeadlock(ctx, 3, func() error {
+		calls++
+		return errors.New("deadlock detected (SQLSTATE 40P01)")
+	})
+	if calls != 1 {
+		t.Fatalf("calls = %d, want 1", calls)
+	}
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("err = %v, want context.Canceled", err)
+	}
+}
+
+func TestRetryDeadlock_AttemptsBelowOneTreatedAsOne(t *testing.T) {
+	calls := 0
+	err := retryDeadlock(context.Background(), 0, func() error {
+		calls++
+		return errors.New("deadlock detected (SQLSTATE 40P01)")
+	})
+	if calls != 1 {
+		t.Fatalf("calls = %d, want 1", calls)
+	}
+	if err == nil {
+		t.Fatal("expected error")
+	}
+}

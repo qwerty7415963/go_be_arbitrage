@@ -177,6 +177,47 @@ var periodLookbacks = map[string]time.Duration{
 	PeriodALL: 365 * 24 * time.Hour,
 }
 
+// isDeadlockError reports whether err is a PostgreSQL deadlock (SQLSTATE
+// 40P01). Concurrent sync workers write shared tables/partitions and can hit
+// these transiently.
+func isDeadlockError(err error) bool {
+	if err == nil {
+		return false
+	}
+	s := err.Error()
+	return strings.Contains(s, "deadlock") || strings.Contains(s, "40P01")
+}
+
+// retryDeadlock runs fn up to attempts times, retrying only deadlock errors
+// with exponential backoff (100ms, 200ms, 400ms, ...). Non-deadlock errors
+// return immediately; ctx cancellation aborts the backoff. attempts < 1 is
+// treated as 1.
+func retryDeadlock(ctx context.Context, attempts int, fn func() error) error {
+	if attempts < 1 {
+		attempts = 1
+	}
+	var err error
+	for attempt := 0; attempt < attempts; attempt++ {
+		err = fn()
+		if err == nil {
+			return nil
+		}
+		if !isDeadlockError(err) {
+			return err
+		}
+		if attempt == attempts-1 {
+			break
+		}
+		backoff := time.Duration(100*(1<<uint(attempt))) * time.Millisecond
+		select {
+		case <-time.After(backoff):
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	return err
+}
+
 // SyncService ingests venue fills per registry wallet and maintains daily
 // aggregates + the period metric cache the scanner reads (LIVE-CONTRACT v1.2
 // WS-E: scanner only; detail is LIVE and never reads sync tables). Work is
@@ -265,7 +306,9 @@ func (s *SyncService) SyncPositions(ctx context.Context, addr string) error {
 		return err
 	}
 	if snap != nil {
-		if err := s.repo.ReplacePositions(ctx, s.venueID, addr, snap); err != nil {
+		if err := retryDeadlock(ctx, 3, func() error {
+			return s.repo.ReplacePositions(ctx, s.venueID, addr, snap)
+		}); err != nil {
 			return err
 		}
 	}
@@ -386,28 +429,40 @@ func (s *SyncService) SyncWallet(ctx context.Context, addr string, now time.Time
 		incrementalTrades := s.opts.TradeReconstructIncremental && canary && !late
 
 		if incrementalEvents {
-			if err := ProjectWalletEventsIncremental(ctx, s.repo, s.venueID, addr, inserted); err != nil {
+			if err := retryDeadlock(ctx, 3, func() error {
+				return ProjectWalletEventsIncremental(ctx, s.repo, s.venueID, addr, inserted)
+			}); err != nil {
 				s.logf("sync %s: incremental wallet events failed: %v", addr, err)
 				// fallback
-				if err2 := ProjectWalletEvents(ctx, s.repo, s.venueID, addr); err2 != nil {
+				if err2 := retryDeadlock(ctx, 3, func() error {
+					return ProjectWalletEvents(ctx, s.repo, s.venueID, addr)
+				}); err2 != nil {
 					s.logf("sync %s: wallet events projection failed: %v", addr, err2)
 				}
 			}
 		} else {
-			if err := ProjectWalletEvents(ctx, s.repo, s.venueID, addr); err != nil {
+			if err := retryDeadlock(ctx, 3, func() error {
+				return ProjectWalletEvents(ctx, s.repo, s.venueID, addr)
+			}); err != nil {
 				s.logf("sync %s: wallet events projection failed: %v", addr, err)
 			}
 		}
 
 		if incrementalTrades {
-			if err := s.recomputeAffectedIncremental(ctx, addr, inserted, fills, now); err != nil {
+			if err := retryDeadlock(ctx, 3, func() error {
+				return s.recomputeAffectedIncremental(ctx, addr, inserted, fills, now)
+			}); err != nil {
 				s.logf("sync %s: incremental recompute failed: %v", addr, err)
-				if err2 := s.recomputeAffected(ctx, addr, fills, start, now); err2 != nil {
+				if err2 := retryDeadlock(ctx, 3, func() error {
+					return s.recomputeAffected(ctx, addr, fills, start, now)
+				}); err2 != nil {
 					return err2
 				}
 			}
 		} else {
-			if err := s.recomputeAffected(ctx, addr, fills, start, now); err != nil {
+			if err := retryDeadlock(ctx, 3, func() error {
+				return s.recomputeAffected(ctx, addr, fills, start, now)
+			}); err != nil {
 				return err
 			}
 		}
@@ -460,7 +515,9 @@ func (s *SyncService) SyncWallet(ctx context.Context, addr string, now time.Time
 		if err != nil {
 			s.logf("sync %s: positions fetch failed: %v", addr, err)
 		} else if snap != nil {
-			if rerr := s.repo.ReplacePositions(ctx, s.venueID, addr, snap); rerr != nil {
+			if rerr := retryDeadlock(ctx, 3, func() error {
+				return s.repo.ReplacePositions(ctx, s.venueID, addr, snap)
+			}); rerr != nil {
 				s.logf("sync %s: positions replace failed: %v", addr, rerr)
 			} else {
 				if _, err := s.repo.pool.Exec(ctx, `
@@ -479,7 +536,10 @@ func (s *SyncService) SyncWallet(ctx context.Context, addr string, now time.Time
 	if err := s.recalcAll(ctx, addr, now, truncated, &now, false); err != nil {
 		return err
 	}
-	if _, err := s.repo.PurgeBuffer(ctx, s.venueID, addr, now.Add(-s.opts.PurgeRetention)); err != nil {
+	if err := retryDeadlock(ctx, 3, func() error {
+		_, err := s.repo.PurgeBuffer(ctx, s.venueID, addr, now.Add(-s.opts.PurgeRetention))
+		return err
+	}); err != nil {
 		return err
 	}
 	return nil
@@ -517,7 +577,9 @@ func (s *SyncService) syncEquity(ctx context.Context, addr string, now time.Time
 	// Persist intraday samples from the "day" window (contract 000040).
 	for _, p := range windows["day"] {
 		v := p.Value
-		if err := s.repo.UpsertEquityIntraday(ctx, s.venueID, addr, p.Time, &v); err != nil {
+		if err := retryDeadlock(ctx, 3, func() error {
+			return s.repo.UpsertEquityIntraday(ctx, s.venueID, addr, p.Time, &v)
+		}); err != nil {
 			s.logf("sync %s: intraday upsert failed: %v", addr, err)
 		}
 	}
@@ -526,7 +588,9 @@ func (s *SyncService) syncEquity(ctx context.Context, addr string, now time.Time
 		if day.Date.Before(cutoff.Truncate(24*time.Hour)) || day.Date.After(now) {
 			continue
 		}
-		if err := s.repo.UpsertEquityDaily(ctx, s.venueID, addr, day); err != nil {
+		if err := retryDeadlock(ctx, 3, func() error {
+			return s.repo.UpsertEquityDaily(ctx, s.venueID, addr, day)
+		}); err != nil {
 			s.logf("sync %s: equity upsert failed: %v", addr, err)
 			return
 		}

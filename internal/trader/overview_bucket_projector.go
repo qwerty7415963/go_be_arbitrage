@@ -33,30 +33,54 @@ func (p *BucketProjector) Refresh(ctx context.Context, venueID uuid.UUID) {
 	})
 }
 
+const (
+	projectorLockSQL   = `SELECT pg_try_advisory_lock(hashtext('trader_bucket_projector:' || $1::text))`
+	projectorUnlockSQL = `SELECT pg_advisory_unlock(hashtext('trader_bucket_projector:' || $1::text))`
+)
+
+// acquireProjectorLock takes the session-level advisory lock on a dedicated
+// connection (no transaction spans the rebuild). It returns a release closure
+// that unlocks and returns the connection; ok is false when another session
+// already holds the lock.
+func (p *BucketProjector) acquireProjectorLock(ctx context.Context, venueID uuid.UUID) (release func(), ok bool, err error) {
+	conn, err := p.repo.pool.Acquire(ctx)
+	if err != nil {
+		return nil, false, err
+	}
+	var locked bool
+	if err := conn.QueryRow(ctx, projectorLockSQL, venueID).Scan(&locked); err != nil {
+		conn.Release()
+		return nil, false, err
+	}
+	if !locked {
+		conn.Release()
+		return nil, false, nil
+	}
+	release = func() {
+		_ = conn.QueryRow(context.Background(), projectorUnlockSQL, venueID).Scan(new(bool))
+		conn.Release()
+	}
+	return release, true, nil
+}
+
 func (p *BucketProjector) refreshOnce(ctx context.Context, venueID uuid.UUID) {
 	start := time.Now().UTC()
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Minute)
 	defer cancel()
-	// advisory lock transaction
-	tx, err := p.repo.pool.Begin(ctx)
-	if err != nil {
-		p.logf("projector: begin tx: %v", err)
-		return
-	}
-	defer tx.Rollback(context.Background())
 
-	var acquired bool
-	if err := tx.QueryRow(ctx, `SELECT pg_try_advisory_xact_lock(hashtext('trader_bucket_projector:' || $1::text))`, venueID).Scan(&acquired); err != nil {
+	release, ok, err := p.acquireProjectorLock(ctx, venueID)
+	if err != nil {
 		p.logf("projector: lock: %v", err)
 		return
 	}
-	if !acquired {
+	if !ok {
 		return
 	}
+	defer release()
 
-	// watermark check
+	// watermark check (autocommit; no transaction held across the rebuild)
 	var watermark time.Time
-	row := tx.QueryRow(ctx, `
+	row := p.repo.pool.QueryRow(ctx, `
 		SELECT GREATEST(
 			COALESCE((SELECT MAX(updated_at) FROM trader_period_metrics WHERE venue_id = $1), '1970-01-01'::timestamptz),
 			COALESCE((SELECT MAX(updated_at) FROM trader_equity_daily WHERE venue_id = $1), '1970-01-01'::timestamptz),
@@ -182,8 +206,6 @@ func (p *BucketProjector) refreshOnce(ctx context.Context, venueID uuid.UUID) {
 		RefreshStatus:       "ready",
 	}
 	_ = p.repo.UpsertProjectorState(ctx, readyState)
-
-	_ = tx.Commit(ctx)
 }
 
 func stateWatermark(s *BucketProjectorState) time.Time {
