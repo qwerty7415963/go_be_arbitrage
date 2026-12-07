@@ -154,3 +154,63 @@ func TestRepo_Follow_GroupOwnership(t *testing.T) {
 		t.Fatalf("follows=%d; invalid group must not create a follow", follows)
 	}
 }
+
+// Global unfollow stops following entirely: the follow is removed and the
+// wallet is detached from all of the user's groups, with removal events.
+func TestRepo_Unfollow_RemovesMemberships(t *testing.T) {
+	ctx := context.Background()
+	pool := testPool(t)
+	t.Cleanup(pool.Close)
+	repo := NewRepository(pool)
+	userID, venueID, addr := seedUserVenue(t, pool)
+
+	// Follow creates the default "Main" group + membership.
+	if _, _, err := repo.Follow(ctx, userID, []MemberInput{
+		{Venue: "traderfollow-test-venue", WalletAddress: addr},
+	}, uuid.Nil); err != nil {
+		t.Fatalf("follow: %v", err)
+	}
+
+	// Add a second group membership so unfollow must clear both.
+	extra := uuid.New()
+	if _, err := pool.Exec(ctx,
+		`INSERT INTO trader_groups (id, user_id, name) VALUES ($1,$2,'Extra')`, extra, userID); err != nil {
+		t.Fatalf("extra group: %v", err)
+	}
+	if _, err := pool.Exec(ctx,
+		`INSERT INTO trader_group_members (group_id, venue_id, wallet_address) VALUES ($1,$2,$3)`,
+		extra, venueID, addr); err != nil {
+		t.Fatalf("extra membership: %v", err)
+	}
+
+	n, err := repo.Unfollow(ctx, userID, []MemberInput{
+		{Venue: "traderfollow-test-venue", WalletAddress: addr},
+	})
+	if err != nil || n != 1 {
+		t.Fatalf("unfollow: %v n=%d", err, n)
+	}
+
+	var follows, members, events int
+	_ = pool.QueryRow(ctx, `
+		SELECT COUNT(*)::int FROM trader_follows
+		WHERE user_id=$1 AND venue_id=$2 AND wallet_address=$3`,
+		userID, venueID, addr).Scan(&follows)
+	_ = pool.QueryRow(ctx, `
+		SELECT COUNT(*)::int
+		FROM trader_group_members m
+		JOIN trader_groups g ON g.id = m.group_id
+		WHERE g.user_id=$1 AND m.wallet_address=$2`, userID, addr).Scan(&members)
+	_ = pool.QueryRow(ctx, `
+		SELECT COUNT(*)::int
+		FROM group_membership_events e
+		JOIN trader_groups g ON g.id = e.group_id
+		WHERE g.user_id=$1 AND e.wallet_address=$2 AND e.event_type='removed'`,
+		userID, addr).Scan(&events)
+
+	if follows != 0 || members != 0 {
+		t.Fatalf("unfollow must clear follow+memberships: follows=%d members=%d", follows, members)
+	}
+	if events != 2 {
+		t.Fatalf("removal events=%d want 2", events)
+	}
+}

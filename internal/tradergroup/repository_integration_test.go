@@ -418,3 +418,87 @@ func TestRepo_Delete_LastGroup(t *testing.T) {
 		t.Fatalf("delete last: want GROUP-004, got %v", err)
 	}
 }
+
+// Follow/membership unification: adding a member follows the wallet; removing it
+// from the last group unfollows while removing from one of several groups keeps
+// the follow. Members expose notify_enabled.
+func TestRepo_MembershipFollowUnification(t *testing.T) {
+	ctx := context.Background()
+	pool := testPool(t)
+	t.Cleanup(pool.Close)
+	repo := NewRepository(pool)
+	_, userA := testUser(t, pool)
+	venueID := testVenueID(t, pool)
+	addrs := seedRegistry(t, pool, venueID, 2)
+
+	g1, err := repo.Create(ctx, userA, "Unify A", "")
+	if err != nil {
+		t.Fatalf("create g1: %v", err)
+	}
+	g2, err := repo.Create(ctx, userA, "Unify B", "")
+	if err != nil {
+		t.Fatalf("create g2: %v", err)
+	}
+	t.Cleanup(func() { _, _ = pool.Exec(ctx, `DELETE FROM trader_groups WHERE user_id = $1`, userA) })
+
+	followed := func(addr string) bool {
+		var ok bool
+		if err := pool.QueryRow(ctx, `
+			SELECT EXISTS(SELECT 1 FROM trader_follows
+			WHERE user_id=$1 AND venue_id=$2 AND wallet_address=$3)`,
+			userA, venueID, addr).Scan(&ok); err != nil {
+			t.Fatalf("follow check: %v", err)
+		}
+		return ok
+	}
+
+	if _, _, err := repo.AddMembers(ctx, g1.ID, userA, []MemberInput{
+		{Venue: "tradergroup-test-venue", WalletAddress: addrs[0]},
+	}); err != nil {
+		t.Fatalf("add g1: %v", err)
+	}
+	if _, _, err := repo.AddMembers(ctx, g2.ID, userA, []MemberInput{
+		{Venue: "tradergroup-test-venue", WalletAddress: addrs[0]},
+	}); err != nil {
+		t.Fatalf("add g2: %v", err)
+	}
+	if !followed(addrs[0]) {
+		t.Fatal("adding a member must create a follow")
+	}
+
+	if _, err := repo.RemoveMembers(ctx, g1.ID, userA, venueID, []string{addrs[0]}); err != nil {
+		t.Fatalf("remove g1: %v", err)
+	}
+	if !followed(addrs[0]) {
+		t.Fatal("follow must remain while the wallet is still in another group")
+	}
+
+	if _, err := repo.RemoveMembers(ctx, g2.ID, userA, venueID, []string{addrs[0]}); err != nil {
+		t.Fatalf("remove g2: %v", err)
+	}
+	if followed(addrs[0]) {
+		t.Fatal("follow must be deleted after leaving the last group")
+	}
+
+	if _, _, err := repo.AddMembers(ctx, g1.ID, userA, []MemberInput{
+		{Venue: "tradergroup-test-venue", WalletAddress: addrs[1]},
+	}); err != nil {
+		t.Fatalf("add notify member: %v", err)
+	}
+	members, _, err := repo.ListMembers(ctx, g1.ID, userA, ListMembersParams{Page: 1, PageSize: 20})
+	if err != nil {
+		t.Fatalf("list members: %v", err)
+	}
+	found := false
+	for _, m := range members {
+		if m.WalletAddress == addrs[1] {
+			found = true
+			if !m.IsFollowed || !m.NotifyEnabled {
+				t.Fatalf("member must be followed with notify enabled: %+v", m)
+			}
+		}
+	}
+	if !found {
+		t.Fatal("added member not found in ListMembers")
+	}
+}

@@ -2101,6 +2101,35 @@ Migration `000052_notification_preferences`; follows always create a group membe
 | FGN-E-01 | Register ? follow with group | register ? list groups (`Main`) ? follow with `group_id` ? group members | Follow + membership atomic; default group present |
 | FGN-E-02 | Toggle preference gates delivery | register ? connect telegram ? PATCH toggle off ? dispatch category ? toggle on | No outbox while off; outbox when on |
 
+## Following ? Group Members Unification (contract v1.0, `plans/following-into-members/contract.md`)
+
+Migration `000055_follow_group_members`; membership and follow are unified in both directions: adding a member follows it, removing from the last group unfollows, and global unfollow detaches the wallet from all groups.
+
+### Unit
+
+| ID | Target | Input | Expected |
+|----|--------|-------|----------|
+| FGM-U-01 | AddMembers follow upsert | New member | Follow created with `notify_enabled=true`; existing follow untouched |
+| FGM-U-02 | RemoveMembers last group | Remove only membership | Follow deleted |
+| FGM-U-03 | RemoveMembers multi-group | Wallet still in another group | Follow kept |
+
+### Handler
+
+| ID | Endpoint | Scenario | Expected |
+|----|----------|----------|----------|
+| FGM-H-01 | GET /v1/trader-groups/{id}/members | Members list | Rows include `notify_enabled` |
+| FGM-H-02 | DELETE /v1/trader-follows | Unfollow | 200 `{unfollowed}`; memberships removed |
+| FGM-H-03 | DELETE /v1/trader-follows/{venue}/{address} | Unfollow one | 200 `{unfollowed}`; memberships removed |
+
+### Integration (`//go:build integration`)
+
+| ID | Function | Scenario | Expected |
+|----|----------|----------|----------|
+| FGM-I-01 | Migration 000055 | Membership without follow, then up | Follow backfilled (notify true); idempotent re-run keeps one |
+| FGM-I-02 | MembershipFollowUnification | Add to A and B ? remove A ? remove B | Follow created; kept after A; deleted after B; members expose notify |
+| FGM-I-03 | Unfollow removes memberships | Follow + second group ? unfollow | Follow and two memberships gone; two removal events |
+| FGM-I-04 | Telegram signal delivery (`TargetsForWallet`) | membership+follow; group+follow; follow off/group on; both off | 1 outbox row; 1 row (per-user dedup); 1 row; 0 rows; no stale `m.alias` error |
+
 ## HL Rate Budget & Data Reuse (contract v1.0, `plans/hl-rate-budget/contract.md`)
 
 BE only; no wire/DTO/migration changes. `sync=1` / `search` remain DB-only; `live=1`

@@ -7335,7 +7335,7 @@ const docTemplate = `{
                         "BearerAuth": []
                     }
                 ],
-                "description": "Removes the caller's follows. Group membership is not removed (unchanged). Requires JWT.",
+                "description": "Stops following entirely: removes the caller's follows and the wallets' memberships in all of the caller's groups. Requires JWT.",
                 "consumes": [
                     "application/json"
                 ],
@@ -7845,7 +7845,7 @@ const docTemplate = `{
                         "BearerAuth": []
                     }
                 ],
-                "description": "Removes the caller's follow for one wallet. Group membership is not removed (unchanged). Requires JWT.",
+                "description": "Stops following one wallet entirely: removes the follow and the wallet's memberships in all of the caller's groups. Requires JWT.",
                 "produces": [
                     "application/json"
                 ],

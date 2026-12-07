@@ -860,6 +860,15 @@ func (r *Repository) AddMembers(ctx context.Context, groupID, userID uuid.UUID, 
 		if !exists {
 			return 0, 0, domain.NewError(domain.ErrCodeNotFound, "unknown wallet: "+it.WalletAddress)
 		}
+		// Following and membership are unified: adding a member always ensures a
+		// follow (existing follows keep their notify/alias settings).
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO trader_follows (user_id, venue_id, wallet_address, notify_enabled)
+			VALUES ($1, $2, $3, TRUE)
+			ON CONFLICT (user_id, venue_id, wallet_address) DO NOTHING`,
+			userID, venueID, it.WalletAddress); err != nil {
+			return 0, 0, err
+		}
 		tag, err := tx.Exec(ctx, `
 			INSERT INTO trader_group_members (group_id, venue_id, wallet_address, note)
 			VALUES ($1, $2, $3, $4)
@@ -930,6 +939,19 @@ func (r *Repository) RemoveMembers(ctx context.Context, groupID, userID uuid.UUI
 		_, _ = tx.Exec(ctx, `
 			INSERT INTO group_membership_events (group_id, venue_id, wallet_address, event_type, actor_user_id)
 			VALUES ($1, $2, $3, 'removed', $4)`, groupID, rr.venue, rr.addr, userID)
+		// Keep follow ⇒ membership: drop the follow once the wallet leaves the
+		// user's last group. If it still belongs to another group, keep it.
+		if _, err := tx.Exec(ctx, `
+			DELETE FROM trader_follows f
+			WHERE f.user_id = $1 AND f.venue_id = $2 AND f.wallet_address = $3
+			  AND NOT EXISTS (
+				SELECT 1
+				FROM trader_group_members m
+				JOIN trader_groups g ON g.id = m.group_id
+				WHERE g.user_id = $1 AND m.venue_id = $2 AND m.wallet_address = $3
+			  )`, userID, rr.venue, rr.addr); err != nil {
+			return 0, err
+		}
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return 0, err
@@ -1028,7 +1050,8 @@ func (r *Repository) ListMembers(ctx context.Context, groupID, userID uuid.UUID,
 	// fetch members
 	mrows, err := r.pool.Query(ctx, `
 		SELECT m.venue_id, v.code, m.wallet_address, COALESCE(f.alias, r.display_name), m.note, m.updated_at,
-		       CASE WHEN f.user_id IS NOT NULL THEN TRUE ELSE FALSE END
+		       CASE WHEN f.user_id IS NOT NULL THEN TRUE ELSE FALSE END,
+		       COALESCE(f.notify_enabled, FALSE)
 		FROM trader_group_members m
 		JOIN venues v ON v.id = m.venue_id
 		LEFT JOIN trader_registry r ON r.venue_id = m.venue_id AND r.wallet_address = m.wallet_address
@@ -1038,18 +1061,19 @@ func (r *Repository) ListMembers(ctx context.Context, groupID, userID uuid.UUID,
 		return nil, 0, err
 	}
 	type memberBase struct {
-		venueID    uuid.UUID
-		venue      string
-		addr       string
-		display    *string
-		note       *string
-		updated    time.Time
-		isFollowed bool
+		venueID       uuid.UUID
+		venue         string
+		addr          string
+		display       *string
+		note          *string
+		updated       time.Time
+		isFollowed    bool
+		notifyEnabled bool
 	}
 	var bases []memberBase
 	for mrows.Next() {
 		var b memberBase
-		if err := mrows.Scan(&b.venueID, &b.venue, &b.addr, &b.display, &b.note, &b.updated, &b.isFollowed); err != nil {
+		if err := mrows.Scan(&b.venueID, &b.venue, &b.addr, &b.display, &b.note, &b.updated, &b.isFollowed, &b.notifyEnabled); err != nil {
 			mrows.Close()
 			return nil, 0, err
 		}
@@ -1097,6 +1121,7 @@ func (r *Repository) ListMembers(ctx context.Context, groupID, userID uuid.UUID,
 			Note:          b.note,
 			UpdatedAt:     b.updated,
 			IsFollowed:    b.isFollowed,
+			NotifyEnabled: b.notifyEnabled,
 			InGroups:      groupsByWallet[b.venueID.String()+"|"+strings.ToLower(strings.TrimSpace(b.addr))],
 		}
 		if mr.InGroups == nil {

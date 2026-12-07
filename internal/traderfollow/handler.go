@@ -225,7 +225,7 @@ type UnfollowRequest struct {
 
 // Unfollow godoc
 // @Summary      Bulk unfollow wallets
-// @Description  Removes the caller's follows. Group membership is not removed (unchanged). Requires JWT.
+// @Description  Stops following entirely: removes the caller's follows and the wallets' memberships in all of the caller's groups. Requires JWT.
 // @Tags         trader-follows
 // @Accept       json
 // @Produce      json
@@ -330,7 +330,7 @@ func (h *Handler) FollowOne(c *gin.Context) {
 
 // UnfollowOne godoc
 // @Summary      Unfollow one wallet
-// @Description  Removes the caller's follow for one wallet. Group membership is not removed (unchanged). Requires JWT.
+// @Description  Stops following one wallet entirely: removes the follow and the wallet's memberships in all of the caller's groups. Requires JWT.
 // @Tags         trader-follows
 // @Produce      json
 // @Security     BearerAuth

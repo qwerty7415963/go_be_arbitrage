@@ -243,9 +243,10 @@ func TestMigrate_000051_MarketDailyStatsUpDown(t *testing.T) {
 		}
 	}
 
-	// 000052 and 000053 sit above 000051, so roll back both to exercise the
-	// 000051 down.
-	if _, err := RunMigrate(url, []string{"down", "3"}); err != nil {
+	// Roll back every migration above 000051 to exercise its down (robust to
+	// newer migrations being added).
+	steps := fmt.Sprintf("%d", int(expectedVersion(t))-51+1)
+	if _, err := RunMigrate(url, []string{"down", steps}); err != nil {
 		t.Fatalf("migrate down 000051: %v", err)
 	}
 	for _, obj := range []string{
@@ -294,8 +295,10 @@ func TestMigrate_000052_NotificationPreferencesUpDown(t *testing.T) {
 		t.Fatal("user_notification_preferences missing after up")
 	}
 
-	// 000053 sits above 000052, so roll back both to exercise the 000052 down.
-	if _, err := RunMigrate(url, []string{"down", "2"}); err != nil {
+	// Roll back every migration above 000052 to exercise its down (robust to
+	// newer migrations being added).
+	steps := fmt.Sprintf("%d", int(expectedVersion(t))-52+1)
+	if _, err := RunMigrate(url, []string{"down", steps}); err != nil {
 		t.Fatalf("migrate down 000052: %v", err)
 	}
 	if exists("user_notification_preferences") {
@@ -533,8 +536,10 @@ func TestMigrate_000054_TraderPartitionedRetentionUpDown(t *testing.T) {
 		}
 	}
 
-	// Down restores plain tables and keeps every row.
-	if _, err := RunMigrate(url, []string{"down", "1"}); err != nil {
+	// Down restores plain tables and keeps every row. Roll back everything above
+	// 000054 so newer migrations do not shield it.
+	steps := fmt.Sprintf("%d", int(expectedVersion(t))-54+1)
+	if _, err := RunMigrate(url, []string{"down", steps}); err != nil {
 		t.Fatalf("migrate down 000054: %v", err)
 	}
 	for _, table := range tables {
@@ -565,5 +570,74 @@ func TestMigrate_000054_TraderPartitionedRetentionUpDown(t *testing.T) {
 		if n := rowCount(table); n != len(rows) {
 			t.Fatalf("%s rows after re-up = %d, want %d", table, n, len(rows))
 		}
+	}
+}
+
+// TestMigrate_000055_FollowGroupMembers verifies that existing memberships
+// without a follow are backfilled by migration 000055 (idempotent).
+func TestMigrate_000055_FollowGroupMembers(t *testing.T) {
+	url := setupMigrateTestDB(t)
+	if _, err := RunMigrate(url, []string{"goto", "54"}); err != nil {
+		t.Fatalf("migrate goto 54: %v", err)
+	}
+
+	host, port := migrateEnv(t)
+	ctx := context.Background()
+	pool, err := pgxpool.New(ctx,
+		fmt.Sprintf("postgres://test:test@%s:%s/%s?sslmode=disable", host, port, migrateTestDBName))
+	if err != nil {
+		t.Fatalf("connect to migrated db: %v", err)
+	}
+	defer pool.Close()
+
+	const wallet = "0x00000000000000000000000000000000000000c1"
+	if _, err := pool.Exec(ctx, `
+		WITH t AS (INSERT INTO tenants (name) VALUES ('mig-055') RETURNING id),
+		     u AS (INSERT INTO users (tenant_id, email, password_hash)
+		           SELECT id, 'mig055@example.com', 'x' FROM t RETURNING id),
+		     v AS (INSERT INTO venues (code, name, venue_type)
+		           VALUES ('mig-055', 'Mig 055', 'PERP_DEX') RETURNING id),
+		     g AS (INSERT INTO trader_groups (user_id, name)
+		           SELECT u.id, 'Main' FROM u RETURNING id)
+		INSERT INTO trader_group_members (group_id, venue_id, wallet_address)
+		SELECT g.id, v.id, $1 FROM g, v`, wallet); err != nil {
+		t.Fatalf("seed membership without follow: %v", err)
+	}
+
+	if _, err := RunMigrate(url, []string{"up"}); err != nil {
+		t.Fatalf("migrate up 000055: %v", err)
+	}
+
+	var follows int
+	var notify bool
+	if err := pool.QueryRow(ctx, `
+		SELECT COUNT(*)::int, COALESCE(BOOL_OR(f.notify_enabled), FALSE)
+		FROM trader_follows f
+		JOIN users u ON u.id = f.user_id
+		WHERE u.email = 'mig055@example.com' AND f.wallet_address = $1`, wallet).Scan(&follows, &notify); err != nil {
+		t.Fatalf("read backfilled follow: %v", err)
+	}
+	if follows != 1 || !notify {
+		t.Fatalf("backfill follow: count=%d notify=%v", follows, notify)
+	}
+
+	// Idempotent: re-running the backfill statement keeps a single follow.
+	if _, err := pool.Exec(ctx, `
+		INSERT INTO trader_follows (user_id, venue_id, wallet_address, notify_enabled, created_at, updated_at)
+		SELECT g.user_id, m.venue_id, m.wallet_address, TRUE, MIN(m.added_at), NOW()
+		FROM trader_group_members m
+		JOIN trader_groups g ON g.id = m.group_id
+		GROUP BY g.user_id, m.venue_id, m.wallet_address
+		ON CONFLICT (user_id, venue_id, wallet_address) DO NOTHING`); err != nil {
+		t.Fatalf("re-run backfill: %v", err)
+	}
+	if err := pool.QueryRow(ctx, `
+		SELECT COUNT(*)::int FROM trader_follows f
+		JOIN users u ON u.id = f.user_id
+		WHERE u.email = 'mig055@example.com' AND f.wallet_address = $1`, wallet).Scan(&follows); err != nil {
+		t.Fatalf("count after idempotent re-run: %v", err)
+	}
+	if follows != 1 {
+		t.Fatalf("backfill must be idempotent, got %d follows", follows)
 	}
 }
