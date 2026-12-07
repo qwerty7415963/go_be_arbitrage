@@ -112,7 +112,7 @@ func (r *Repository) TargetsForWallet(ctx context.Context, wallet string) ([]Not
 	rows, err := r.pool.Query(ctx, `
 		SELECT user_id, group_name, who, chat_id, locale, wallet_address FROM (
 			SELECT g.user_id, g.name AS group_name,
-			       COALESCE(m.alias, f.alias, r.display_name, m.wallet_address) AS who,
+			       COALESCE(f.alias, r.display_name, m.wallet_address) AS who,
 			       b.chat_id, b.locale, m.wallet_address
 			FROM trader_group_members m
 			JOIN trader_groups g ON g.id = m.group_id

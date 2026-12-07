@@ -94,6 +94,7 @@ type MemberRow struct {
 	DataStatus    string                `json:"data_status"`
 	InGroups      []GroupRef            `json:"in_groups"`
 	IsFollowed    bool                  `json:"is_followed"`
+	NotifyEnabled bool                  `json:"notify_enabled"`
 	Metrics       *trader.PeriodMetrics `json:"metrics"`
 }
 

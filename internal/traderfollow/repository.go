@@ -186,6 +186,42 @@ func (r *Repository) Unfollow(ctx context.Context, userID uuid.UUID, items []Mem
 			}
 			return 0, err
 		}
+		// Unfollow means stop following entirely: remove the wallet from all of
+		// the caller's groups (recording removal events), then delete the follow.
+		grows, err := tx.Query(ctx, `
+			SELECT m.group_id
+			FROM trader_group_members m
+			JOIN trader_groups g ON g.id = m.group_id
+			WHERE g.user_id = $1 AND m.venue_id = $2 AND m.wallet_address = $3`,
+			userID, venueID, addr)
+		if err != nil {
+			return 0, err
+		}
+		var groupIDs []uuid.UUID
+		for grows.Next() {
+			var gid uuid.UUID
+			if err := grows.Scan(&gid); err != nil {
+				grows.Close()
+				return 0, err
+			}
+			groupIDs = append(groupIDs, gid)
+		}
+		grows.Close()
+		if err := grows.Err(); err != nil {
+			return 0, err
+		}
+		if _, err := tx.Exec(ctx, `
+			DELETE FROM trader_group_members m
+			USING trader_groups g
+			WHERE m.group_id = g.id AND g.user_id = $1 AND m.venue_id = $2 AND m.wallet_address = $3`,
+			userID, venueID, addr); err != nil {
+			return 0, err
+		}
+		for _, gid := range groupIDs {
+			_, _ = tx.Exec(ctx, `
+				INSERT INTO group_membership_events (group_id, venue_id, wallet_address, event_type, actor_user_id)
+				VALUES ($1, $2, $3, 'removed', $4)`, gid, venueID, addr, userID)
+		}
 		tag, err := tx.Exec(ctx, `DELETE FROM trader_follows WHERE user_id=$1 AND venue_id=$2 AND wallet_address=$3`, userID, venueID, addr)
 		if err != nil {
 			return 0, err
