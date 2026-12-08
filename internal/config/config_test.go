@@ -211,7 +211,7 @@ func TestLoad_HLRateBudgetDefaults(t *testing.T) {
 	if cfg.SyncFullLookbackHot != 8760*time.Hour || cfg.SyncFullLookbackDefault != 2160*time.Hour {
 		t.Fatalf("lookback defaults: %v/%v", cfg.SyncFullLookbackHot, cfg.SyncFullLookbackDefault)
 	}
-	if cfg.SyncPortfolioInterval != 24*time.Hour || cfg.SyncPortfolioColdInterval != 72*time.Hour {
+	if cfg.SyncPortfolioInterval != 30*time.Minute || cfg.SyncPortfolioColdInterval != 72*time.Hour {
 		t.Fatalf("portfolio cadence defaults: %v/%v", cfg.SyncPortfolioInterval, cfg.SyncPortfolioColdInterval)
 	}
 }

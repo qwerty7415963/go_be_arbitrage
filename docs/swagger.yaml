@@ -63,6 +63,14 @@ definitions:
         items:
           type: string
         type: array
+      trader_portfolio_cold_interval_seconds:
+        type: integer
+      trader_portfolio_interval_seconds:
+        type: integer
+      trader_sync_batch_size:
+        type: integer
+      trader_sync_hot_interval_seconds:
+        type: integer
     type: object
   appsettings.PerpDexSettings:
     properties:
@@ -86,6 +94,14 @@ definitions:
         items:
           type: string
         type: array
+      trader_portfolio_cold_interval_seconds:
+        type: integer
+      trader_portfolio_interval_seconds:
+        type: integer
+      trader_sync_batch_size:
+        type: integer
+      trader_sync_hot_interval_seconds:
+        type: integer
     type: object
   appsettings.updatePerpDexesRequest:
     properties:
@@ -1611,6 +1627,8 @@ definitions:
         $ref: '#/definitions/trader.PerpBalancesDTO'
       spot:
         $ref: '#/definitions/trader.SpotBalancesDTO'
+      total_account_value:
+        type: number
     type: object
   trader.BucketDetail:
     properties:
@@ -2428,15 +2446,21 @@ definitions:
         type: string
       total:
         type: number
+      value_usd:
+        type: number
     type: object
   trader.SpotBalancesDTO:
     properties:
       as_of:
         type: string
+      available_usd:
+        type: number
       balances:
         items:
           $ref: '#/definitions/trader.SpotBalanceDTO'
         type: array
+      total_usd:
+        type: number
     type: object
   trader.TraderOverview:
     properties:

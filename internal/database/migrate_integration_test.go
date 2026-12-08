@@ -641,3 +641,124 @@ func TestMigrate_000055_FollowGroupMembers(t *testing.T) {
 		t.Fatalf("backfill must be idempotent, got %d follows", follows)
 	}
 }
+
+// TestMigrate_000057_SyncBatchIndexes verifies the scheduler scan/error indexes
+// exist after up and are removed by down.
+func TestMigrate_000057_SyncBatchIndexes(t *testing.T) {
+	url := setupMigrateTestDB(t)
+	if _, err := RunMigrate(url, []string{"up"}); err != nil {
+		t.Fatalf("migrate up: %v", err)
+	}
+	host, port := migrateEnv(t)
+	ctx := context.Background()
+	pool, err := pgxpool.New(ctx,
+		fmt.Sprintf("postgres://test:test@%s:%s/%s?sslmode=disable", host, port, migrateTestDBName))
+	if err != nil {
+		t.Fatalf("connect to migrated db: %v", err)
+	}
+	defer pool.Close()
+
+	exists := func(name string) bool {
+		var ok bool
+		if err := pool.QueryRow(ctx, "SELECT to_regclass($1) IS NOT NULL", name).Scan(&ok); err != nil {
+			t.Fatalf("check %s: %v", name, err)
+		}
+		return ok
+	}
+	indexes := []string{
+		"idx_trader_sync_state_scan",
+		"idx_trader_sync_state_error_due",
+	}
+	for _, idx := range indexes {
+		if !exists(idx) {
+			t.Fatalf("%s missing after up", idx)
+		}
+	}
+	var partialPredicate string
+	if err := pool.QueryRow(ctx, `
+		SELECT COALESCE(pg_get_expr(i.indpred, i.indrelid), '')
+		FROM pg_index i
+		WHERE i.indexrelid = to_regclass('idx_trader_sync_state_error_due')`).Scan(&partialPredicate); err != nil {
+		t.Fatalf("read partial predicate: %v", err)
+	}
+	if !strings.Contains(partialPredicate, "sync_status") || !strings.Contains(partialPredicate, "error") {
+		t.Fatalf("error index must be partial on sync_status='error', got %q", partialPredicate)
+	}
+
+	steps := fmt.Sprintf("%d", int(expectedVersion(t))-57+1)
+	if _, err := RunMigrate(url, []string{"down", steps}); err != nil {
+		t.Fatalf("migrate down 000057: %v", err)
+	}
+	for _, idx := range indexes {
+		if exists(idx) {
+			t.Fatalf("%s must be dropped by down", idx)
+		}
+	}
+
+	if _, err := RunMigrate(url, []string{"up"}); err != nil {
+		t.Fatalf("migrate up after down: %v", err)
+	}
+	for _, idx := range indexes {
+		if !exists(idx) {
+			t.Fatalf("%s must exist after re-up", idx)
+		}
+	}
+}
+
+// TestMigrate_000056_EquityPerpSplit verifies the perp equity columns exist
+// after up and are removed by down.
+func TestMigrate_000056_EquityPerpSplit(t *testing.T) {
+	url := setupMigrateTestDB(t)
+	if _, err := RunMigrate(url, []string{"up"}); err != nil {
+		t.Fatalf("migrate up: %v", err)
+	}
+	host, port := migrateEnv(t)
+	ctx := context.Background()
+	pool, err := pgxpool.New(ctx,
+		fmt.Sprintf("postgres://test:test@%s:%s/%s?sslmode=disable", host, port, migrateTestDBName))
+	if err != nil {
+		t.Fatalf("connect to migrated db: %v", err)
+	}
+	defer pool.Close()
+
+	hasColumn := func(table, column string) bool {
+		var ok bool
+		if err := pool.QueryRow(ctx, `
+			SELECT EXISTS (
+				SELECT 1 FROM information_schema.columns
+				WHERE table_schema='public' AND table_name=$1 AND column_name=$2
+			)`, table, column).Scan(&ok); err != nil {
+			t.Fatalf("column check %s.%s: %v", table, column, err)
+		}
+		return ok
+	}
+	for _, c := range []struct{ table, column string }{
+		{"trader_equity_daily", "start_equity_perp"},
+		{"trader_equity_daily", "end_equity_perp"},
+		{"trader_equity_daily", "peak_equity_perp"},
+		{"trader_equity_daily", "daily_return_perp"},
+		{"trader_equity_intraday", "account_value_perp"},
+	} {
+		if !hasColumn(c.table, c.column) {
+			t.Fatalf("%s.%s missing after up", c.table, c.column)
+		}
+	}
+
+	steps := fmt.Sprintf("%d", int(expectedVersion(t))-56+1)
+	if _, err := RunMigrate(url, []string{"down", steps}); err != nil {
+		t.Fatalf("migrate down 000056: %v", err)
+	}
+	if hasColumn("trader_equity_daily", "end_equity_perp") {
+		t.Fatal("end_equity_perp must be dropped by down")
+	}
+	if hasColumn("trader_equity_intraday", "account_value_perp") {
+		t.Fatal("account_value_perp must be dropped by down")
+	}
+
+	if _, err := RunMigrate(url, []string{"up"}); err != nil {
+		t.Fatalf("migrate up after down: %v", err)
+	}
+	if !hasColumn("trader_equity_daily", "end_equity_perp") {
+		t.Fatal("end_equity_perp must exist after re-up")
+	}
+}

@@ -33,6 +33,11 @@ type EquityDay struct {
 	EndEquity   *float64
 	PeakEquity  *float64
 	DailyReturn *float64
+	// Perp-only series (spot excluded), stored alongside the combined series.
+	StartEquityPerp *float64
+	EndEquityPerp   *float64
+	PeakEquityPerp  *float64
+	DailyReturnPerp *float64
 }
 
 // AggregateEquityDaily folds samples into per-UTC-day rows: start = first
@@ -92,14 +97,20 @@ func (r *Repository) UpsertEquityDaily(ctx context.Context, venueID uuid.UUID, a
 	_, err := r.pool.Exec(ctx, `
 		INSERT INTO trader_equity_daily
 			(venue_id, wallet_address, stat_date, start_equity, end_equity,
-			 peak_equity, net_cash_flow, daily_return)
-		VALUES ($1,$2,$3,$4,$5,$6,NULL,$7)
+			 peak_equity, net_cash_flow, daily_return,
+			 start_equity_perp, end_equity_perp, peak_equity_perp, daily_return_perp)
+		VALUES ($1,$2,$3,$4,$5,$6,NULL,$7,$8,$9,$10,$11)
 		ON CONFLICT (venue_id, wallet_address, stat_date) DO UPDATE SET
 			start_equity = EXCLUDED.start_equity, end_equity = EXCLUDED.end_equity,
 			peak_equity = EXCLUDED.peak_equity, daily_return = EXCLUDED.daily_return,
+			start_equity_perp = EXCLUDED.start_equity_perp,
+			end_equity_perp = EXCLUDED.end_equity_perp,
+			peak_equity_perp = EXCLUDED.peak_equity_perp,
+			daily_return_perp = EXCLUDED.daily_return_perp,
 			updated_at = NOW()`,
 		venueID, addr, day.Date.Format("2006-01-02"),
-		day.StartEquity, day.EndEquity, day.PeakEquity, day.DailyReturn)
+		day.StartEquity, day.EndEquity, day.PeakEquity, day.DailyReturn,
+		day.StartEquityPerp, day.EndEquityPerp, day.PeakEquityPerp, day.DailyReturnPerp)
 	return err
 }
 
@@ -130,27 +141,31 @@ func (r *Repository) ListEquityDaily(ctx context.Context, venueID uuid.UUID, add
 
 // EquityDailyRow is one stored equity day for the performance tab (§1.7).
 type EquityDailyRow struct {
-	Date        time.Time
-	EndEquity   *float64
-	DailyReturn *float64
+	Date            time.Time
+	EndEquity       *float64
+	DailyReturn     *float64
+	EndEquityPerp   *float64
+	DailyReturnPerp *float64
 }
 
 // EquityIntradayPoint is one stored intraday sample (migration 000040).
 type EquityIntradayPoint struct {
-	VenueID       uuid.UUID
-	WalletAddress string
-	SampledAt     time.Time
-	AccountValue  *float64
+	VenueID          uuid.UUID
+	WalletAddress    string
+	SampledAt        time.Time
+	AccountValue     *float64
+	AccountValuePerp *float64
 }
 
 // UpsertEquityIntraday replaces one intraday sample (idempotent).
-func (r *Repository) UpsertEquityIntraday(ctx context.Context, venueID uuid.UUID, addr string, sampledAt time.Time, accountValue *float64) error {
+func (r *Repository) UpsertEquityIntraday(ctx context.Context, venueID uuid.UUID, addr string, sampledAt time.Time, accountValue, accountValuePerp *float64) error {
 	_, err := r.pool.Exec(ctx, `
-		INSERT INTO trader_equity_intraday (venue_id, wallet_address, sampled_at, account_value)
-		VALUES ($1, $2, $3, $4)
+		INSERT INTO trader_equity_intraday (venue_id, wallet_address, sampled_at, account_value, account_value_perp)
+		VALUES ($1, $2, $3, $4, $5)
 		ON CONFLICT (venue_id, wallet_address, sampled_at) DO UPDATE SET
-			account_value = EXCLUDED.account_value`,
-		venueID, strings.ToLower(strings.TrimSpace(addr)), sampledAt.UTC(), accountValue)
+			account_value = EXCLUDED.account_value,
+			account_value_perp = EXCLUDED.account_value_perp`,
+		venueID, strings.ToLower(strings.TrimSpace(addr)), sampledAt.UTC(), accountValue, accountValuePerp)
 	return err
 }
 
@@ -165,7 +180,7 @@ func (r *Repository) ListEquityIntraday(ctx context.Context, venueID uuid.UUID, 
 		norm = append(norm, strings.ToLower(strings.TrimSpace(a)))
 	}
 	rows, err := r.pool.Query(ctx, `
-		SELECT venue_id, wallet_address, sampled_at, account_value
+		SELECT venue_id, wallet_address, sampled_at, account_value, account_value_perp
 		FROM trader_equity_intraday
 		WHERE venue_id = $1 AND wallet_address = ANY($2)
 		  AND sampled_at >= $3 AND sampled_at <= $4
@@ -178,7 +193,7 @@ func (r *Repository) ListEquityIntraday(ctx context.Context, venueID uuid.UUID, 
 	out := []EquityIntradayPoint{}
 	for rows.Next() {
 		var p EquityIntradayPoint
-		if err := rows.Scan(&p.VenueID, &p.WalletAddress, &p.SampledAt, &p.AccountValue); err != nil {
+		if err := rows.Scan(&p.VenueID, &p.WalletAddress, &p.SampledAt, &p.AccountValue, &p.AccountValuePerp); err != nil {
 			return nil, err
 		}
 		out = append(out, p)
@@ -190,7 +205,8 @@ func (r *Repository) ListEquityIntraday(ctx context.Context, venueID uuid.UUID, 
 // for GET .../performance (contract §1.7 equity array).
 func (r *Repository) ListEquityDailyRows(ctx context.Context, venueID uuid.UUID, addr string, from, to time.Time) ([]EquityDailyRow, error) {
 	rows, err := r.pool.Query(ctx, `
-		SELECT stat_date, end_equity, daily_return FROM trader_equity_daily
+		SELECT stat_date, end_equity, daily_return, end_equity_perp, daily_return_perp
+		FROM trader_equity_daily
 		WHERE venue_id = $1 AND wallet_address = $2
 		  AND stat_date >= $3 AND stat_date <= $4
 		ORDER BY stat_date ASC`,
@@ -202,7 +218,7 @@ func (r *Repository) ListEquityDailyRows(ctx context.Context, venueID uuid.UUID,
 	out := []EquityDailyRow{}
 	for rows.Next() {
 		var row EquityDailyRow
-		if err := rows.Scan(&row.Date, &row.EndEquity, &row.DailyReturn); err != nil {
+		if err := rows.Scan(&row.Date, &row.EndEquity, &row.DailyReturn, &row.EndEquityPerp, &row.DailyReturnPerp); err != nil {
 			return nil, err
 		}
 		out = append(out, row)

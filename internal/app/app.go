@@ -208,6 +208,18 @@ func New(cfg *config.Config) (*App, error) {
 	if err := appSettingsRepo.SeedIfNotExists(ctx, appsettings.SettingKeyOverviewSnapshotInterval, "900"); err != nil {
 		log.Warn("failed to seed app_settings", "error", err)
 	}
+	if err := appSettingsRepo.SeedIfNotExists(ctx, appsettings.SettingKeyTraderSyncHotInterval, "1800"); err != nil {
+		log.Warn("failed to seed app_settings", "error", err)
+	}
+	if err := appSettingsRepo.SeedIfNotExists(ctx, appsettings.SettingKeyTraderPortfolioInterval, "1800"); err != nil {
+		log.Warn("failed to seed app_settings", "error", err)
+	}
+	if err := appSettingsRepo.SeedIfNotExists(ctx, appsettings.SettingKeyTraderPortfolioColdInterval, "259200"); err != nil {
+		log.Warn("failed to seed app_settings", "error", err)
+	}
+	if err := appSettingsRepo.SeedIfNotExists(ctx, appsettings.SettingKeyTraderSyncBatchSize, "100"); err != nil {
+		log.Warn("failed to seed app_settings", "error", err)
+	}
 	appSettingsService := appsettings.NewService(appSettingsRepo, log)
 	appSettingsHandler := appsettings.NewHandler(appSettingsService)
 
@@ -352,6 +364,19 @@ func New(cfg *config.Config) (*App, error) {
 			WithPortfolioCacheTTL(cfg.HLPortfolioCacheTTL).
 			WithCacheMaxWallets(cfg.HLCacheMaxWallets).
 			WithOnSyncComplete(func(ctx context.Context) { go bucketProjector.Refresh(ctx, venueID) })
+
+		// Runtime sync cadence is admin-tunable via /v1/admin/settings (no env).
+		applySyncIntervals := func() {
+			bg := context.Background()
+			hot, _ := appSettingsService.TraderSyncHotInterval(bg)
+			portfolio, _ := appSettingsService.TraderPortfolioInterval(bg)
+			cold, _ := appSettingsService.TraderPortfolioColdInterval(bg)
+			batch, _ := appSettingsService.TraderSyncBatchSize(bg)
+			traderSyncSvc.SetIntervals(hot, portfolio, cold)
+			traderSyncSvc.SetBatchSize(batch)
+		}
+		applySyncIntervals()
+		appSettingsService.WithOnUpdate(func(appsettings.AdminSettings) { applySyncIntervals() })
 		wsHarvest = trader.NewWSHarvestService(traderRepo, venueID, 500, time.Second)
 		wsStream = hyperliquid.NewTradeStream("", hyperliquid.DefaultMaxCoins,
 			func(evs []hyperliquid.WSTradeEvent) { wsHarvest.Submit(trader.AdaptWSBatch(evs)) })
@@ -475,7 +500,9 @@ func New(cfg *config.Config) (*App, error) {
 const (
 	traderDiscoveryLimit    = 500
 	traderDiscoveryInterval = 15 * time.Minute
-	traderSyncInterval      = 3 * time.Hour
+	// Base scheduler tick; hot/cold wallet cadence is gated by the
+	// admin-tunable HotInterval/ColdInterval (see SyncAll).
+	traderSyncInterval      = time.Minute
 	traderSyncWorkers       = 4
 	traderWSRefreshInterval = time.Hour
 	retentionInterval       = 24 * time.Hour

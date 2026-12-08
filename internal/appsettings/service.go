@@ -38,6 +38,16 @@ type Service struct {
 	overviewCacheVal int
 	overviewCacheAt  time.Time
 	overviewCacheTTL time.Duration
+
+	// onUpdate is invoked after a successful admin settings update so runtime
+	// consumers (trader sync) can apply new intervals without a restart.
+	onUpdate func(AdminSettings)
+}
+
+// WithOnUpdate registers a callback invoked after SetAdminSettings succeeds.
+func (s *Service) WithOnUpdate(fn func(AdminSettings)) *Service {
+	s.onUpdate = fn
+	return s
 }
 
 func NewService(repo RepositoryInterface, loggers ...*logger.Logger) *Service {
@@ -273,15 +283,82 @@ func (s *Service) SetOverviewSnapshotInterval(ctx context.Context, seconds int, 
 	return nil
 }
 
+// intSetting reads an integer setting, falling back to def when absent or
+// outside [min,max].
+func (s *Service) intSetting(ctx context.Context, key string, def, min, max int) int {
+	raw, err := s.repo.Get(ctx, key)
+	if err != nil {
+		return def
+	}
+	v, err := strconv.Atoi(strings.TrimSpace(raw))
+	if err != nil || v < min || v > max {
+		return def
+	}
+	return v
+}
+
+func (s *Service) setIntSetting(ctx context.Context, key string, value, min, max int, userID uuid.UUID, field string) error {
+	if value < min || value > max {
+		return domain.NewError(domain.ErrCodeValidation, fmt.Sprintf("%s must be between %d and %d", field, min, max))
+	}
+	if err := s.repo.Set(ctx, key, strconv.Itoa(value), &userID); err != nil {
+		return fmt.Errorf("persist setting: %w", err)
+	}
+	return nil
+}
+
+func (s *Service) TraderSyncHotInterval(ctx context.Context) (time.Duration, error) {
+	v := s.intSetting(ctx, SettingKeyTraderSyncHotInterval, DefaultTraderSyncHotInterval, MinTraderSyncHotInterval, MaxTraderSyncHotInterval)
+	return time.Duration(v) * time.Second, nil
+}
+
+func (s *Service) SetTraderSyncHotInterval(ctx context.Context, seconds int, userID uuid.UUID) error {
+	return s.setIntSetting(ctx, SettingKeyTraderSyncHotInterval, seconds, MinTraderSyncHotInterval, MaxTraderSyncHotInterval, userID, "trader_sync_hot_interval_seconds")
+}
+
+func (s *Service) TraderPortfolioInterval(ctx context.Context) (time.Duration, error) {
+	v := s.intSetting(ctx, SettingKeyTraderPortfolioInterval, DefaultTraderPortfolioInterval, MinTraderPortfolioInterval, MaxTraderPortfolioInterval)
+	return time.Duration(v) * time.Second, nil
+}
+
+func (s *Service) SetTraderPortfolioInterval(ctx context.Context, seconds int, userID uuid.UUID) error {
+	return s.setIntSetting(ctx, SettingKeyTraderPortfolioInterval, seconds, MinTraderPortfolioInterval, MaxTraderPortfolioInterval, userID, "trader_portfolio_interval_seconds")
+}
+
+func (s *Service) TraderPortfolioColdInterval(ctx context.Context) (time.Duration, error) {
+	v := s.intSetting(ctx, SettingKeyTraderPortfolioColdInterval, DefaultTraderPortfolioColdInterval, MinTraderPortfolioColdInterval, MaxTraderPortfolioColdInterval)
+	return time.Duration(v) * time.Second, nil
+}
+
+func (s *Service) SetTraderPortfolioColdInterval(ctx context.Context, seconds int, userID uuid.UUID) error {
+	return s.setIntSetting(ctx, SettingKeyTraderPortfolioColdInterval, seconds, MinTraderPortfolioColdInterval, MaxTraderPortfolioColdInterval, userID, "trader_portfolio_cold_interval_seconds")
+}
+
+func (s *Service) TraderSyncBatchSize(ctx context.Context) (int, error) {
+	return s.intSetting(ctx, SettingKeyTraderSyncBatchSize, DefaultTraderSyncBatchSize, MinTraderSyncBatchSize, MaxTraderSyncBatchSize), nil
+}
+
+func (s *Service) SetTraderSyncBatchSize(ctx context.Context, size int, userID uuid.UUID) error {
+	return s.setIntSetting(ctx, SettingKeyTraderSyncBatchSize, size, MinTraderSyncBatchSize, MaxTraderSyncBatchSize, userID, "trader_sync_batch_size")
+}
+
 // GetAdminSettings returns all admin settings.
 func (s *Service) GetAdminSettings(ctx context.Context) (AdminSettings, error) {
 	maxWallets, _ := s.MaxWalletsPerUser(ctx)
 	dexes, _ := s.GetPerpDexes(ctx)
 	interval, _ := s.OverviewSnapshotInterval(ctx)
+	hot, _ := s.TraderSyncHotInterval(ctx)
+	portfolio, _ := s.TraderPortfolioInterval(ctx)
+	cold, _ := s.TraderPortfolioColdInterval(ctx)
+	batch, _ := s.TraderSyncBatchSize(ctx)
 	return AdminSettings{
-		MaxWalletsPerUser:               maxWallets,
-		PerpDexes:                       dexes,
-		OverviewSnapshotIntervalSeconds: int(interval.Seconds()),
+		MaxWalletsPerUser:                  maxWallets,
+		PerpDexes:                          dexes,
+		OverviewSnapshotIntervalSeconds:    int(interval.Seconds()),
+		TraderSyncHotIntervalSeconds:       int(hot.Seconds()),
+		TraderPortfolioIntervalSeconds:     int(portfolio.Seconds()),
+		TraderPortfolioColdIntervalSeconds: int(cold.Seconds()),
+		TraderSyncBatchSize:                batch,
 	}, nil
 }
 
@@ -300,6 +377,31 @@ func (s *Service) SetAdminSettings(ctx context.Context, req updateAdminSettingsR
 	if req.OverviewSnapshotIntervalSeconds != nil {
 		if err := s.SetOverviewSnapshotInterval(ctx, *req.OverviewSnapshotIntervalSeconds, userID); err != nil {
 			return err
+		}
+	}
+	if req.TraderSyncHotIntervalSeconds != nil {
+		if err := s.SetTraderSyncHotInterval(ctx, *req.TraderSyncHotIntervalSeconds, userID); err != nil {
+			return err
+		}
+	}
+	if req.TraderPortfolioIntervalSeconds != nil {
+		if err := s.SetTraderPortfolioInterval(ctx, *req.TraderPortfolioIntervalSeconds, userID); err != nil {
+			return err
+		}
+	}
+	if req.TraderPortfolioColdIntervalSeconds != nil {
+		if err := s.SetTraderPortfolioColdInterval(ctx, *req.TraderPortfolioColdIntervalSeconds, userID); err != nil {
+			return err
+		}
+	}
+	if req.TraderSyncBatchSize != nil {
+		if err := s.SetTraderSyncBatchSize(ctx, *req.TraderSyncBatchSize, userID); err != nil {
+			return err
+		}
+	}
+	if s.onUpdate != nil {
+		if settings, err := s.GetAdminSettings(ctx); err == nil {
+			s.onUpdate(settings)
 		}
 	}
 	return nil
