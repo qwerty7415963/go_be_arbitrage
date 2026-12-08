@@ -402,7 +402,9 @@ func (r *Repository) List(ctx context.Context, userID uuid.UUID, params ListGrou
 
 		// equity days
 		erows, err := r.pool.Query(ctx, `
-			SELECT venue_id, wallet_address, stat_date, start_equity, end_equity
+			SELECT venue_id, wallet_address, stat_date,
+			       COALESCE(start_equity_perp, start_equity) AS start_equity,
+			       COALESCE(end_equity_perp, end_equity) AS end_equity
 			FROM trader_equity_daily
 			WHERE (venue_id, wallet_address) IN (SELECT unnest($1::uuid[]), unnest($2::text[]))`, vids, addrs)
 		if err == nil {
@@ -939,7 +941,7 @@ func (r *Repository) RemoveMembers(ctx context.Context, groupID, userID uuid.UUI
 		_, _ = tx.Exec(ctx, `
 			INSERT INTO group_membership_events (group_id, venue_id, wallet_address, event_type, actor_user_id)
 			VALUES ($1, $2, $3, 'removed', $4)`, groupID, rr.venue, rr.addr, userID)
-		// Keep follow ⇒ membership: drop the follow once the wallet leaves the
+		// Keep follow â‡’ membership: drop the follow once the wallet leaves the
 		// user's last group. If it still belongs to another group, keep it.
 		if _, err := tx.Exec(ctx, `
 			DELETE FROM trader_follows f
@@ -1133,7 +1135,7 @@ func (r *Repository) ListMembers(ctx context.Context, groupID, userID uuid.UUID,
 		_ = r.pool.QueryRow(ctx, `SELECT account_value FROM trader_position_summary WHERE venue_id=$1 AND wallet_address=$2`, b.venueID, b.addr).Scan(&av)
 		if av == nil {
 			var eq *float64
-			_ = r.pool.QueryRow(ctx, `SELECT end_equity FROM trader_equity_daily WHERE venue_id=$1 AND wallet_address=$2 ORDER BY stat_date DESC LIMIT 1`, b.venueID, b.addr).Scan(&eq)
+			_ = r.pool.QueryRow(ctx, `SELECT COALESCE(end_equity_perp, end_equity) FROM trader_equity_daily WHERE venue_id=$1 AND wallet_address=$2 ORDER BY stat_date DESC LIMIT 1`, b.venueID, b.addr).Scan(&eq)
 			av = eq
 		}
 		mr.AccountValue = av
@@ -1556,7 +1558,8 @@ func (r *Repository) Overview(ctx context.Context, userID uuid.UUID, period stri
 		}
 		// latest equity fallback
 		erows, _ := r.pool.Query(ctx, `
-			SELECT venue_id, wallet_address, stat_date, end_equity
+			SELECT venue_id, wallet_address, stat_date,
+			       COALESCE(end_equity_perp, end_equity) AS end_equity
 			FROM trader_equity_daily
 			WHERE (venue_id, wallet_address) IN (SELECT unnest($1::uuid[]), unnest($2::text[]))`, vids, addrs)
 		if erows != nil {
@@ -1934,7 +1937,9 @@ func (r *Repository) Stats(ctx context.Context, groupID, userID uuid.UUID, perio
 		}
 		// equity daily
 		erows, _ := r.pool.Query(ctx, `
-			SELECT venue_id, wallet_address, stat_date, start_equity, end_equity
+			SELECT venue_id, wallet_address, stat_date,
+			       COALESCE(start_equity_perp, start_equity) AS start_equity,
+			       COALESCE(end_equity_perp, end_equity) AS end_equity
 			FROM trader_equity_daily
 			WHERE (venue_id, wallet_address) IN (SELECT unnest($1::uuid[]), unnest($2::text[]))`, vids, addrs)
 		if erows != nil {
@@ -2750,7 +2755,9 @@ func (r *Repository) Performance(ctx context.Context, groupID, userID uuid.UUID,
 	for _, wl := range wallets {
 		// equity daily rows
 		rows, err := r.pool.Query(ctx, `
-			SELECT stat_date, start_equity, end_equity
+			SELECT stat_date,
+			       COALESCE(start_equity_perp, start_equity) AS start_equity,
+			       COALESCE(end_equity_perp, end_equity) AS end_equity
 			FROM trader_equity_daily
 			WHERE venue_id = $1 AND wallet_address = $2
 			  AND stat_date >= $3 AND stat_date <= $4
@@ -3019,7 +3026,7 @@ func (r *Repository) OwnerOf(ctx context.Context, groupID uuid.UUID) (uuid.UUID,
 	return owner, nil
 }
 
-// VenueIDByCode resolves a venue code to its id (unknown �+' 404).
+// VenueIDByCode resolves a venue code to its id (unknown ï¿½+' 404).
 func (r *Repository) VenueIDByCode(ctx context.Context, code string) (uuid.UUID, error) {
 	var id uuid.UUID
 	err := r.pool.QueryRow(ctx,

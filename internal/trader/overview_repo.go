@@ -111,9 +111,9 @@ func (r *Repository) UniverseSize(ctx context.Context, venueID uuid.UUID, period
 func accountBucketsQuery() string {
 	return `
 		WITH latest_equity AS (
-		  SELECT DISTINCT ON (wallet_address) wallet_address, end_equity
+		  SELECT DISTINCT ON (wallet_address) wallet_address, COALESCE(end_equity_perp, end_equity) AS end_equity
 		  FROM trader_equity_daily
-		  WHERE venue_id = $1 AND end_equity IS NOT NULL
+		  WHERE venue_id = $1 AND COALESCE(end_equity_perp, end_equity) IS NOT NULL
 		  ORDER BY wallet_address, stat_date DESC
 		),
 		bucketed AS (
@@ -171,9 +171,9 @@ func (r *Repository) AggregateAccountBuckets(ctx context.Context, venueID uuid.U
 func accountWalletCountQuery() string {
 	return `
 		SELECT COUNT(*)::int FROM (
-		  SELECT DISTINCT ON (wallet_address) end_equity
+		  SELECT DISTINCT ON (wallet_address) COALESCE(end_equity_perp, end_equity) AS end_equity
 		  FROM trader_equity_daily
-		  WHERE venue_id = $1 AND end_equity IS NOT NULL
+		  WHERE venue_id = $1 AND COALESCE(end_equity_perp, end_equity) IS NOT NULL
 		  ORDER BY wallet_address, stat_date DESC
 		) t WHERE end_equity > 0`
 }
@@ -243,9 +243,9 @@ func (r *Repository) SeriesWalletCount(ctx context.Context, venueID uuid.UUID, p
 func accountDailyPnLSeriesQuery() string {
 	return `
 		WITH latest_equity AS (
-		  SELECT DISTINCT ON (wallet_address) wallet_address, end_equity
+		  SELECT DISTINCT ON (wallet_address) wallet_address, COALESCE(end_equity_perp, end_equity) AS end_equity
 		  FROM trader_equity_daily
-		  WHERE venue_id = $1 AND end_equity IS NOT NULL
+		  WHERE venue_id = $1 AND COALESCE(end_equity_perp, end_equity) IS NOT NULL
 		  ORDER BY wallet_address, stat_date DESC
 		),
 		wallet_bucket AS (

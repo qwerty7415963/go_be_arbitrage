@@ -12772,6 +12772,18 @@ const docTemplate = `{
                     "items": {
                         "type": "string"
                     }
+                },
+                "trader_portfolio_cold_interval_seconds": {
+                    "type": "integer"
+                },
+                "trader_portfolio_interval_seconds": {
+                    "type": "integer"
+                },
+                "trader_sync_batch_size": {
+                    "type": "integer"
+                },
+                "trader_sync_hot_interval_seconds": {
+                    "type": "integer"
                 }
             }
         },
@@ -12808,6 +12820,18 @@ const docTemplate = `{
                     "items": {
                         "type": "string"
                     }
+                },
+                "trader_portfolio_cold_interval_seconds": {
+                    "type": "integer"
+                },
+                "trader_portfolio_interval_seconds": {
+                    "type": "integer"
+                },
+                "trader_sync_batch_size": {
+                    "type": "integer"
+                },
+                "trader_sync_hot_interval_seconds": {
+                    "type": "integer"
                 }
             }
         },
@@ -15035,6 +15059,9 @@ const docTemplate = `{
                 },
                 "spot": {
                     "$ref": "#/definitions/trader.SpotBalancesDTO"
+                },
+                "total_account_value": {
+                    "type": "number"
                 }
             }
         },
@@ -16272,6 +16299,9 @@ const docTemplate = `{
                 },
                 "total": {
                     "type": "number"
+                },
+                "value_usd": {
+                    "type": "number"
                 }
             }
         },
@@ -16281,11 +16311,17 @@ const docTemplate = `{
                 "as_of": {
                     "type": "string"
                 },
+                "available_usd": {
+                    "type": "number"
+                },
                 "balances": {
                     "type": "array",
                     "items": {
                         "$ref": "#/definitions/trader.SpotBalanceDTO"
                     }
+                },
+                "total_usd": {
+                    "type": "number"
                 }
             }
         },

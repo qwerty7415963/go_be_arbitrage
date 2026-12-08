@@ -203,6 +203,24 @@ func (l *LiveClient) FetchSpotState(ctx context.Context, address string) (*SpotS
 	return res, err
 }
 
+// FetchAllMids returns current mids (spot USD valuation).
+func (l *LiveClient) FetchAllMids(ctx context.Context) (map[string]string, error) {
+	release, err := l.acquire(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+	var res map[string]string
+	err = l.doWithRetry(ctx, func() error {
+		ctx2, cancel := l.singleCtx(ctx)
+		defer cancel()
+		var e error
+		res, e = l.inner.FetchAllMids(ctx2)
+		return e
+	})
+	return res, err
+}
+
 // FetchUserFills implements recent fills (§1.4, 2000 most recent).
 func (l *LiveClient) FetchUserFills(ctx context.Context, address string) ([]Fill, error) {
 	release, err := l.acquire(ctx)

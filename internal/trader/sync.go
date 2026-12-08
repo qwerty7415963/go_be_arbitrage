@@ -3,6 +3,7 @@ package trader
 import (
 	"context"
 	"errors"
+	"hash/fnv"
 	"log"
 	"os"
 	"strconv"
@@ -35,10 +36,20 @@ type SyncOptions struct {
 	WalletTimeout time.Duration
 	// Workers sizes the SyncAll pool (1 = sequential).
 	Workers int
+	// RateLimitAbortAfter stops feeding new wallets into the pool after this
+	// many consecutive rate-limit failures (contract sync-batch-priority D6;
+	// default 10, <=0 disables the early abort).
+	RateLimitAbortAfter int
+	// SyncCompleteMinInterval throttles the onSyncComplete hook so a per-minute
+	// batch cannot rebuild overview buckets continuously (D7; default 5m).
+	SyncCompleteMinInterval time.Duration
 	// ColdAfter marks wallets without recent trades cold (slower cycle).
 	ColdAfter time.Duration
 	// ColdInterval is the minimum gap between cold-wallet passes.
 	ColdInterval time.Duration
+	// HotInterval is the minimum gap between hot-wallet passes (admin-tunable
+	// at runtime via /v1/admin/settings; default 30m).
+	HotInterval time.Duration
 	// PortfolioInterval is the minimum gap between equity refreshes for hot
 	// wallets; PortfolioColdInterval applies to cold wallets (W5).
 	PortfolioInterval     time.Duration
@@ -68,9 +79,12 @@ func DefaultSyncOptions() SyncOptions {
 		LBRefFresh:               24 * time.Hour,
 		WalletTimeout:            10 * time.Minute,
 		Workers:                  1,
+		RateLimitAbortAfter:      10,
+		SyncCompleteMinInterval:  5 * time.Minute,
 		ColdAfter:                7 * 24 * time.Hour,
 		ColdInterval:             24 * time.Hour,
-		PortfolioInterval:        24 * time.Hour,
+		HotInterval:              30 * time.Minute,
+		PortfolioInterval:        30 * time.Minute,
 		PortfolioColdInterval:    72 * time.Hour,
 		IncrementalOverlap:       5 * time.Minute,
 		IncrementalCanaryPercent: 100,
@@ -140,11 +154,20 @@ func (o *SyncOptions) withDefaults() SyncOptions {
 	if o.Workers > 0 {
 		d.Workers = o.Workers
 	}
+	if o.RateLimitAbortAfter > 0 {
+		d.RateLimitAbortAfter = o.RateLimitAbortAfter
+	}
+	if o.SyncCompleteMinInterval > 0 {
+		d.SyncCompleteMinInterval = o.SyncCompleteMinInterval
+	}
 	if o.ColdAfter > 0 {
 		d.ColdAfter = o.ColdAfter
 	}
 	if o.ColdInterval > 0 {
 		d.ColdInterval = o.ColdInterval
+	}
+	if o.HotInterval > 0 {
+		d.HotInterval = o.HotInterval
 	}
 	if o.PortfolioInterval > 0 {
 		d.PortfolioInterval = o.PortfolioInterval
@@ -236,6 +259,80 @@ type SyncService struct {
 	onSyncComplete    func(ctx context.Context)
 	logf              func(format string, args ...any)
 	counters          syncCounters
+
+	intervalMu        sync.RWMutex
+	hotGate           time.Duration
+	portfolioHotGate  time.Duration
+	portfolioColdGate time.Duration
+
+	batchMu sync.RWMutex
+	batch   int
+
+	completeMu       sync.Mutex
+	lastSyncComplete time.Time
+}
+
+const (
+	defaultSyncBatchSize = 100
+	minSyncBatchSize     = 10
+	maxSyncBatchSize     = 500
+)
+
+// SetIntervals updates the runtime sync cadence (admin settings); zero values
+// keep the current value.
+func (s *SyncService) SetIntervals(hot, portfolioHot, portfolioCold time.Duration) {
+	s.intervalMu.Lock()
+	defer s.intervalMu.Unlock()
+	if hot > 0 {
+		s.hotGate = hot
+	}
+	if portfolioHot > 0 {
+		s.portfolioHotGate = portfolioHot
+	}
+	if portfolioCold > 0 {
+		s.portfolioColdGate = portfolioCold
+	}
+}
+
+func (s *SyncService) walletHotInterval() time.Duration {
+	s.intervalMu.RLock()
+	defer s.intervalMu.RUnlock()
+	return s.hotGate
+}
+
+func (s *SyncService) portfolioHotInterval() time.Duration {
+	s.intervalMu.RLock()
+	defer s.intervalMu.RUnlock()
+	return s.portfolioHotGate
+}
+
+// SetBatchSize updates the per-tick wallet cap (admin settings); values are
+// clamped to [10, 500].
+func (s *SyncService) SetBatchSize(n int) {
+	if n < minSyncBatchSize {
+		n = minSyncBatchSize
+	}
+	if n > maxSyncBatchSize {
+		n = maxSyncBatchSize
+	}
+	s.batchMu.Lock()
+	s.batch = n
+	s.batchMu.Unlock()
+}
+
+func (s *SyncService) batchSize() int {
+	s.batchMu.RLock()
+	defer s.batchMu.RUnlock()
+	if s.batch <= 0 {
+		return defaultSyncBatchSize
+	}
+	return s.batch
+}
+
+func (s *SyncService) portfolioColdInterval() time.Duration {
+	s.intervalMu.RLock()
+	defer s.intervalMu.RUnlock()
+	return s.portfolioColdGate
 }
 
 // rawPortfolioFetcher is implemented by venue adapters that can expose the
@@ -246,9 +343,14 @@ type rawPortfolioFetcher interface {
 }
 
 func NewSyncService(repo *Repository, fetch FillFetcher, venueID uuid.UUID, opts SyncOptions) *SyncService {
+	resolved := opts.withDefaults()
 	return &SyncService{repo: repo, fetch: fetch, venueID: venueID,
-		opts: opts.withDefaults(), logf: log.Printf,
-		cacheMaxWallets: defaultCacheMaxWallets}
+		opts: resolved, logf: log.Printf,
+		hotGate:           resolved.HotInterval,
+		portfolioHotGate:  resolved.PortfolioInterval,
+		portfolioColdGate: resolved.PortfolioColdInterval,
+		batch:             defaultSyncBatchSize,
+		cacheMaxWallets:   defaultCacheMaxWallets}
 }
 
 // WithPortfolio enables the equity-curve job (V1.1); nil disables it.
@@ -501,9 +603,9 @@ func (s *SyncService) SyncWallet(ctx context.Context, addr string, now time.Time
 	}
 
 	hot := tierFor(lastTrade, true, now, s.opts.ColdAfter) == tierHot
-	portfolioInterval := s.opts.PortfolioInterval
+	portfolioInterval := s.portfolioHotInterval()
 	if !hot {
-		portfolioInterval = s.opts.PortfolioColdInterval
+		portfolioInterval = s.portfolioColdInterval()
 	}
 	if s.portfolio != nil && (state.LastPortfolioSyncAt == nil ||
 		now.Sub(*state.LastPortfolioSyncAt) >= portfolioInterval) {
@@ -570,28 +672,71 @@ func (s *SyncService) syncEquity(ctx context.Context, addr string, now time.Time
 	if s.liveCache != nil && raw != nil {
 		s.publishPortfolioCache(addr, raw, time.Now().UTC())
 	}
-	var points []EquityPoint
+	var points, perpPoints []EquityPoint
 	for _, w := range []string{"day", "week", "month", "allTime"} {
 		points = append(points, windows[w]...)
 	}
-	// Persist intraday samples from the "day" window (contract 000040).
+	for _, w := range []string{"perpDay", "perpWeek", "perpMonth", "perpAllTime"} {
+		perpPoints = append(perpPoints, windows[w]...)
+	}
+	// Persist intraday samples from the "day" + "perpDay" windows (contract
+	// 000040); the perp sample at the same timestamp is stored alongside.
+	perpByTime := map[int64]float64{}
+	for _, p := range windows["perpDay"] {
+		perpByTime[p.Time.UnixMilli()] = p.Value
+	}
 	for _, p := range windows["day"] {
 		v := p.Value
+		var pv *float64
+		if x, ok := perpByTime[p.Time.UnixMilli()]; ok {
+			val := x
+			pv = &val
+		}
 		if err := retryDeadlock(ctx, 3, func() error {
-			return s.repo.UpsertEquityIntraday(ctx, s.venueID, addr, p.Time, &v)
+			return s.repo.UpsertEquityIntraday(ctx, s.venueID, addr, p.Time, &v, pv)
 		}); err != nil {
 			s.logf("sync %s: intraday upsert failed: %v", addr, err)
 		}
 	}
 	cutoff := now.Add(-s.opts.PurgeRetention)
-	for _, day := range AggregateEquityDaily(points) {
+	combinedDays := AggregateEquityDaily(points)
+	perpDays := AggregateEquityDaily(perpPoints)
+	for key, day := range combinedDays {
 		if day.Date.Before(cutoff.Truncate(24*time.Hour)) || day.Date.After(now) {
 			continue
+		}
+		if pd, ok := perpDays[key]; ok {
+			day.StartEquityPerp = pd.StartEquity
+			day.EndEquityPerp = pd.EndEquity
+			day.PeakEquityPerp = pd.PeakEquity
+			day.DailyReturnPerp = pd.DailyReturn
 		}
 		if err := retryDeadlock(ctx, 3, func() error {
 			return s.repo.UpsertEquityDaily(ctx, s.venueID, addr, day)
 		}); err != nil {
 			s.logf("sync %s: equity upsert failed: %v", addr, err)
+			return
+		}
+	}
+	// Perp-only days not present in the combined series.
+	for key, pd := range perpDays {
+		if _, ok := combinedDays[key]; ok {
+			continue
+		}
+		if pd.Date.Before(cutoff.Truncate(24*time.Hour)) || pd.Date.After(now) {
+			continue
+		}
+		day := EquityDay{
+			Date:            pd.Date,
+			StartEquityPerp: pd.StartEquity,
+			EndEquityPerp:   pd.EndEquity,
+			PeakEquityPerp:  pd.PeakEquity,
+			DailyReturnPerp: pd.DailyReturn,
+		}
+		if err := retryDeadlock(ctx, 3, func() error {
+			return s.repo.UpsertEquityDaily(ctx, s.venueID, addr, day)
+		}); err != nil {
+			s.logf("sync %s: perp equity upsert failed: %v", addr, err)
 			return
 		}
 	}
@@ -602,10 +747,13 @@ func (s *SyncService) syncEquity(ctx context.Context, addr string, now time.Time
 }
 
 // equityWindowsFromPortfolio derives the durable equity windows from the raw
-// portfolio payload (base windows only, mirroring HLPortfolioAdapter).
+// portfolio payload: combined (base) and perp-only (perp*) windows.
 func equityWindowsFromPortfolio(raw map[string]hyperliquid.PortfolioSeries) map[string][]EquityPoint {
 	out := map[string][]EquityPoint{}
-	for _, window := range []string{"day", "week", "month", "allTime"} {
+	for _, window := range []string{
+		"day", "week", "month", "allTime",
+		"perpDay", "perpWeek", "perpMonth", "perpAllTime",
+	} {
 		for _, p := range raw[window].AccountValue {
 			v, err := strconv.ParseFloat(strings.TrimSpace(p.Value), 64)
 			if err != nil || p.Time <= 0 {
@@ -959,38 +1107,160 @@ func fanOut(ctx context.Context, items []string, workers int, fn func(string) er
 	return done, failed
 }
 
-// SyncAll processes due wallets: pending first, hot on every tick, cold past
-// ColdInterval, errored inside backoff skipped. Continues past per-wallet
+// retryJitter returns a deterministic 0..30% addition to an error backoff so
+// wallets that failed together do not retry in a synchronized wave.
+func retryJitter(addr string, retry int, base time.Duration) time.Duration {
+	if base <= 0 {
+		return 0
+	}
+	max := base * 3 / 10
+	if max <= 0 {
+		return 0
+	}
+	h := fnv.New64a()
+	_, _ = h.Write([]byte(strings.ToLower(strings.TrimSpace(addr))))
+	_, _ = h.Write([]byte(":"))
+	_, _ = h.Write([]byte(strconv.Itoa(retry)))
+	return time.Duration(h.Sum64() % uint64(max+1))
+}
+
+// walletDue reports whether a registry wallet should run this scheduler tick.
+// Pending/never-synced wallets always run; hot wallets are gated by the
+// admin-tunable HotInterval, cold by ColdInterval; errored wallets cool down
+// inside backoff + jitter (retried by a later cycle).
+func (s *SyncService) walletDue(it SyncItem, now time.Time) bool {
+	if it.Status == "error" {
+		delay := backoffDelay(it.RetryCount)
+		delay += retryJitter(it.Address, it.RetryCount, delay)
+		if now.Before(it.UpdatedAt.Add(delay)) {
+			return false
+		}
+	}
+	if it.LastSuccess == nil {
+		return true
+	}
+	if tierFor(it.LastTradeAt, true, now, s.opts.ColdAfter) == tierCold {
+		return now.Sub(*it.LastSuccess) >= s.opts.ColdInterval
+	}
+	return now.Sub(*it.LastSuccess) >= s.walletHotInterval()
+}
+
+// selectDueBatch walks the repository-ordered candidates and keeps at most
+// limit wallets that are due now.
+func (s *SyncService) selectDueBatch(items []SyncItem, now time.Time, limit int) []string {
+	if limit <= 0 {
+		return nil
+	}
+	due := make([]string, 0, limit)
+	for _, it := range items {
+		if len(due) >= limit {
+			break
+		}
+		if s.walletDue(it, now) {
+			due = append(due, it.Address)
+		}
+	}
+	return due
+}
+
+// shouldFireSyncComplete throttles the completion hook (default 5m) so a
+// per-minute batch cannot continuously rebuild overview buckets.
+func (s *SyncService) shouldFireSyncComplete(now time.Time) bool {
+	interval := s.opts.SyncCompleteMinInterval
+	if interval <= 0 {
+		return true
+	}
+	s.completeMu.Lock()
+	defer s.completeMu.Unlock()
+	if !s.lastSyncComplete.IsZero() && now.Sub(s.lastSyncComplete) < interval {
+		return false
+	}
+	s.lastSyncComplete = now
+	return true
+}
+
+// fanOutAbort is fanOut with a rate-limit circuit breaker: after abortAfter
+// consecutive rate-limit failures it stops feeding new wallets; in-flight
+// wallets finish normally. abortAfter <= 0 disables the breaker.
+func fanOutAbort(ctx context.Context, items []string, workers, abortAfter int, fn func(string) error) (done, failed int, aborted bool) {
+	if workers < 1 {
+		workers = 1
+	}
+	var mu sync.Mutex
+	var wg sync.WaitGroup
+	var consecutiveRateLimit int
+	stop := make(chan struct{})
+	var stopOnce sync.Once
+	ch := make(chan string)
+	for w := 0; w < workers; w++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for addr := range ch {
+				// Fixed pacing floor; the shared HL budget is the real limiter.
+				// Prevents a tight retry loop when wallets fail fast upstream.
+				time.Sleep(50 * time.Millisecond)
+				err := fn(addr)
+				mu.Lock()
+				if err != nil {
+					failed++
+					if abortAfter > 0 && isRateLimit(err) {
+						consecutiveRateLimit++
+						if consecutiveRateLimit >= abortAfter {
+							aborted = true
+							stopOnce.Do(func() { close(stop) })
+						}
+					} else {
+						consecutiveRateLimit = 0
+					}
+				} else {
+					done++
+					consecutiveRateLimit = 0
+				}
+				mu.Unlock()
+			}
+		}()
+	}
+feed:
+	for _, addr := range items {
+		select {
+		case <-ctx.Done():
+			break feed
+		case <-stop:
+			break feed
+		case ch <- addr:
+		}
+	}
+	close(ch)
+	wg.Wait()
+	return done, failed, aborted
+}
+
+// SyncAll processes one bounded, prioritized batch: pending/oldest data
+// vintage first, follows/groups ahead when due, hot past HotInterval, cold
+// past ColdInterval, errored inside backoff skipped. Continues past per-wallet
 // failures; returns (done, failed).
 func (s *SyncService) SyncAll(ctx context.Context, now time.Time) (done, failed int) {
 	start := time.Now().UTC()
 	defer s.recordRun(start)
-	items, err := s.repo.ListSyncQueue(ctx, s.venueID)
+	batch := s.batchSize()
+	candidateLimit := batch * 4
+	if candidateLimit < 400 {
+		candidateLimit = 400
+	}
+	items, err := s.repo.ListSyncBatch(ctx, s.venueID, now, s.walletHotInterval(), candidateLimit)
 	if err != nil {
 		s.logf("sync list: %v", err)
 		return 0, 0
 	}
-	var due []string
-	for _, it := range items {
-		if it.Status == "error" && now.Before(it.UpdatedAt.Add(backoffDelay(it.RetryCount))) {
-			continue // cooling down; retried by a later cycle
-		}
-		if it.LastSuccess == nil {
-			due = append(due, it.Address) // pending or never succeeded
-			continue
-		}
-		tier := tierFor(it.LastTradeAt, true, now, s.opts.ColdAfter)
-		if tier == tierCold && now.Sub(*it.LastSuccess) < s.opts.ColdInterval {
-			continue
-		}
-		due = append(due, it.Address)
-	}
-	done, failed = fanOut(ctx, due, s.opts.Workers, func(addr string) error {
+	due := s.selectDueBatch(items, now, batch)
+	var aborted bool
+	done, failed, aborted = fanOutAbort(ctx, due, s.opts.Workers, s.opts.RateLimitAbortAfter, func(addr string) error {
 		return s.SyncWallet(ctx, addr, now)
 	})
-	s.logf("sync finished venue=%s done=%d failed=%d duration_ms=%d",
-		s.venueID, done, failed, time.Since(start).Milliseconds())
-	if s.onSyncComplete != nil && done > 0 {
+	s.logf("sync finished venue=%s candidates=%d selected=%d done=%d failed=%d aborted=%t duration_ms=%d",
+		s.venueID, len(items), len(due), done, failed, aborted, time.Since(start).Milliseconds())
+	if s.onSyncComplete != nil && done > 0 && s.shouldFireSyncComplete(now) {
 		s.onSyncComplete(ctx)
 	}
 	return done, failed

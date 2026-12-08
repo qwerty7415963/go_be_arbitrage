@@ -212,9 +212,10 @@ func fetchSingle(fetch func() (any, error)) (any, bool, bool, error) {
 
 // BalancesDTO is GET /traders/{wallet}/balances (§1.3).
 type BalancesDTO struct {
-	Perp       *PerpBalancesDTO `json:"perp"`
-	Spot       *SpotBalancesDTO `json:"spot"`
-	DataStatus DataStatus       `json:"data_status"`
+	Perp              *PerpBalancesDTO `json:"perp"`
+	Spot              *SpotBalancesDTO `json:"spot"`
+	DataStatus        DataStatus       `json:"data_status"`
+	TotalAccountValue *float64         `json:"total_account_value"`
 }
 
 type PerpBalancesDTO struct {
@@ -230,8 +231,10 @@ type PerpBalancesDTO struct {
 }
 
 type SpotBalancesDTO struct {
-	Balances []SpotBalanceDTO `json:"balances"`
-	AsOf     *time.Time       `json:"as_of"`
+	Balances     []SpotBalanceDTO `json:"balances"`
+	AsOf         *time.Time       `json:"as_of"`
+	TotalUsd     *float64         `json:"total_usd"`
+	AvailableUsd *float64         `json:"available_usd"`
 }
 
 type SpotBalanceDTO struct {
@@ -240,6 +243,7 @@ type SpotBalanceDTO struct {
 	Total    *float64 `json:"total"`
 	Hold     *float64 `json:"hold"`
 	EntryNtl *float64 `json:"entry_ntl"`
+	ValueUsd *float64 `json:"value_usd"`
 }
 
 // FillsPage is GET /traders/{wallet}/fills (§1.4). Rows newest-first

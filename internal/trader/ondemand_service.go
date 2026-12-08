@@ -211,21 +211,77 @@ func (s *Service) Balances(ctx context.Context, venueCode, rawAddr string) (*Bal
 			perp = p
 		}()
 		func() {
+			if s.onDemand == nil {
+				spotErr = errUpstreamUnavailable
+				return
+			}
 			st, err := s.onDemand.FetchSpotState(ctx, addr)
 			if err != nil {
 				spotErr = err
 				return
 			}
+			var mids map[string]string
+			if f, ok := s.onDemand.(interface {
+				FetchAllMids(ctx context.Context) (map[string]string, error)
+			}); ok {
+				if m, err := f.FetchAllMids(ctx); err == nil {
+					mids = m
+				}
+			}
+			priceOf := func(coin string) *float64 {
+				if strings.EqualFold(coin, "USDC") {
+					one := 1.0
+					return &one
+				}
+				if mids == nil {
+					return nil
+				}
+				for _, key := range []string{coin + "/USDC", coin} {
+					if raw, ok := mids[key]; ok {
+						if v, err := strconv.ParseFloat(strings.TrimSpace(raw), 64); err == nil {
+							return &v
+						}
+					}
+				}
+				return nil
+			}
 			rows := make([]SpotBalanceDTO, 0, len(st.Balances))
+			totalUsd := 0.0
+			availUsd := 0.0
+			hasTotal, hasAvail := false, false
 			for _, b := range st.Balances {
+				coin := strings.ToUpper(strings.TrimSpace(b.Coin))
+				total := parseFloatPtr(b.Total)
+				hold := parseFloatPtr(b.Hold)
+				price := priceOf(coin)
+				var valueUsd *float64
+				if price != nil && total != nil {
+					v := *total * *price
+					valueUsd = &v
+					totalUsd += v
+					hasTotal = true
+					if hold != nil {
+						availUsd += (*total - *hold) * *price
+						hasAvail = true
+					}
+				}
 				rows = append(rows, SpotBalanceDTO{
-					Coin: strings.ToUpper(strings.TrimSpace(b.Coin)), Token: strconv.FormatInt(b.Token, 10),
-					Total: parseFloatPtr(b.Total), Hold: parseFloatPtr(b.Hold),
-					EntryNtl: parseFloatPtr(b.EntryNtl),
+					Coin: coin, Token: strconv.FormatInt(b.Token, 10),
+					Total: total, Hold: hold, EntryNtl: parseFloatPtr(b.EntryNtl),
+					ValueUsd: valueUsd,
 				})
 			}
 			t := now
-			spot = &SpotBalancesDTO{Balances: rows, AsOf: &t}
+			dto := &SpotBalancesDTO{Balances: rows, AsOf: &t}
+			if hasTotal {
+				v := totalUsd
+				dto.TotalUsd = &v
+			}
+			if hasAvail {
+				v := availUsd
+				dto.AvailableUsd = &v
+			}
+			spot = dto
 		}()
 		if perp == nil && spot == nil {
 			// Both sides failed: do not cache empty; caller degrades to
@@ -239,7 +295,21 @@ func (s *Service) Balances(ctx context.Context, venueCode, rawAddr string) (*Bal
 		if perpErr != nil || spotErr != nil {
 			status = DataError
 		}
-		return &BalancesDTO{Perp: perp, Spot: spot, DataStatus: status}, nil
+		var totalAV *float64
+		if perp != nil && perp.AccountValue != nil {
+			v := *perp.AccountValue
+			totalAV = &v
+		}
+		if spot != nil && spot.AvailableUsd != nil {
+			if totalAV == nil {
+				v := *spot.AvailableUsd
+				totalAV = &v
+			} else {
+				v := *totalAV + *spot.AvailableUsd
+				totalAV = &v
+			}
+		}
+		return &BalancesDTO{Perp: perp, Spot: spot, DataStatus: status, TotalAccountValue: totalAV}, nil
 	})
 	if fetchErr != nil {
 		if stale, _, found := s.cache.get(key); found {
@@ -1035,15 +1105,41 @@ func (s *Service) performanceSynced(ctx context.Context, venueID uuid.UUID, addr
 		}
 		pm, _ := s.repo.GetPeriodMetrics(ctx, venueID, addr, period)
 
-		// Equity rows (all available).
+		// Equity rows (all available). Perps mode reads the perp-only series;
+		// combined reads the base (spot+perp) series. Missing perp data falls
+		// back to combined and marks metrics partial (D7).
+		perpMode := mode == PerformanceModePerps
+		pickEnd := func(r EquityDailyRow) *float64 {
+			if perpMode && r.EndEquityPerp != nil {
+				return r.EndEquityPerp
+			}
+			return r.EndEquity
+		}
+		pickReturn := func(r EquityDailyRow) *float64 {
+			if perpMode && r.DailyReturnPerp != nil {
+				return r.DailyReturnPerp
+			}
+			return r.DailyReturn
+		}
 		from := now.AddDate(-1, 0, 0)
 		eqRows, _ := s.repo.ListEquityDailyRows(ctx, venueID, addr, from, now)
+		perpFallback := false
+		if perpMode && len(eqRows) > 0 {
+			hasPerp := false
+			for _, r := range eqRows {
+				if r.EndEquityPerp != nil {
+					hasPerp = true
+					break
+				}
+			}
+			perpFallback = !hasPerp
+		}
 		equity := make([]EquityPointDTO, 0, len(eqRows))
 		for _, r := range eqRows {
 			equity = append(equity, EquityPointDTO{
 				Date:        r.Date.UTC().Format("2006-01-02"),
-				EndEquity:   r.EndEquity,
-				DailyReturn: r.DailyReturn,
+				EndEquity:   pickEnd(r),
+				DailyReturn: pickReturn(r),
 			})
 		}
 		if equity == nil {
@@ -1064,12 +1160,33 @@ func (s *Service) performanceSynced(ctx context.Context, venueID uuid.UUID, addr
 			}
 			cutoff := now.Add(-dur)
 			av := make([]SeriesPointDTO, 0)
-			for _, r := range eqRows {
-				if r.Date.UTC().Before(cutoff) {
-					continue
+			if rng == "24H" {
+				// 24H uses stored intraday samples (perp/combined).
+				if pts, err := s.repo.ListEquityIntraday(ctx, venueID, []string{addr}, cutoff, now); err == nil {
+					for _, p := range pts {
+						var v *float64
+						if perpMode {
+							if p.AccountValuePerp != nil {
+								v = p.AccountValuePerp
+							} else {
+								v = p.AccountValue
+							}
+						} else {
+							v = p.AccountValue
+						}
+						if v != nil {
+							av = append(av, SeriesPointDTO{Time: p.SampledAt.UTC(), Value: *v})
+						}
+					}
 				}
-				if r.EndEquity != nil {
-					av = append(av, SeriesPointDTO{Time: r.Date.UTC(), Value: *r.EndEquity})
+			} else {
+				for _, r := range eqRows {
+					if r.Date.UTC().Before(cutoff) {
+						continue
+					}
+					if v := pickEnd(r); v != nil {
+						av = append(av, SeriesPointDTO{Time: r.Date.UTC(), Value: *v})
+					}
 				}
 			}
 			// PnL from daily stats realized_pnl.
@@ -1125,6 +1242,11 @@ func (s *Service) performanceSynced(ctx context.Context, venueID uuid.UUID, addr
 		} else {
 			dataStatus = DataError
 			perfMetrics = &PerformanceMetricsDTO{DataStatus: DataError, IsPartial: true, MetricsAsOf: &asOf}
+		}
+		if perpFallback && perfMetrics != nil {
+			cpy := *perfMetrics
+			cpy.IsPartial = true
+			perfMetrics = &cpy
 		}
 
 		syncedAt := reg.UpdatedAt

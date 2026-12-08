@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 )
@@ -14,6 +15,7 @@ type mockRepo struct {
 	gets    int
 	sets    int
 	lastSet string
+	vals    map[string]string
 }
 
 func (m *mockRepo) Get(ctx context.Context, key string) (string, error) {
@@ -21,12 +23,18 @@ func (m *mockRepo) Get(ctx context.Context, key string) (string, error) {
 	if m.err != nil {
 		return "", m.err
 	}
+	if m.vals != nil {
+		return m.vals[key], nil
+	}
 	return m.val, nil
 }
 
 func (m *mockRepo) Set(ctx context.Context, key, value string, updatedBy *uuid.UUID) error {
 	m.sets++
 	m.lastSet = value
+	if m.vals != nil {
+		m.vals[key] = value
+	}
 	return nil
 }
 
@@ -202,5 +210,95 @@ func TestSetPerpDexes_CacheInvalidated(t *testing.T) {
 	v, err := svc.GetPerpDexes(ctx)
 	if err != nil || len(v) != 0 {
 		t.Fatalf("expected empty after invalidation, got %v %v", v, err)
+	}
+}
+
+func TestTraderSyncIntervals_Defaults(t *testing.T) {
+	repo := &mockRepo{err: errors.New("db down")}
+	svc := NewService(repo)
+	ctx := context.Background()
+
+	hot, err := svc.TraderSyncHotInterval(ctx)
+	if err != nil || hot != time.Duration(DefaultTraderSyncHotInterval)*time.Second {
+		t.Fatalf("hot = %v %v", hot, err)
+	}
+	portfolio, err := svc.TraderPortfolioInterval(ctx)
+	if err != nil || portfolio != time.Duration(DefaultTraderPortfolioInterval)*time.Second {
+		t.Fatalf("portfolio = %v %v", portfolio, err)
+	}
+	cold, err := svc.TraderPortfolioColdInterval(ctx)
+	if err != nil || cold != time.Duration(DefaultTraderPortfolioColdInterval)*time.Second {
+		t.Fatalf("cold = %v %v", cold, err)
+	}
+	batch, err := svc.TraderSyncBatchSize(ctx)
+	if err != nil || batch != DefaultTraderSyncBatchSize {
+		t.Fatalf("batch = %v %v", batch, err)
+	}
+}
+
+func TestSetAdminSettings_TraderIntervals_PersistsAndNotifies(t *testing.T) {
+	repo := &mockRepo{vals: map[string]string{}}
+	svc := NewService(repo)
+	ctx := context.Background()
+
+	var got AdminSettings
+	calls := 0
+	svc.WithOnUpdate(func(s AdminSettings) {
+		got = s
+		calls++
+	})
+
+	hot, portfolio, cold, batch := 3600, 7200, 43200, 250
+	err := svc.SetAdminSettings(ctx, updateAdminSettingsRequest{
+		TraderSyncHotIntervalSeconds:       &hot,
+		TraderPortfolioIntervalSeconds:     &portfolio,
+		TraderPortfolioColdIntervalSeconds: &cold,
+		TraderSyncBatchSize:                &batch,
+	}, uuid.New())
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if repo.vals[SettingKeyTraderSyncHotInterval] != "3600" {
+		t.Fatalf("hot persisted = %q", repo.vals[SettingKeyTraderSyncHotInterval])
+	}
+	if repo.vals[SettingKeyTraderPortfolioInterval] != "7200" {
+		t.Fatalf("portfolio persisted = %q", repo.vals[SettingKeyTraderPortfolioInterval])
+	}
+	if repo.vals[SettingKeyTraderPortfolioColdInterval] != "43200" {
+		t.Fatalf("cold persisted = %q", repo.vals[SettingKeyTraderPortfolioColdInterval])
+	}
+	if repo.vals[SettingKeyTraderSyncBatchSize] != "250" {
+		t.Fatalf("batch persisted = %q", repo.vals[SettingKeyTraderSyncBatchSize])
+	}
+	if calls != 1 {
+		t.Fatalf("onUpdate calls = %d", calls)
+	}
+	if got.TraderSyncHotIntervalSeconds != 3600 || got.TraderPortfolioIntervalSeconds != 7200 || got.TraderPortfolioColdIntervalSeconds != 43200 || got.TraderSyncBatchSize != 250 {
+		t.Fatalf("onUpdate settings = %+v", got)
+	}
+}
+
+func TestSetTraderSyncIntervals_Validation(t *testing.T) {
+	repo := &mockRepo{vals: map[string]string{}}
+	svc := NewService(repo)
+	ctx := context.Background()
+	uid := uuid.New()
+
+	cases := []struct {
+		name string
+		call func() error
+	}{
+		{"hot below min", func() error { return svc.SetTraderSyncHotInterval(ctx, MinTraderSyncHotInterval-1, uid) }},
+		{"hot above max", func() error { return svc.SetTraderSyncHotInterval(ctx, MaxTraderSyncHotInterval+1, uid) }},
+		{"portfolio below min", func() error { return svc.SetTraderPortfolioInterval(ctx, MinTraderPortfolioInterval-1, uid) }},
+		{"cold below min", func() error { return svc.SetTraderPortfolioColdInterval(ctx, MinTraderPortfolioColdInterval-1, uid) }},
+		{"cold above max", func() error { return svc.SetTraderPortfolioColdInterval(ctx, MaxTraderPortfolioColdInterval+1, uid) }},
+		{"batch below min", func() error { return svc.SetTraderSyncBatchSize(ctx, MinTraderSyncBatchSize-1, uid) }},
+		{"batch above max", func() error { return svc.SetTraderSyncBatchSize(ctx, MaxTraderSyncBatchSize+1, uid) }},
+	}
+	for _, tc := range cases {
+		if err := tc.call(); err == nil {
+			t.Fatalf("%s: expected error", tc.name)
+		}
 	}
 }

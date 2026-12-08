@@ -252,15 +252,27 @@ func TestPerf_SyncThroughput(t *testing.T) {
 	opts := DefaultSyncOptions()
 	opts.Workers = 4
 	svc := NewSyncService(repo, perfFakeFills{}, venueID, opts)
+	// The scheduler is now batch-capped; drain all due wallets across ticks.
+	svc.SetBatchSize(maxSyncBatchSize)
 
 	start := time.Now()
-	done, failed := svc.SyncAll(ctx, time.Now().UTC())
-	elapsed := time.Since(start)
-	if done != n || failed != 0 {
-		t.Fatalf("throughput: done=%d failed=%d", done, failed)
+	total := 0
+	for pass := 0; pass < 20; pass++ {
+		done, failed := svc.SyncAll(ctx, time.Now().UTC())
+		if failed != 0 {
+			t.Fatalf("throughput pass %d: failed=%d", pass, failed)
+		}
+		total += done
+		if done == 0 {
+			break
+		}
 	}
-	t.Logf("sync throughput: %d wallets in %s (%.0f/min)", n, elapsed,
-		float64(n)/elapsed.Minutes())
+	elapsed := time.Since(start)
+	if total != n {
+		t.Fatalf("throughput: done=%d, want %d", total, n)
+	}
+	t.Logf("sync throughput: %d wallets in %s (%.0f/min)", total, elapsed,
+		float64(total)/elapsed.Minutes())
 }
 
 // PERF-03: WS burst of 100k events through the harvest path.

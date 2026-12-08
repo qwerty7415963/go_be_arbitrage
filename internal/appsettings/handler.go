@@ -26,9 +26,13 @@ type updatePerpDexesRequest struct {
 }
 
 type updateAdminSettingsRequest struct {
-	MaxWalletsPerUser               *int      `json:"max_wallets_per_user"`
-	PerpDexes                       *[]string `json:"perp_dexes"`
-	OverviewSnapshotIntervalSeconds *int      `json:"overview_snapshot_interval_seconds"`
+	MaxWalletsPerUser                  *int      `json:"max_wallets_per_user"`
+	PerpDexes                          *[]string `json:"perp_dexes"`
+	OverviewSnapshotIntervalSeconds    *int      `json:"overview_snapshot_interval_seconds"`
+	TraderSyncHotIntervalSeconds       *int      `json:"trader_sync_hot_interval_seconds"`
+	TraderPortfolioIntervalSeconds     *int      `json:"trader_portfolio_interval_seconds"`
+	TraderPortfolioColdIntervalSeconds *int      `json:"trader_portfolio_cold_interval_seconds"`
+	TraderSyncBatchSize                *int      `json:"trader_sync_batch_size"`
 }
 
 // GetSettings godoc

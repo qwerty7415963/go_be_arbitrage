@@ -110,8 +110,8 @@ func (a HLFillAdapter) FetchTraderFills(ctx context.Context, address string, sta
 	return out, truncated, nil
 }
 
-// HLPortfolioAdapter maps Hyperliquid portfolio histories onto equity points,
-// keeping base windows only (day/week/month/allTime; perp* variants ignored).
+// HLPortfolioAdapter maps Hyperliquid portfolio histories onto equity points
+// for both combined (day/week/month/allTime) and perp-only (perp*) windows.
 type HLPortfolioAdapter struct {
 	C *hyperliquid.Client
 }
@@ -130,7 +130,10 @@ func (a HLPortfolioAdapter) FetchPortfolio(ctx context.Context, address string) 
 		return nil, err
 	}
 	out := map[string][]EquityPoint{}
-	for _, window := range []string{"day", "week", "month", "allTime"} {
+	for _, window := range []string{
+		"day", "week", "month", "allTime",
+		"perpDay", "perpWeek", "perpMonth", "perpAllTime",
+	} {
 		for _, p := range raw[window].AccountValue {
 			v, err := strconv.ParseFloat(strings.TrimSpace(p.Value), 64)
 			if err != nil || p.Time <= 0 {

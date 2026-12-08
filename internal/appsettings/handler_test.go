@@ -191,3 +191,103 @@ func TestHandler_UpdatePerpDexes_NoUser(t *testing.T) {
 		t.Fatalf("expected 403, got %d: %s", w.Code, w.Body.String())
 	}
 }
+
+func TestHandler_UpdateSettings_TraderIntervals(t *testing.T) {
+	repo := &mockRepo{vals: map[string]string{}}
+	svc := NewService(repo)
+	h := NewHandler(svc)
+
+	router := gin.New()
+	router.Use(gin.Recovery())
+	router.Use(func(c *gin.Context) { c.Set("user_id", "00000000-0000-0000-0000-000000000001"); c.Next() })
+	admin := router.Group("/v1/admin/settings")
+	admin.PATCH("", h.UpdateAdminSettings)
+
+	body := map[string]int{
+		"trader_sync_hot_interval_seconds":       3600,
+		"trader_portfolio_interval_seconds":      7200,
+		"trader_portfolio_cold_interval_seconds": 43200,
+		"trader_sync_batch_size":                 250,
+	}
+	b, _ := json.Marshal(body)
+	req, _ := http.NewRequest("PATCH", "/v1/admin/settings", bytes.NewBuffer(b))
+	req.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+	router.ServeHTTP(w, req)
+
+	if w.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", w.Code, w.Body.String())
+	}
+	if repo.vals[SettingKeyTraderSyncHotInterval] != "3600" {
+		t.Fatalf("hot persisted = %q", repo.vals[SettingKeyTraderSyncHotInterval])
+	}
+	if repo.vals[SettingKeyTraderPortfolioColdInterval] != "43200" {
+		t.Fatalf("cold persisted = %q", repo.vals[SettingKeyTraderPortfolioColdInterval])
+	}
+	if repo.vals[SettingKeyTraderSyncBatchSize] != "250" {
+		t.Fatalf("batch persisted = %q", repo.vals[SettingKeyTraderSyncBatchSize])
+	}
+}
+
+func TestHandler_GetAdminSettings_IncludesTraderIntervals(t *testing.T) {
+	repo := &mockRepo{vals: map[string]string{
+		SettingKeyTraderSyncHotInterval:       "3600",
+		SettingKeyTraderPortfolioInterval:     "7200",
+		SettingKeyTraderPortfolioColdInterval: "43200",
+		SettingKeyTraderSyncBatchSize:         "250",
+	}}
+	svc := NewService(repo)
+	h := NewHandler(svc)
+
+	router := gin.New()
+	router.Use(gin.Recovery())
+	router.Use(func(c *gin.Context) { c.Set("user_id", "00000000-0000-0000-0000-000000000001"); c.Next() })
+	admin := router.Group("/v1/admin/settings")
+	admin.GET("", h.GetAdminSettings)
+
+	req, _ := http.NewRequest("GET", "/v1/admin/settings", nil)
+	w := httptest.NewRecorder()
+	router.ServeHTTP(w, req)
+
+	if w.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", w.Code, w.Body.String())
+	}
+	var resp map[string]interface{}
+	json.Unmarshal(w.Body.Bytes(), &resp)
+	data := resp["data"].(map[string]interface{})
+	if data["trader_sync_hot_interval_seconds"].(float64) != 3600 {
+		t.Fatalf("hot = %v", data["trader_sync_hot_interval_seconds"])
+	}
+	if data["trader_portfolio_interval_seconds"].(float64) != 7200 {
+		t.Fatalf("portfolio = %v", data["trader_portfolio_interval_seconds"])
+	}
+	if data["trader_portfolio_cold_interval_seconds"].(float64) != 43200 {
+		t.Fatalf("cold = %v", data["trader_portfolio_cold_interval_seconds"])
+	}
+	if data["trader_sync_batch_size"].(float64) != 250 {
+		t.Fatalf("batch = %v", data["trader_sync_batch_size"])
+	}
+}
+
+func TestHandler_UpdateAdminSettings_InvalidBatchSize(t *testing.T) {
+	for _, value := range []int{9, 501} {
+		repo := &mockRepo{vals: map[string]string{}}
+		svc := NewService(repo)
+		h := NewHandler(svc)
+
+		router := gin.New()
+		router.Use(gin.Recovery())
+		router.Use(func(c *gin.Context) { c.Set("user_id", "00000000-0000-0000-0000-000000000001"); c.Next() })
+		router.PATCH("/v1/admin/settings", h.UpdateAdminSettings)
+
+		b, _ := json.Marshal(map[string]int{"trader_sync_batch_size": value})
+		req, _ := http.NewRequest("PATCH", "/v1/admin/settings", bytes.NewBuffer(b))
+		req.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, req)
+
+		if w.Code != http.StatusBadRequest {
+			t.Fatalf("batch %d: expected 400, got %d: %s", value, w.Code, w.Body.String())
+		}
+	}
+}

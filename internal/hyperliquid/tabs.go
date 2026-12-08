@@ -122,6 +122,19 @@ func (c *Client) FetchSpotState(ctx context.Context, address string) (*SpotState
 	return &state, nil
 }
 
+// FetchAllMids returns the current mid prices keyed by coin/pair (used to value
+// spot balances in USD).
+func (c *Client) FetchAllMids(ctx context.Context) (map[string]string, error) {
+	var mids map[string]string
+	if err := c.postInfo(ctx, map[string]string{"type": "allMids"}, &mids, "allMids", 8<<20); err != nil {
+		return nil, err
+	}
+	if mids == nil {
+		mids = map[string]string{}
+	}
+	return mids, nil
+}
+
 // FetchLedgerUpdates returns non-funding ledger updates since startTimeMs.
 // Public: POST {type:"userNonFundingLedgerUpdates", user, startTime}.
 // Funding excluded by decision (contract §0: userFunding NOT used).

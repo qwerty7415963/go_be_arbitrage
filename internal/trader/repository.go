@@ -384,10 +384,23 @@ type SyncItem struct {
 	HasSyncRow  bool
 }
 
-// ListSyncQueue returns active registry wallets with scheduling inputs,
-// pending first (detail views EnsureSyncState, so on-demand interest is
-// picked up earlier — spec BE-038).
-func (r *Repository) ListSyncQueue(ctx context.Context, venueID uuid.UUID) ([]SyncItem, error) {
+// ListSyncBatch returns a bounded candidate window of active registry wallets
+// with scheduling inputs (contract sync-batch-priority v1.0 §4.1).
+//
+// Ordering (highest priority first):
+//  1. follows/groups wallets that are due (data vintage past hotInterval),
+//  2. oldest data vintage (null last_fills_sync_at first),
+//  3. errored wallets before pending/ready,
+//  4. oldest scheduling timestamp, then address (deterministic tie-break).
+//
+// candidateLimit is a window only; the caller applies walletDue and caps the
+// final batch. now/hotInterval are passed explicitly (not SQL NOW()) so callers
+// and tests share one clock.
+func (r *Repository) ListSyncBatch(ctx context.Context, venueID uuid.UUID, now time.Time,
+	hotInterval time.Duration, candidateLimit int) ([]SyncItem, error) {
+	if candidateLimit < 0 {
+		candidateLimit = 0
+	}
 	rows, err := r.pool.Query(ctx, `
 		SELECT r.wallet_address, r.last_trade_at, s.last_fills_sync_at,
 			COALESCE(s.sync_status, 'pending'), COALESCE(s.updated_at, r.first_seen_at),
@@ -396,8 +409,21 @@ func (r *Repository) ListSyncQueue(ctx context.Context, venueID uuid.UUID) ([]Sy
 		LEFT JOIN trader_sync_state s ON s.venue_id = r.venue_id
 			AND s.wallet_address = r.wallet_address
 		WHERE r.venue_id = $1 AND r.status = 'active'
-		ORDER BY CASE WHEN s.sync_status IS NULL OR s.sync_status = 'pending'
-			THEN 0 ELSE 1 END, s.updated_at ASC NULLS FIRST, r.wallet_address ASC`, venueID)
+		ORDER BY
+			(
+				EXISTS (SELECT 1 FROM trader_follows f
+					WHERE f.venue_id = r.venue_id AND f.wallet_address = r.wallet_address)
+				OR EXISTS (SELECT 1 FROM trader_group_members m
+					WHERE m.venue_id = r.venue_id AND m.wallet_address = r.wallet_address)
+			)
+			AND (s.last_fills_sync_at IS NULL
+				OR s.last_fills_sync_at <= $2::timestamptz - ($3::double precision * interval '1 second')) DESC,
+			COALESCE(s.last_fills_sync_at, 'epoch'::timestamptz) ASC,
+			CASE WHEN COALESCE(s.sync_status, 'pending') = 'error' THEN 0 ELSE 1 END ASC,
+			COALESCE(s.updated_at, r.first_seen_at) ASC,
+			r.wallet_address ASC
+		LIMIT $4`,
+		venueID, now.UTC(), hotInterval.Seconds(), candidateLimit)
 	if err != nil {
 		return nil, err
 	}

@@ -65,9 +65,9 @@ func bucketMembershipCTE(kind, bucketID, period string) (string, bool) {
 			return "", false
 		}
 		return fmt.Sprintf(`WITH latest_equity AS (
-			SELECT DISTINCT ON (wallet_address) wallet_address, end_equity
+			SELECT DISTINCT ON (wallet_address) wallet_address, COALESCE(end_equity_perp, end_equity) AS end_equity
 			FROM trader_equity_daily
-			WHERE venue_id = $1 AND end_equity IS NOT NULL
+			WHERE venue_id = $1 AND COALESCE(end_equity_perp, end_equity) IS NOT NULL
 			ORDER BY wallet_address, stat_date DESC
 		),
 		bucket_wallets AS (
@@ -369,8 +369,8 @@ func (r *Repository) BucketWallets(ctx context.Context, venueID uuid.UUID, kind,
 		FROM bucket_wallets bw
 		JOIN trader_registry r ON r.venue_id = $1 AND r.wallet_address = bw.wallet_address
 		LEFT JOIN LATERAL (
-			SELECT end_equity FROM trader_equity_daily
-			WHERE venue_id = $1 AND wallet_address = bw.wallet_address AND end_equity IS NOT NULL
+			SELECT COALESCE(end_equity_perp, end_equity) AS end_equity FROM trader_equity_daily
+			WHERE venue_id = $1 AND wallet_address = bw.wallet_address AND COALESCE(end_equity_perp, end_equity) IS NOT NULL
 			ORDER BY stat_date DESC LIMIT 1
 		) e ON true
 		LEFT JOIN trader_period_metrics m

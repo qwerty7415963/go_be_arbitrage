@@ -5,8 +5,12 @@ package trader
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 type fakeFills struct {
@@ -333,5 +337,162 @@ func TestSync_ColdTierSkip(t *testing.T) {
 	// Second pass immediately after: cold wallet must wait out 24h.
 	if done, failed := svc.SyncAll(ctx, now); done != 0 || failed != 0 {
 		t.Errorf("cold skip: done=%d failed=%d", done, failed)
+	}
+}
+
+func newSyncBatchVenue(t *testing.T, pool *pgxpool.Pool) uuid.UUID {
+	t.Helper()
+	code := fmt.Sprintf("trader-batch-%d", time.Now().UnixNano())
+	var id uuid.UUID
+	if err := pool.QueryRow(context.Background(), `
+		INSERT INTO venues (code, name, venue_type)
+		VALUES ($1, $1, 'PERP_DEX') RETURNING id`, code).Scan(&id); err != nil {
+		t.Fatalf("venue: %v", err)
+	}
+	t.Cleanup(func() {
+		_, _ = pool.Exec(context.Background(), `DELETE FROM venues WHERE id = $1`, id)
+	})
+	return id
+}
+
+// Contract sync-batch-priority 4.1: follows/groups due first, then oldest data
+// vintage, then errors, then scheduling timestamp.
+func TestRepo_ListSyncBatch_PrioritizesInterestAndErrors(t *testing.T) {
+	pool := testPool(t)
+	t.Cleanup(pool.Close)
+	repo := NewRepository(pool)
+	venueID := newSyncBatchVenue(t, pool)
+	now := time.Now().UTC()
+
+	interest, errored := testAddr(), testAddr()
+	fresh, stale := testAddr(), testAddr()
+	tradeAt := now.Add(-time.Hour)
+	for _, addr := range []string{interest, errored, fresh, stale} {
+		if _, _, err := repo.UpsertRegistry(context.Background(), venueID, addr,
+			SourceLeaderboard, nil, &tradeAt); err != nil {
+			t.Fatalf("registry %s: %v", addr, err)
+		}
+	}
+	cleanupAddrs(t, pool, venueID, interest, errored, fresh, stale)
+
+	state := func(addr, status string, lastFill *time.Time, updated time.Time) {
+		t.Helper()
+		if _, err := pool.Exec(context.Background(), `
+			INSERT INTO trader_sync_state
+				(venue_id, wallet_address, sync_status, retry_count, updated_at, last_fills_sync_at)
+			VALUES ($1,$2,$3,$4,$5,$6)
+			ON CONFLICT (venue_id, wallet_address) DO UPDATE SET
+				sync_status = EXCLUDED.sync_status,
+				retry_count = EXCLUDED.retry_count,
+				updated_at = EXCLUDED.updated_at,
+				last_fills_sync_at = EXCLUDED.last_fills_sync_at`,
+			venueID, addr, status, 0, updated, lastFill); err != nil {
+			t.Fatalf("state %s: %v", addr, err)
+		}
+	}
+	twoHoursAgo := now.Add(-2 * time.Hour)
+	threeHoursAgo := now.Add(-3 * time.Hour)
+	fiveMinutesAgo := now.Add(-5 * time.Minute)
+	state(interest, "ready", &twoHoursAgo, twoHoursAgo)
+	state(errored, "error", nil, twoHoursAgo)
+	state(fresh, "ready", &fiveMinutesAgo, fiveMinutesAgo)
+	state(stale, "ready", &threeHoursAgo, threeHoursAgo)
+
+	userID := testUser(t, pool)
+	if _, err := pool.Exec(context.Background(), `
+		INSERT INTO trader_follows (user_id, venue_id, wallet_address)
+		VALUES ($1,$2,$3)`, userID, venueID, interest); err != nil {
+		t.Fatalf("follow: %v", err)
+	}
+	t.Cleanup(func() {
+		_, _ = pool.Exec(context.Background(),
+			`DELETE FROM trader_follows WHERE user_id=$1 AND venue_id=$2 AND wallet_address=$3`,
+			userID, venueID, interest)
+	})
+
+	items, err := repo.ListSyncBatch(context.Background(), venueID, now, 30*time.Minute, 1000)
+	if err != nil {
+		t.Fatalf("list: %v", err)
+	}
+	wanted := map[string]bool{interest: true, errored: true, fresh: true, stale: true}
+	var got []string
+	for _, it := range items {
+		if wanted[it.Address] {
+			got = append(got, it.Address)
+		}
+	}
+	if len(got) != 4 || got[0] != interest || got[1] != errored || got[2] != stale || got[3] != fresh {
+		t.Fatalf("order = %v", got)
+	}
+
+	svc := NewSyncService(repo, &fakeFills{}, venueID, DefaultSyncOptions())
+	var due []string
+	for _, addr := range svc.selectDueBatch(items, now, 10) {
+		if wanted[addr] {
+			due = append(due, addr)
+		}
+	}
+	if len(due) != 3 || due[0] != interest || due[1] != errored || due[2] != stale {
+		t.Fatalf("due order = %v", due)
+	}
+}
+
+func TestSync_BatchLimit_ContinuesNextTick(t *testing.T) {
+	pool := testPool(t)
+	t.Cleanup(pool.Close)
+	repo := NewRepository(pool)
+	venueID := newSyncBatchVenue(t, pool)
+	addrs := make([]string, 12)
+	for i := range addrs {
+		addrs[i] = testAddr()
+		if _, _, err := repo.UpsertRegistry(context.Background(), venueID, addrs[i],
+			SourceLeaderboard, nil, nil); err != nil {
+			t.Fatalf("registry: %v", err)
+		}
+	}
+	cleanupAddrs(t, pool, venueID, addrs...)
+
+	opts := DefaultSyncOptions()
+	opts.Workers = 1
+	svc := NewSyncService(repo, &fakeFills{}, venueID, opts)
+	svc.SetBatchSize(10)
+	now := time.Now().UTC()
+
+	for i, want := range []int{10, 2, 0} {
+		done, failed := svc.SyncAll(context.Background(), now)
+		if done != want || failed != 0 {
+			t.Fatalf("pass %d: done=%d failed=%d, want done=%d", i, done, failed, want)
+		}
+		now = now.Add(time.Second)
+	}
+}
+
+func TestSync_EarlyAbort429(t *testing.T) {
+	pool := testPool(t)
+	t.Cleanup(pool.Close)
+	repo := NewRepository(pool)
+	venueID := newSyncBatchVenue(t, pool)
+	addrs := make([]string, 10)
+	for i := range addrs {
+		addrs[i] = testAddr()
+		if _, _, err := repo.UpsertRegistry(context.Background(), venueID, addrs[i],
+			SourceLeaderboard, nil, nil); err != nil {
+			t.Fatalf("registry: %v", err)
+		}
+	}
+	cleanupAddrs(t, pool, venueID, addrs...)
+
+	opts := DefaultSyncOptions()
+	opts.Workers = 1
+	opts.RateLimitAbortAfter = 3
+	svc := NewSyncService(repo, &fakeFills{err: errors.New("hyperliquid info: status 429")}, venueID, opts)
+	svc.SetBatchSize(10)
+
+	done, failed := svc.SyncAll(context.Background(), time.Now().UTC())
+	if done != 0 {
+		t.Fatalf("done = %d", done)
+	}
+	if failed < 3 || failed >= len(addrs) {
+		t.Fatalf("early abort failed count = %d", failed)
 	}
 }

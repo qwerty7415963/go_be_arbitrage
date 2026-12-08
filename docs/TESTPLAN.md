@@ -1265,6 +1265,11 @@ change.
 | AS-U-03 | `SetMaxWalletsPerUser` | value 100 | persisted, cache invalidated |
 | AS-U-04 | `MaxWalletsPerUser` cache | two calls within 5m | DB read once |
 | AS-U-05 | `MaxWalletsPerUser` fallback | DB error | returns 50, logs warning |
+| AS-U-06 | `TraderSyncHotInterval` fallback | DB error / missing key | 30m default |
+| AS-U-07 | `TraderPortfolioInterval` fallback | DB error / missing key | 30m default |
+| AS-U-08 | `TraderPortfolioColdInterval` fallback | DB error / missing key | 72h default |
+| AS-U-09 | `SetAdminSettings` trader intervals | hot 3600, portfolio 7200, cold 43200 | persisted, `onUpdate` fired once with new values |
+| AS-U-10 | `SetTraderSyncIntervals` validation | hot/portfolio out of [60,86400]; cold out of [3600,1209600] | validation error |
 
 #### Handler
 
@@ -1276,6 +1281,9 @@ change.
 | AS-H-04 | PATCH settings non-admin | 403 |
 | AS-H-05 | PATCH settings admin, value 100 | 200, persisted |
 | AS-H-06 | PATCH settings admin, value 0 | 400 |
+| AS-H-07 | PATCH settings admin, trader intervals | 200, persisted to `app_settings` |
+| AS-H-08 | PATCH settings admin, interval out of range | 400 |
+| AS-H-09 | GET settings admin | 200 includes `trader_sync_hot_interval_seconds`, `trader_portfolio_interval_seconds`, `trader_portfolio_cold_interval_seconds` |
 
 #### Integration
 
@@ -2129,6 +2137,84 @@ Migration `000055_follow_group_members`; membership and follow are unified in bo
 | FGM-I-02 | MembershipFollowUnification | Add to A and B ? remove A ? remove B | Follow created; kept after A; deleted after B; members expose notify |
 | FGM-I-03 | Unfollow removes memberships | Follow + second group ? unfollow | Follow and two memberships gone; two removal events |
 | FGM-I-04 | Telegram signal delivery (`TargetsForWallet`) | membership+follow; group+follow; follow off/group on; both off | 1 outbox row; 1 row (per-user dedup); 1 row; 0 rows; no stale `m.alias` error |
+
+## Data Consistency & Total Account Value (contract v1.0, `plans/data-consistency/contract.md`)
+
+Migration `000056_equity_perp_split`; period metrics are canonical from the synced DB on every surface; perps and combined equity are stored separately; wallet header total = perp + spot available; hot sync cadence 30m. Scheduler base tick is 1m; hot/cold cadence is gated by runtime admin settings (`trader_sync_hot_interval_seconds`, `trader_portfolio_interval_seconds`, `trader_portfolio_cold_interval_seconds` via `PATCH /v1/admin/settings`), not env.
+
+### Unit
+
+| ID | Target | Input | Expected |
+|----|--------|-------|----------|
+| DC-U-01 | Spot USD valuation | USDC + token with mid / token without mid | `value_usd`; `total_usd`/`available_usd`; null for missing mid |
+| DC-U-02 | Total account value | perp + spot available / spot-only / perp-only | sum / spot available / perp value |
+| DC-U-03 | Perps performance mode | equity rows with perp + base columns | perps uses perp columns; combined uses base |
+| DC-U-04 | `walletDue` hot gate | hot wallet synced 5m ago, default 30m; then 1m gate; pending wallet; cold wallet synced 5m ago | false; true; true; false |
+| DC-U-05 | `SyncService.SetIntervals` | defaults; set 5m/10m/24h; then zeros | 30m/30m/72h; applied; zeros keep current |
+
+### Integration (`//go:build integration`)
+
+| ID | Function | Scenario | Expected |
+|----|----------|----------|----------|
+| DC-I-01 | Migration 000056 | up → down → up | perp columns present / removed / restored |
+| DC-I-02 | `Performance(sync=true)` perps vs combined | equity rows with perp columns; intraday samples | 30D and 24H series differ by mode |
+| DC-I-03 | Sync equity | portfolio base + perp windows | `end_equity_perp` / `account_value_perp` populated |
+| DC-I-04 | Group/overview equity | equity rows | perp columns used with base fallback |
+
+### FE
+
+| ID | Target | Expected |
+|----|--------|----------|
+| DC-F-01 | Wallet header | total account value + Perp/Spot breakdown + Synced badge |
+| DC-F-02 | Balances tab | per-token USD value + spot total/available |
+| DC-F-03 | Detail/performance fetch | `sync=1`; refetch 60s; no live fills for period metrics |
+
+## Sync Batch & Priority Retry (contract v1.0, `plans/sync-batch-priority/contract.md`)
+
+Migration `000057_sync_batch_indexes` (indexes only). Each scheduler tick runs at
+most `trader_sync_batch_size` wallets (default 100, admin-tunable, no env).
+Candidates are ordered by follows/groups due, oldest data vintage, errors before
+pending/ready, then scheduling timestamp. Error retries use 0–30% jitter; 10
+consecutive 429s abort the batch; `onSyncComplete` is throttled to 5m.
+
+### Unit
+
+| ID | Target | Input | Expected |
+|----|--------|-------|----------|
+| SB-U-01 | `SyncService.SetBatchSize` | default; 50; 0; 9999 | 100; 50; clamp 10; clamp 500 |
+| SB-U-02 | `selectDueBatch` | hot/cold/error/pending items, limit 2 | only due, capped, input order preserved |
+| SB-U-03 | `retryJitter` | same address/retry twice; base 10m | deterministic, `[0, 0.3*base]` |
+| SB-U-04 | `fanOutAbort` | 20 items, workers 1, threshold 3, all 429 | aborted, `failed >= 3 && failed < 20` |
+| SB-U-05 | `shouldFireSyncComplete` | t0; t0+1m; t0+5m | true; false; true |
+| SB-U-06 | `walletDue` | error inside/after backoff+jitter | false/true |
+
+### Integration (`//go:build integration`)
+
+| ID | Case | Expected |
+|----|------|----------|
+| SB-I-01 | `ListSyncBatch` priority | interest due → NULL vintage error → older ready → fresh |
+| SB-I-02 | Batch cap | 12 due, batch 10 → 10 + 2 + 0; no wallet repeats before hot gate |
+| SB-I-03 | Early abort | 10 wallets, all 429, threshold 3 → stops with <10 attempts |
+| SB-I-04 | Cooling-down skip | `TestSync_BackoffAndRetry` still skips cooling wallets |
+| SB-I-05 | Existing pool/cold tests | `TestSync_PoolEndToEnd`, `TestSync_ColdTierSkip` green |
+| SB-I-06 | Migration 000057 | indexes exist after up, dropped after down, restored on re-up |
+
+### Admin handler/service
+
+| ID | Case | Expected |
+|----|------|----------|
+| SB-H-01 | GET admin settings | includes `trader_sync_batch_size` (default 100) |
+| SB-H-02 | PATCH batch 250 | 200, persisted, `onUpdate` applies runtime |
+| SB-H-03 | PATCH batch 9 / 501 | 400 validation |
+| SB-H-04 | restart | seeded default 100 only when key absent; DB value wins |
+
+### Acceptance
+
+- Logs: `candidates=400 selected=100 done=... aborted=false`.
+- Follows/groups wallets are selected before backlog when due; errored wallet
+  with old `last_fills_sync_at` returns before fresh ready wallets.
+- 429 streak stops the batch early; bucket projector refresh ≤ once/5m.
+- PATCH `trader_sync_batch_size` changes the next tick without restart.
 
 ## HL Rate Budget & Data Reuse (contract v1.0, `plans/hl-rate-budget/contract.md`)
 

@@ -29,9 +29,13 @@ type PerpDexSettings struct {
 
 // AdminSettings is the typed view of all admin-configurable settings.
 type AdminSettings struct {
-	MaxWalletsPerUser               int      `json:"max_wallets_per_user"`
-	PerpDexes                       []string `json:"perp_dexes"`
-	OverviewSnapshotIntervalSeconds int      `json:"overview_snapshot_interval_seconds"`
+	MaxWalletsPerUser                  int      `json:"max_wallets_per_user"`
+	PerpDexes                          []string `json:"perp_dexes"`
+	OverviewSnapshotIntervalSeconds    int      `json:"overview_snapshot_interval_seconds"`
+	TraderSyncHotIntervalSeconds       int      `json:"trader_sync_hot_interval_seconds"`
+	TraderPortfolioIntervalSeconds     int      `json:"trader_portfolio_interval_seconds"`
+	TraderPortfolioColdIntervalSeconds int      `json:"trader_portfolio_cold_interval_seconds"`
+	TraderSyncBatchSize                int      `json:"trader_sync_batch_size"`
 }
 
 const (
@@ -47,6 +51,25 @@ const (
 	DefaultOverviewSnapshotInterval    = 900
 	MinOverviewSnapshotInterval        = 300
 	MaxOverviewSnapshotInterval        = 3600
+
+	// Trader sync intervals (runtime admin-tunable; no env).
+	SettingKeyTraderSyncHotInterval       = "trader_sync_hot_interval_seconds"
+	DefaultTraderSyncHotInterval          = 1800
+	MinTraderSyncHotInterval              = 60
+	MaxTraderSyncHotInterval              = 86400
+	SettingKeyTraderPortfolioInterval     = "trader_portfolio_interval_seconds"
+	DefaultTraderPortfolioInterval        = 1800
+	MinTraderPortfolioInterval            = 60
+	MaxTraderPortfolioInterval            = 86400
+	SettingKeyTraderPortfolioColdInterval = "trader_portfolio_cold_interval_seconds"
+	DefaultTraderPortfolioColdInterval    = 259200
+	MinTraderPortfolioColdInterval        = 3600
+	MaxTraderPortfolioColdInterval        = 1209600
+
+	SettingKeyTraderSyncBatchSize = "trader_sync_batch_size"
+	DefaultTraderSyncBatchSize    = 100
+	MinTraderSyncBatchSize        = 10
+	MaxTraderSyncBatchSize        = 500
 )
 
 // Validate checks range 1..1000.
@@ -64,6 +87,18 @@ func (a AdminSettings) Validate() error {
 	}
 	if a.MaxWalletsPerUser < MinMaxWallets || a.MaxWalletsPerUser > MaxMaxWallets {
 		return domain.NewError(domain.ErrCodeValidation, "max_wallets_per_user must be between 1 and 1000")
+	}
+	if a.TraderSyncHotIntervalSeconds < MinTraderSyncHotInterval || a.TraderSyncHotIntervalSeconds > MaxTraderSyncHotInterval {
+		return domain.NewError(domain.ErrCodeValidation, fmt.Sprintf("trader_sync_hot_interval_seconds must be between %d and %d", MinTraderSyncHotInterval, MaxTraderSyncHotInterval))
+	}
+	if a.TraderPortfolioIntervalSeconds < MinTraderPortfolioInterval || a.TraderPortfolioIntervalSeconds > MaxTraderPortfolioInterval {
+		return domain.NewError(domain.ErrCodeValidation, fmt.Sprintf("trader_portfolio_interval_seconds must be between %d and %d", MinTraderPortfolioInterval, MaxTraderPortfolioInterval))
+	}
+	if a.TraderPortfolioColdIntervalSeconds < MinTraderPortfolioColdInterval || a.TraderPortfolioColdIntervalSeconds > MaxTraderPortfolioColdInterval {
+		return domain.NewError(domain.ErrCodeValidation, fmt.Sprintf("trader_portfolio_cold_interval_seconds must be between %d and %d", MinTraderPortfolioColdInterval, MaxTraderPortfolioColdInterval))
+	}
+	if a.TraderSyncBatchSize < MinTraderSyncBatchSize || a.TraderSyncBatchSize > MaxTraderSyncBatchSize {
+		return domain.NewError(domain.ErrCodeValidation, fmt.Sprintf("trader_sync_batch_size must be between %d and %d", MinTraderSyncBatchSize, MaxTraderSyncBatchSize))
 	}
 	return nil
 }
