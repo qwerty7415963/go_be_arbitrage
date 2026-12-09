@@ -131,14 +131,9 @@ type CORSConfig struct {
 }
 
 type TelegramConfig struct {
-	BotToken          string        `yaml:"bot_token"`
-	BotUsername       string        `yaml:"bot_username"`
-	AppPublicURL      string        `yaml:"app_public_url"`
-	DigestWindow      time.Duration `yaml:"digest_window"`
-	DigestMinEvents   int           `yaml:"digest_min_events"`
-	DigestMaxGroups   int           `yaml:"digest_max_groups"`
-	HFTOrderThreshold int           `yaml:"hft_order_threshold"`
-	HFTHold           time.Duration `yaml:"hft_hold"`
+	BotToken     string `yaml:"bot_token"`
+	BotUsername  string `yaml:"bot_username"`
+	AppPublicURL string `yaml:"app_public_url"`
 }
 
 type RealtimeConfig struct {
@@ -197,14 +192,9 @@ func Load() (*Config, error) {
 			AllowOrigins: getEnvStringSlice("ARBITRAGE_CORS_ORIGINS", []string{"*"}),
 		},
 		Telegram: TelegramConfig{
-			BotToken:          getEnv("TELEGRAM_BOT_TOKEN", ""),
-			BotUsername:       getEnv("TELEGRAM_BOT_USERNAME", ""),
-			AppPublicURL:      getEnv("APP_PUBLIC_URL", "http://localhost:3000"),
-			DigestWindow:      getEnvDuration("ARBITRAGE_TELEGRAM_DIGEST_WINDOW", 20*time.Second),
-			DigestMinEvents:   getEnvInt("ARBITRAGE_TELEGRAM_DIGEST_MIN_EVENTS", 2),
-			DigestMaxGroups:   getEnvInt("ARBITRAGE_TELEGRAM_DIGEST_MAX_GROUPS", 6),
-			HFTOrderThreshold: getEnvInt("ARBITRAGE_TELEGRAM_HFT_ORDER_THRESHOLD", 20),
-			HFTHold:           getEnvDuration("ARBITRAGE_TELEGRAM_HFT_HOLD", 5*time.Minute),
+			BotToken:     getEnv("TELEGRAM_BOT_TOKEN", ""),
+			BotUsername:  getEnv("TELEGRAM_BOT_USERNAME", ""),
+			AppPublicURL: getEnv("APP_PUBLIC_URL", "http://localhost:3000"),
 		},
 		Realtime: RealtimeConfig{
 			PriorityWallets:    getEnvInt("ARBITRAGE_REALTIME_PRIORITY_WALLETS", 8),

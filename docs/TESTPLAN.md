@@ -1270,6 +1270,9 @@ change.
 | AS-U-08 | `TraderPortfolioColdInterval` fallback | DB error / missing key | 72h default |
 | AS-U-09 | `SetAdminSettings` trader intervals | hot 3600, portfolio 7200, cold 43200 | persisted, `onUpdate` fired once with new values |
 | AS-U-10 | `SetTraderSyncIntervals` validation | hot/portfolio out of [60,86400]; cold out of [3600,1209600] | validation error |
+| AS-U-11 | Telegram digest settings defaults/set | no rows; set window 60, threshold 5, hold 600 | defaults 20s/20/300s; setters persist and getters reflect |
+| AS-U-12 | `SetTelegramSettings` partial update | digest fields only | persisted; all `onUpdate` callbacks fired |
+| AS-U-13 | `SetAdminSettings` telegram fields | `telegram_*` pointers | persisted to `app_settings` |
 
 #### Handler
 
@@ -1284,6 +1287,9 @@ change.
 | AS-H-07 | PATCH settings admin, trader intervals | 200, persisted to `app_settings` |
 | AS-H-08 | PATCH settings admin, interval out of range | 400 |
 | AS-H-09 | GET settings admin | 200 includes `trader_sync_hot_interval_seconds`, `trader_portfolio_interval_seconds`, `trader_portfolio_cold_interval_seconds` |
+| AS-H-10 | PATCH telegram settings digest fields | partial `digest_window_seconds` / `hft_order_threshold` / `hft_hold_seconds` | 200, persisted, runtime dispatcher updated |
+| AS-H-11 | PATCH telegram settings invalid digest range | threshold 0, hold 10, window 3601 | 400 validation |
+| AS-H-12 | GET admin settings Telegram digest | no rows | 200 includes defaults 20/20/300 |
 
 #### Integration
 

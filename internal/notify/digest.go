@@ -50,9 +50,6 @@ type Digester struct {
 }
 
 func NewDigester(window time.Duration, minEvents, maxGroups int) *Digester {
-	if window <= 0 {
-		return nil
-	}
 	if minEvents < 1 {
 		minEvents = 1
 	}
@@ -67,10 +64,40 @@ func NewDigester(window time.Duration, minEvents, maxGroups int) *Digester {
 	}
 }
 
-func (g *Digester) Enabled() bool { return g != nil && g.window > 0 }
+func (g *Digester) Enabled() bool {
+	if g == nil {
+		return false
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.window > 0
+}
+
+// UpdateWindow applies an admin window change; window <= 0 disables digest
+// and drops buffered order events.
+func (g *Digester) UpdateWindow(window time.Duration) {
+	if g == nil {
+		return
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.window = window
+	if window <= 0 {
+		g.buckets = map[digestKey]*digestBucket{}
+	}
+}
+
+func (g *Digester) MinEvents() int {
+	if g == nil {
+		return 0
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.minEvents
+}
 
 func (g *Digester) Add(intent Intent, meta DispatchMeta, now time.Time) {
-	if !g.Enabled() {
+	if g == nil {
 		return
 	}
 	wallet := strings.ToLower(strings.TrimSpace(meta.Wallet))
@@ -81,6 +108,9 @@ func (g *Digester) Add(intent Intent, meta DispatchMeta, now time.Time) {
 
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	if g.window <= 0 {
+		return
+	}
 	bucket := g.buckets[key]
 	if bucket == nil {
 		bucket = &digestBucket{key: key, first: now, seen: map[string]struct{}{}}
@@ -96,11 +126,14 @@ func (g *Digester) Add(intent Intent, meta DispatchMeta, now time.Time) {
 }
 
 func (g *Digester) FlushExpired(now time.Time) []*digestBucket {
-	if !g.Enabled() {
+	if g == nil {
 		return nil
 	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	if g.window <= 0 {
+		return nil
+	}
 	out := []*digestBucket{}
 	for key, bucket := range g.buckets {
 		if len(bucket.entries) == 0 {
@@ -117,11 +150,14 @@ func (g *Digester) FlushExpired(now time.Time) []*digestBucket {
 }
 
 func (g *Digester) Flush() []*digestBucket {
-	if !g.Enabled() {
+	if g == nil {
 		return nil
 	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	if g.window <= 0 {
+		return nil
+	}
 	out := make([]*digestBucket, 0, len(g.buckets))
 	for key, bucket := range g.buckets {
 		if len(bucket.entries) > 0 {
@@ -143,6 +179,8 @@ func sortBuckets(buckets []*digestBucket) {
 }
 
 func (g *Digester) buildData(bucket *digestBucket) telegram.DigestData {
+	g.mu.Lock()
+	defer g.mu.Unlock()
 	data := telegram.DigestData{
 		WindowSeconds: int(g.window.Seconds()),
 		Total:         len(bucket.entries),

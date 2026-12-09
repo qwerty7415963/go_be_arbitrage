@@ -18,7 +18,10 @@ func NewHandler(service *Service) *Handler {
 }
 
 type updateSettingsRequest struct {
-	MaxWalletsPerUser int `json:"max_wallets_per_user" binding:"required"`
+	MaxWalletsPerUser   *int `json:"max_wallets_per_user"`
+	DigestWindowSeconds *int `json:"digest_window_seconds"`
+	HFTOrderThreshold   *int `json:"hft_order_threshold"`
+	HFTHoldSeconds      *int `json:"hft_hold_seconds"`
 }
 
 type updatePerpDexesRequest struct {
@@ -33,6 +36,9 @@ type updateAdminSettingsRequest struct {
 	TraderPortfolioIntervalSeconds     *int      `json:"trader_portfolio_interval_seconds"`
 	TraderPortfolioColdIntervalSeconds *int      `json:"trader_portfolio_cold_interval_seconds"`
 	TraderSyncBatchSize                *int      `json:"trader_sync_batch_size"`
+	TelegramDigestWindowSeconds        *int      `json:"telegram_digest_window_seconds"`
+	TelegramHFTOrderThreshold          *int      `json:"telegram_hft_order_threshold"`
+	TelegramHFTHoldSeconds             *int      `json:"telegram_hft_hold_seconds"`
 }
 
 // GetSettings godoc
@@ -88,12 +94,16 @@ func (h *Handler) UpdateSettings(c *gin.Context) {
 		return
 	}
 
-	if err := h.service.SetMaxWalletsPerUser(c.Request.Context(), req.MaxWalletsPerUser, userID); err != nil {
+	if err := h.service.SetTelegramSettings(c.Request.Context(), req, userID); err != nil {
 		api.RespondError(c, domain.GetAppError(err))
 		return
 	}
 
-	settings := TelegramSettings{MaxWalletsPerUser: req.MaxWalletsPerUser}
+	settings, err := h.service.GetTelegramSettings()
+	if err != nil {
+		api.RespondError(c, domain.GetAppError(err))
+		return
+	}
 	c.JSON(http.StatusOK, api.Response{
 		Success: true,
 		Data:    settings,

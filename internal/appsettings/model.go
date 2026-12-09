@@ -19,7 +19,10 @@ type Setting struct {
 
 // TelegramSettings is the typed view of Telegram-related settings.
 type TelegramSettings struct {
-	MaxWalletsPerUser int `json:"max_wallets_per_user"`
+	MaxWalletsPerUser   int `json:"max_wallets_per_user"`
+	DigestWindowSeconds int `json:"digest_window_seconds"`
+	HFTOrderThreshold   int `json:"hft_order_threshold"`
+	HFTHoldSeconds      int `json:"hft_hold_seconds"`
 }
 
 // PerpDexSettings is the typed view of the admin-configurable perp dex list.
@@ -36,6 +39,9 @@ type AdminSettings struct {
 	TraderPortfolioIntervalSeconds     int      `json:"trader_portfolio_interval_seconds"`
 	TraderPortfolioColdIntervalSeconds int      `json:"trader_portfolio_cold_interval_seconds"`
 	TraderSyncBatchSize                int      `json:"trader_sync_batch_size"`
+	TelegramDigestWindowSeconds        int      `json:"telegram_digest_window_seconds"`
+	TelegramHFTOrderThreshold          int      `json:"telegram_hft_order_threshold"`
+	TelegramHFTHoldSeconds             int      `json:"telegram_hft_hold_seconds"`
 }
 
 const (
@@ -70,12 +76,34 @@ const (
 	DefaultTraderSyncBatchSize    = 100
 	MinTraderSyncBatchSize        = 10
 	MaxTraderSyncBatchSize        = 500
+
+	SettingKeyTelegramDigestWindow      = "telegram_digest_window_seconds"
+	DefaultTelegramDigestWindow         = 20
+	MinTelegramDigestWindow             = 0
+	MaxTelegramDigestWindow             = 3600
+	SettingKeyTelegramHFTOrderThreshold = "telegram_hft_order_threshold"
+	DefaultTelegramHFTOrderThreshold    = 20
+	MinTelegramHFTOrderThreshold        = 1
+	MaxTelegramHFTOrderThreshold        = 1000
+	SettingKeyTelegramHFTHold           = "telegram_hft_hold_seconds"
+	DefaultTelegramHFTHold              = 300
+	MinTelegramHFTHold                  = 30
+	MaxTelegramHFTHold                  = 86400
 )
 
-// Validate checks range 1..1000.
+// Validate checks Telegram settings ranges.
 func (t TelegramSettings) Validate() error {
 	if t.MaxWalletsPerUser < MinMaxWallets || t.MaxWalletsPerUser > MaxMaxWallets {
 		return domain.NewError(domain.ErrCodeValidation, "max_wallets_per_user must be between 1 and 1000")
+	}
+	if t.DigestWindowSeconds < MinTelegramDigestWindow || t.DigestWindowSeconds > MaxTelegramDigestWindow {
+		return domain.NewError(domain.ErrCodeValidation, fmt.Sprintf("digest_window_seconds must be between %d and %d", MinTelegramDigestWindow, MaxTelegramDigestWindow))
+	}
+	if t.HFTOrderThreshold < MinTelegramHFTOrderThreshold || t.HFTOrderThreshold > MaxTelegramHFTOrderThreshold {
+		return domain.NewError(domain.ErrCodeValidation, fmt.Sprintf("hft_order_threshold must be between %d and %d", MinTelegramHFTOrderThreshold, MaxTelegramHFTOrderThreshold))
+	}
+	if t.HFTHoldSeconds < MinTelegramHFTHold || t.HFTHoldSeconds > MaxTelegramHFTHold {
+		return domain.NewError(domain.ErrCodeValidation, fmt.Sprintf("hft_hold_seconds must be between %d and %d", MinTelegramHFTHold, MaxTelegramHFTHold))
 	}
 	return nil
 }
@@ -99,6 +127,15 @@ func (a AdminSettings) Validate() error {
 	}
 	if a.TraderSyncBatchSize < MinTraderSyncBatchSize || a.TraderSyncBatchSize > MaxTraderSyncBatchSize {
 		return domain.NewError(domain.ErrCodeValidation, fmt.Sprintf("trader_sync_batch_size must be between %d and %d", MinTraderSyncBatchSize, MaxTraderSyncBatchSize))
+	}
+	if a.TelegramDigestWindowSeconds < MinTelegramDigestWindow || a.TelegramDigestWindowSeconds > MaxTelegramDigestWindow {
+		return domain.NewError(domain.ErrCodeValidation, fmt.Sprintf("telegram_digest_window_seconds must be between %d and %d", MinTelegramDigestWindow, MaxTelegramDigestWindow))
+	}
+	if a.TelegramHFTOrderThreshold < MinTelegramHFTOrderThreshold || a.TelegramHFTOrderThreshold > MaxTelegramHFTOrderThreshold {
+		return domain.NewError(domain.ErrCodeValidation, fmt.Sprintf("telegram_hft_order_threshold must be between %d and %d", MinTelegramHFTOrderThreshold, MaxTelegramHFTOrderThreshold))
+	}
+	if a.TelegramHFTHoldSeconds < MinTelegramHFTHold || a.TelegramHFTHoldSeconds > MaxTelegramHFTHold {
+		return domain.NewError(domain.ErrCodeValidation, fmt.Sprintf("telegram_hft_hold_seconds must be between %d and %d", MinTelegramHFTHold, MaxTelegramHFTHold))
 	}
 	return nil
 }

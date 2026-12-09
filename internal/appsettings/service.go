@@ -39,15 +39,30 @@ type Service struct {
 	overviewCacheAt  time.Time
 	overviewCacheTTL time.Duration
 
-	// onUpdate is invoked after a successful admin settings update so runtime
-	// consumers (trader sync) can apply new intervals without a restart.
-	onUpdate func(AdminSettings)
+	// onUpdate callbacks run after a successful admin settings update so
+	// runtime consumers can apply changes without a restart.
+	onUpdate []func(AdminSettings)
 }
 
-// WithOnUpdate registers a callback invoked after SetAdminSettings succeeds.
+// WithOnUpdate registers a callback invoked after settings updates succeed.
 func (s *Service) WithOnUpdate(fn func(AdminSettings)) *Service {
-	s.onUpdate = fn
+	if fn != nil {
+		s.onUpdate = append(s.onUpdate, fn)
+	}
 	return s
+}
+
+func (s *Service) triggerUpdate(ctx context.Context) {
+	if len(s.onUpdate) == 0 {
+		return
+	}
+	settings, err := s.GetAdminSettings(ctx)
+	if err != nil {
+		return
+	}
+	for _, fn := range s.onUpdate {
+		fn(settings)
+	}
 }
 
 func NewService(repo RepositoryInterface, loggers ...*logger.Logger) *Service {
@@ -119,15 +134,76 @@ func (s *Service) MaxWalletsPerUser(ctx context.Context) (int, error) {
 	return v, nil
 }
 
+func (s *Service) TelegramDigestWindow(ctx context.Context) (time.Duration, error) {
+	v := s.intSetting(ctx, SettingKeyTelegramDigestWindow, DefaultTelegramDigestWindow, MinTelegramDigestWindow, MaxTelegramDigestWindow)
+	return time.Duration(v) * time.Second, nil
+}
+
+func (s *Service) SetTelegramDigestWindow(ctx context.Context, seconds int, userID uuid.UUID) error {
+	return s.setIntSetting(ctx, SettingKeyTelegramDigestWindow, seconds, MinTelegramDigestWindow, MaxTelegramDigestWindow, userID, "digest_window_seconds")
+}
+
+func (s *Service) TelegramHFTOrderThreshold(ctx context.Context) (int, error) {
+	return s.intSetting(ctx, SettingKeyTelegramHFTOrderThreshold, DefaultTelegramHFTOrderThreshold, MinTelegramHFTOrderThreshold, MaxTelegramHFTOrderThreshold), nil
+}
+
+func (s *Service) SetTelegramHFTOrderThreshold(ctx context.Context, value int, userID uuid.UUID) error {
+	return s.setIntSetting(ctx, SettingKeyTelegramHFTOrderThreshold, value, MinTelegramHFTOrderThreshold, MaxTelegramHFTOrderThreshold, userID, "hft_order_threshold")
+}
+
+func (s *Service) TelegramHFTHold(ctx context.Context) (time.Duration, error) {
+	v := s.intSetting(ctx, SettingKeyTelegramHFTHold, DefaultTelegramHFTHold, MinTelegramHFTHold, MaxTelegramHFTHold)
+	return time.Duration(v) * time.Second, nil
+}
+
+func (s *Service) SetTelegramHFTHold(ctx context.Context, seconds int, userID uuid.UUID) error {
+	return s.setIntSetting(ctx, SettingKeyTelegramHFTHold, seconds, MinTelegramHFTHold, MaxTelegramHFTHold, userID, "hft_hold_seconds")
+}
+
 func (s *Service) GetTelegramSettings() (TelegramSettings, error) {
-	v, _ := s.MaxWalletsPerUser(context.Background())
-	return TelegramSettings{MaxWalletsPerUser: v}, nil
+	ctx := context.Background()
+	maxWallets, _ := s.MaxWalletsPerUser(ctx)
+	window, _ := s.TelegramDigestWindow(ctx)
+	threshold, _ := s.TelegramHFTOrderThreshold(ctx)
+	hold, _ := s.TelegramHFTHold(ctx)
+	return TelegramSettings{
+		MaxWalletsPerUser:   maxWallets,
+		DigestWindowSeconds: int(window.Seconds()),
+		HFTOrderThreshold:   threshold,
+		HFTHoldSeconds:      int(hold.Seconds()),
+	}, nil
+}
+
+// SetTelegramSettings applies partial Telegram settings and notifies runtime
+// consumers immediately.
+func (s *Service) SetTelegramSettings(ctx context.Context, req updateSettingsRequest, userID uuid.UUID) error {
+	if req.MaxWalletsPerUser != nil {
+		if err := s.SetMaxWalletsPerUser(ctx, *req.MaxWalletsPerUser, userID); err != nil {
+			return err
+		}
+	}
+	if req.DigestWindowSeconds != nil {
+		if err := s.SetTelegramDigestWindow(ctx, *req.DigestWindowSeconds, userID); err != nil {
+			return err
+		}
+	}
+	if req.HFTOrderThreshold != nil {
+		if err := s.SetTelegramHFTOrderThreshold(ctx, *req.HFTOrderThreshold, userID); err != nil {
+			return err
+		}
+	}
+	if req.HFTHoldSeconds != nil {
+		if err := s.SetTelegramHFTHold(ctx, *req.HFTHoldSeconds, userID); err != nil {
+			return err
+		}
+	}
+	s.triggerUpdate(ctx)
+	return nil
 }
 
 func (s *Service) SetMaxWalletsPerUser(ctx context.Context, value int, userID uuid.UUID) error {
-	ts := TelegramSettings{MaxWalletsPerUser: value}
-	if err := ts.Validate(); err != nil {
-		return err
+	if value < MinMaxWallets || value > MaxMaxWallets {
+		return domain.NewError(domain.ErrCodeValidation, "max_wallets_per_user must be between 1 and 1000")
 	}
 	if err := s.repo.Set(ctx, SettingKeyTelegramMaxWallets, strconv.Itoa(value), &userID); err != nil {
 		return fmt.Errorf("persist setting: %w", err)
@@ -351,6 +427,9 @@ func (s *Service) GetAdminSettings(ctx context.Context) (AdminSettings, error) {
 	portfolio, _ := s.TraderPortfolioInterval(ctx)
 	cold, _ := s.TraderPortfolioColdInterval(ctx)
 	batch, _ := s.TraderSyncBatchSize(ctx)
+	telegramWindow, _ := s.TelegramDigestWindow(ctx)
+	telegramThreshold, _ := s.TelegramHFTOrderThreshold(ctx)
+	telegramHold, _ := s.TelegramHFTHold(ctx)
 	return AdminSettings{
 		MaxWalletsPerUser:                  maxWallets,
 		PerpDexes:                          dexes,
@@ -359,6 +438,9 @@ func (s *Service) GetAdminSettings(ctx context.Context) (AdminSettings, error) {
 		TraderPortfolioIntervalSeconds:     int(portfolio.Seconds()),
 		TraderPortfolioColdIntervalSeconds: int(cold.Seconds()),
 		TraderSyncBatchSize:                batch,
+		TelegramDigestWindowSeconds:        int(telegramWindow.Seconds()),
+		TelegramHFTOrderThreshold:          telegramThreshold,
+		TelegramHFTHoldSeconds:             int(telegramHold.Seconds()),
 	}, nil
 }
 
@@ -399,10 +481,21 @@ func (s *Service) SetAdminSettings(ctx context.Context, req updateAdminSettingsR
 			return err
 		}
 	}
-	if s.onUpdate != nil {
-		if settings, err := s.GetAdminSettings(ctx); err == nil {
-			s.onUpdate(settings)
+	if req.TelegramDigestWindowSeconds != nil {
+		if err := s.SetTelegramDigestWindow(ctx, *req.TelegramDigestWindowSeconds, userID); err != nil {
+			return err
 		}
 	}
+	if req.TelegramHFTOrderThreshold != nil {
+		if err := s.SetTelegramHFTOrderThreshold(ctx, *req.TelegramHFTOrderThreshold, userID); err != nil {
+			return err
+		}
+	}
+	if req.TelegramHFTHoldSeconds != nil {
+		if err := s.SetTelegramHFTHold(ctx, *req.TelegramHFTHoldSeconds, userID); err != nil {
+			return err
+		}
+	}
+	s.triggerUpdate(ctx)
 	return nil
 }

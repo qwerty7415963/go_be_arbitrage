@@ -12,6 +12,9 @@ func TestAdminSettings_ValidateTraderBatchSize(t *testing.T) {
 		TraderPortfolioIntervalSeconds:     1800,
 		TraderPortfolioColdIntervalSeconds: 259200,
 		TraderSyncBatchSize:                100,
+		TelegramDigestWindowSeconds:        20,
+		TelegramHFTOrderThreshold:          20,
+		TelegramHFTHoldSeconds:             300,
 	}
 	if err := valid.Validate(); err != nil {
 		t.Fatalf("valid settings: %v", err)
@@ -37,12 +40,44 @@ func TestTelegramSettings_Validate(t *testing.T) {
 		{100, true},
 	}
 	for _, c := range cases {
-		err := (TelegramSettings{MaxWalletsPerUser: c.v}).Validate()
+		err := (TelegramSettings{
+			MaxWalletsPerUser:   c.v,
+			DigestWindowSeconds: 20,
+			HFTOrderThreshold:   20,
+			HFTHoldSeconds:      300,
+		}).Validate()
 		if c.ok && err != nil {
 			t.Errorf("value %d expected ok, got %v", c.v, err)
 		}
 		if !c.ok && err == nil {
 			t.Errorf("value %d expected error", c.v)
 		}
+	}
+}
+
+func TestTelegramSettings_ValidateDigestRanges(t *testing.T) {
+	base := TelegramSettings{
+		MaxWalletsPerUser:   50,
+		DigestWindowSeconds: 20,
+		HFTOrderThreshold:   20,
+		HFTHoldSeconds:      300,
+	}
+	if err := base.Validate(); err != nil {
+		t.Fatalf("base: %v", err)
+	}
+	bad := base
+	bad.HFTOrderThreshold = 0
+	if err := bad.Validate(); err == nil {
+		t.Fatal("threshold 0 must be rejected")
+	}
+	bad = base
+	bad.HFTHoldSeconds = 10
+	if err := bad.Validate(); err == nil {
+		t.Fatal("hold 10 must be rejected")
+	}
+	bad = base
+	bad.DigestWindowSeconds = 3601
+	if err := bad.Validate(); err == nil {
+		t.Fatal("window 3601 must be rejected")
 	}
 }

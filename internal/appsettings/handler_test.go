@@ -291,3 +291,55 @@ func TestHandler_UpdateAdminSettings_InvalidBatchSize(t *testing.T) {
 		}
 	}
 }
+
+func TestHandler_UpdateSettings_DigestFields(t *testing.T) {
+	repo := &mockRepo{vals: map[string]string{}}
+	svc := NewService(repo)
+	h := NewHandler(svc)
+
+	router := gin.New()
+	router.Use(gin.Recovery())
+	router.Use(func(c *gin.Context) { c.Set("user_id", "00000000-0000-0000-0000-000000000001"); c.Next() })
+	router.PATCH("/v1/admin/telegram/settings", h.UpdateSettings)
+
+	body := map[string]int{
+		"digest_window_seconds": 30,
+		"hft_order_threshold":   5,
+		"hft_hold_seconds":      600,
+	}
+	b, _ := json.Marshal(body)
+	req, _ := http.NewRequest("PATCH", "/v1/admin/telegram/settings", bytes.NewBuffer(b))
+	req.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+	router.ServeHTTP(w, req)
+
+	if w.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", w.Code, w.Body.String())
+	}
+	if repo.vals[SettingKeyTelegramDigestWindow] != "30" ||
+		repo.vals[SettingKeyTelegramHFTOrderThreshold] != "5" ||
+		repo.vals[SettingKeyTelegramHFTHold] != "600" {
+		t.Fatalf("persisted: %+v", repo.vals)
+	}
+}
+
+func TestHandler_UpdateSettings_DigestInvalid(t *testing.T) {
+	repo := &mockRepo{vals: map[string]string{}}
+	svc := NewService(repo)
+	h := NewHandler(svc)
+
+	router := gin.New()
+	router.Use(gin.Recovery())
+	router.Use(func(c *gin.Context) { c.Set("user_id", "00000000-0000-0000-0000-000000000001"); c.Next() })
+	router.PATCH("/v1/admin/telegram/settings", h.UpdateSettings)
+
+	b, _ := json.Marshal(map[string]int{"hft_order_threshold": 0})
+	req, _ := http.NewRequest("PATCH", "/v1/admin/telegram/settings", bytes.NewBuffer(b))
+	req.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+	router.ServeHTTP(w, req)
+
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400, got %d: %s", w.Code, w.Body.String())
+	}
+}

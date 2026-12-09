@@ -56,6 +56,7 @@ type hftOrderWindow struct {
 func NewDispatcher(args ...interface{}) *Dispatcher {
 	d := &Dispatcher{
 		coalescer:         NewCoalescer(3 * time.Second),
+		digester:          NewDigester(0, 2, 6),
 		appPublicURL:      "http://localhost:3000",
 		events:            make(chan trader.WalletEvent, 1024),
 		hftOrderThreshold: 20,
@@ -233,6 +234,26 @@ func (d *Dispatcher) Dispatch(ctx context.Context, intent Intent, meta DispatchM
 
 // shouldDigestOrder routes only order-lifecycle events of wallets that exceed
 // the HFT order rate into the order digest. Fills always dispatch individually.
+// ApplyDigestSettings applies admin-configurable HFT digest settings at runtime.
+func (d *Dispatcher) ApplyDigestSettings(window time.Duration, hftOrderThreshold int, hftHold time.Duration) {
+	if d == nil {
+		return
+	}
+	if d.digester == nil {
+		d.digester = NewDigester(window, 2, 6)
+	} else {
+		d.digester.UpdateWindow(window)
+	}
+	d.hftMu.Lock()
+	if hftOrderThreshold > 0 {
+		d.hftOrderThreshold = hftOrderThreshold
+	}
+	if hftHold > 0 {
+		d.hftHold = hftHold
+	}
+	d.hftMu.Unlock()
+}
+
 func (d *Dispatcher) shouldDigestOrder(intent Intent, meta DispatchMeta, now time.Time) bool {
 	if d == nil || d.digester == nil || !d.digester.Enabled() {
 		return false
@@ -355,8 +376,9 @@ func (d *Dispatcher) flushDigests(ctx context.Context, all bool) {
 	} else {
 		buckets = d.digester.FlushExpired(time.Now())
 	}
+	minEvents := d.digester.MinEvents()
 	for _, bucket := range buckets {
-		if len(bucket.entries) <= d.digester.minEvents {
+		if len(bucket.entries) <= minEvents {
 			for _, entry := range bucket.entries {
 				_ = d.dispatchNow(ctx, entry.intent, entry.meta)
 			}

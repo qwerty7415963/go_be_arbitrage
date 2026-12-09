@@ -302,3 +302,80 @@ func TestSetTraderSyncIntervals_Validation(t *testing.T) {
 		}
 	}
 }
+
+func TestTelegramDigestSettings_DefaultsAndSet(t *testing.T) {
+	repo := &mockRepo{vals: map[string]string{}}
+	svc := NewService(repo)
+	ctx := context.Background()
+	uid := uuid.New()
+
+	window, _ := svc.TelegramDigestWindow(ctx)
+	threshold, _ := svc.TelegramHFTOrderThreshold(ctx)
+	hold, _ := svc.TelegramHFTHold(ctx)
+	if window != 20*time.Second || threshold != 20 || hold != 300*time.Second {
+		t.Fatalf("defaults window=%v threshold=%d hold=%v", window, threshold, hold)
+	}
+
+	if err := svc.SetTelegramDigestWindow(ctx, 60, uid); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.SetTelegramHFTOrderThreshold(ctx, 5, uid); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.SetTelegramHFTHold(ctx, 600, uid); err != nil {
+		t.Fatal(err)
+	}
+	window, _ = svc.TelegramDigestWindow(ctx)
+	threshold, _ = svc.TelegramHFTOrderThreshold(ctx)
+	hold, _ = svc.TelegramHFTHold(ctx)
+	if window != time.Minute || threshold != 5 || hold != 10*time.Minute {
+		t.Fatalf("after set window=%v threshold=%d hold=%v", window, threshold, hold)
+	}
+}
+
+func TestSetTelegramSettings_TriggersAllCallbacks(t *testing.T) {
+	repo := &mockRepo{vals: map[string]string{}}
+	svc := NewService(repo)
+	ctx := context.Background()
+	uid := uuid.New()
+	var first, second int
+	svc.WithOnUpdate(func(AdminSettings) { first++ })
+	svc.WithOnUpdate(func(AdminSettings) { second++ })
+
+	window, threshold, hold := 60, 3, 120
+	if err := svc.SetTelegramSettings(ctx, updateSettingsRequest{
+		DigestWindowSeconds: &window,
+		HFTOrderThreshold:   &threshold,
+		HFTHoldSeconds:      &hold,
+	}, uid); err != nil {
+		t.Fatal(err)
+	}
+	if first != 1 || second != 1 {
+		t.Fatalf("callbacks first=%d second=%d want 1/1", first, second)
+	}
+	if repo.vals[SettingKeyTelegramDigestWindow] != "60" ||
+		repo.vals[SettingKeyTelegramHFTOrderThreshold] != "3" ||
+		repo.vals[SettingKeyTelegramHFTHold] != "120" {
+		t.Fatalf("persisted: %+v", repo.vals)
+	}
+}
+
+func TestSetAdminSettings_TelegramFields(t *testing.T) {
+	repo := &mockRepo{vals: map[string]string{}}
+	svc := NewService(repo)
+	ctx := context.Background()
+	uid := uuid.New()
+	window, threshold, hold := 30, 8, 240
+	if err := svc.SetAdminSettings(ctx, updateAdminSettingsRequest{
+		TelegramDigestWindowSeconds: &window,
+		TelegramHFTOrderThreshold:   &threshold,
+		TelegramHFTHoldSeconds:      &hold,
+	}, uid); err != nil {
+		t.Fatal(err)
+	}
+	if repo.vals[SettingKeyTelegramDigestWindow] != "30" ||
+		repo.vals[SettingKeyTelegramHFTOrderThreshold] != "8" ||
+		repo.vals[SettingKeyTelegramHFTHold] != "240" {
+		t.Fatalf("persisted: %+v", repo.vals)
+	}
+}

@@ -387,13 +387,18 @@ func New(cfg *config.Config) (*App, error) {
 
 	// Notify (contract v1.4 phase C)
 	notifySupervisor = notify.NewSupervisor(watcherManager, telegramService, notifyRepo)
-	notifyDispatcher = notify.NewDispatcher(notifyRepo, cfg.Telegram.AppPublicURL, watcherManager, notify.DigestConfig{
-		Window:            cfg.Telegram.DigestWindow,
-		MinEvents:         cfg.Telegram.DigestMinEvents,
-		MaxGroups:         cfg.Telegram.DigestMaxGroups,
-		HFTOrderThreshold: cfg.Telegram.HFTOrderThreshold,
-		HFTHold:           cfg.Telegram.HFTHold,
-	})
+	notifyDispatcher = notify.NewDispatcher(notifyRepo, cfg.Telegram.AppPublicURL, watcherManager)
+	applyTelegramDigest := func(settings appsettings.AdminSettings) {
+		notifyDispatcher.ApplyDigestSettings(
+			time.Duration(settings.TelegramDigestWindowSeconds)*time.Second,
+			settings.TelegramHFTOrderThreshold,
+			time.Duration(settings.TelegramHFTHoldSeconds)*time.Second,
+		)
+	}
+	if settings, err := appSettingsService.GetAdminSettings(ctx); err == nil {
+		applyTelegramDigest(settings)
+	}
+	appSettingsService.WithOnUpdate(applyTelegramDigest)
 	var notifySender *telegram.Sender
 	if telegramBot != nil {
 		notifySender = telegram.NewSender(cfg.Telegram.BotToken)
