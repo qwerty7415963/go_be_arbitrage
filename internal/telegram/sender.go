@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"regexp"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -22,6 +24,7 @@ type SenderError struct {
 	Permanent   bool
 	StatusCode  int
 	Description string
+	RetryAfter  time.Duration
 	Err         error
 }
 
@@ -42,6 +45,16 @@ func IsPermanent(err error) bool {
 }
 func IsRetryable(err error) bool      { return !IsPermanent(err) }
 func IsPermanentError(err error) bool { return IsPermanent(err) }
+
+func RetryAfterOf(err error) time.Duration {
+	var se *SenderError
+	if errors.As(err, &se) {
+		return se.RetryAfter
+	}
+	return 0
+}
+
+var retryAfterRe = regexp.MustCompile(`(?i)retry after (\d+)`)
 
 func NewSender(args ...interface{}) *Sender {
 	s := &Sender{BaseURL: "https://api.telegram.org", Client: &http.Client{Timeout: 10 * time.Second}}
@@ -109,6 +122,9 @@ func (s *Sender) SendMessage(args ...interface{}) error {
 	var tr struct {
 		OK          bool   `json:"ok"`
 		Description string `json:"description"`
+		Parameters  struct {
+			RetryAfter int `json:"retry_after"`
+		} `json:"parameters"`
 	}
 	_ = json.Unmarshal(body, &tr)
 	if resp.StatusCode == http.StatusOK && tr.OK {
@@ -125,5 +141,13 @@ func (s *Sender) SendMessage(args ...interface{}) error {
 	if resp.StatusCode == http.StatusBadRequest && strings.Contains(strings.ToLower(desc), "chat not found") {
 		permanent = true
 	}
-	return &SenderError{Permanent: permanent, StatusCode: resp.StatusCode, Description: desc}
+	retryAfter := time.Duration(0)
+	if tr.Parameters.RetryAfter > 0 {
+		retryAfter = time.Duration(tr.Parameters.RetryAfter) * time.Second
+	} else if m := retryAfterRe.FindStringSubmatch(desc); len(m) == 2 {
+		if n, err := strconv.Atoi(m[1]); err == nil && n > 0 {
+			retryAfter = time.Duration(n) * time.Second
+		}
+	}
+	return &SenderError{Permanent: permanent, StatusCode: resp.StatusCode, Description: desc, RetryAfter: retryAfter}
 }

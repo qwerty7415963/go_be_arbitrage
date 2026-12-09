@@ -57,6 +57,8 @@ func (p NotificationPreferences) Enabled(category string) bool {
 	return true
 }
 
+const outboxMaxAttempts = 5
+
 type Repository struct {
 	pool *pgxpool.Pool
 }
@@ -212,14 +214,24 @@ func (r *Repository) InsertOutbox(ctx context.Context, row *OutboxRow) (bool, er
 }
 
 func (r *Repository) ListPendingOutbox(ctx context.Context) ([]OutboxRow, error) {
+	return r.ListPendingOutboxLimit(ctx, 0)
+}
+
+func (r *Repository) ListPendingOutboxLimit(ctx context.Context, limit int) ([]OutboxRow, error) {
 	if r == nil || r.pool == nil {
 		return nil, nil
 	}
-	rows, err := r.pool.Query(ctx, `
+	query := `
 		SELECT id, user_id, chat_id, dedup_key, body, attempts, next_attempt_at, sent_at, last_error, created_at
 		FROM telegram_outbox
 		WHERE sent_at IS NULL AND attempts < 5 AND next_attempt_at <= NOW()
-		ORDER BY next_attempt_at ASC`)
+		ORDER BY created_at DESC, id DESC`
+	args := []any{}
+	if limit > 0 {
+		query += ` LIMIT $1`
+		args = append(args, limit)
+	}
+	rows, err := r.pool.Query(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -248,6 +260,20 @@ func (r *Repository) ListPendingOutbox(ctx context.Context) ([]OutboxRow, error)
 		out = append(out, row)
 	}
 	return out, rows.Err()
+}
+
+func (r *Repository) ExpireOutboxBefore(ctx context.Context, cutoff time.Time) (int64, error) {
+	if r == nil || r.pool == nil {
+		return 0, nil
+	}
+	tag, err := r.pool.Exec(ctx, `
+		UPDATE telegram_outbox
+		SET attempts = 5, last_error = 'expired: message older than max age'
+		WHERE sent_at IS NULL AND attempts < 5 AND created_at < $1`, cutoff)
+	if err != nil {
+		return 0, err
+	}
+	return tag.RowsAffected(), nil
 }
 
 func (r *Repository) MarkSent(ctx context.Context, id int64) error {

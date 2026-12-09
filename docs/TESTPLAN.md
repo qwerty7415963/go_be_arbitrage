@@ -1342,6 +1342,10 @@ change.
 | TG-U-31 | event missing values | missing price/size/time/link | `—` or omitted link; no raw `{placeholder}` |
 | TG-U-32 | event locale labels | VI/EN for 6 event kinds | same layout, localized titles and labels |
 | TG-U-33 | close regression | TP/SL close data | existing close layout/tests remain unchanged |
+| TG-U-34 | sender 429 retry-after | 429 with `parameters.retry_after` / description fallback | retryable error; `RetryAfterOf` returns parsed duration |
+| TG-U-35 | outbox worker batch | 2 due rows, limit 10 | newest-first rows sent/marked; limit passed to repo; stale rows expired (~1h cutoff) |
+| TG-U-36 | outbox worker permanent error | 400 `chat not found` | not marked sent; attempts forced to max (row dropped) |
+| TG-U-37 | outbox worker 429 pause | first send returns 429 retry after 60s | loop halts after row 1; next attempt >= 60s; paused RunOnce sends nothing |
 
 #### Integration (//go:build integration)
 
