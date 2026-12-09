@@ -2193,9 +2193,11 @@ Additional delivery facts:
 
 - `telegram_outbox` unique partial index on `dedup_key` is the final duplicate guard; `HasDedupKey` is only a pre-check.
 - The supervisor, dispatcher, and outbox worker start only when both `TELEGRAM_BOT_TOKEN` and `TELEGRAM_BOT_USERNAME` are configured. Group alert evaluation and in-app events still run without Telegram.
-- Retry backoff is `2^attempts` seconds, capped at 5 minutes. After `attempts = 5`, `ListPendingOutbox` no longer selects the row.
+- Retry backoff is `2^attempts` seconds, capped at 5 minutes. A Telegram 429 `retry_after` pauses the whole worker and takes precedence over the backoff. After `attempts = 5`, `ListPendingOutbox` no longer selects the row.
+- The worker sends newest rows first in bounded batches and paces each chat to one message per second so a backlog cannot starve fresh alerts.
+- Unsent rows older than one hour (`maxAge`) are expired with `attempts = 5` so stale order alerts never block current ones.
 - There is no `FOR UPDATE SKIP LOCKED`; the worker assumes the single-replica deployment. Multiple replicas could send the same row concurrently.
-- There is no automated cleanup for `telegram_outbox`; sent/failed rows accumulate.
+- Sent/failed rows have no automated deletion; they accumulate until a retention job is added.
 - Group threshold/event Telegram rows are inserted directly by `tradergroup`, not through the coalescer. Their only retry is the same outbox worker.
 - In-app group alert events are retained by the retention worker (default 365 days). Follow notifications have no in-app event equivalent; they exist only as outbox rows.
 

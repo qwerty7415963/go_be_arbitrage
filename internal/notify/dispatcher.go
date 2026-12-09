@@ -3,6 +3,7 @@ package notify
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"strings"
 	"sync"
 	"time"
@@ -242,6 +243,14 @@ func (d *Dispatcher) Dispatch(ctx context.Context, intent Intent, meta DispatchM
 	}
 	if d.repo != nil {
 		_, err := d.repo.InsertOutbox(ctx, row)
+		if err != nil {
+			slog.Warn("notify: outbox insert failed",
+				"user_id", meta.UserID,
+				"chat_id", meta.ChatID,
+				"kind", intent.Kind,
+				"wallet", wallet,
+				"err", err)
+		}
 		return err
 	}
 	return nil
@@ -300,6 +309,7 @@ func (d *Dispatcher) dispatchCoalesced(ctx context.Context, intent Intent) error
 	}
 	targets, err := d.repo.TargetsForWallet(ctx, intent.Wallet)
 	if err != nil {
+		slog.Warn("notify: resolve targets failed", "wallet", intent.Wallet, "err", err)
 		return err
 	}
 	for _, t := range targets {
