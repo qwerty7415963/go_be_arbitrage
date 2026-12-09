@@ -1347,12 +1347,17 @@ change.
 | TG-U-36 | outbox worker permanent error | 400 `chat not found` | not marked sent; attempts forced to max (row dropped) |
 | TG-U-37 | outbox worker 429 pause | first send returns 429 retry after 60s | loop halts after row 1; next attempt >= 60s; paused RunOnce sends nothing |
 | TG-U-38 | supervisor retain retry | first Retain fails (wallet not yet priority), then succeeds | failed retain is not tracked; next reconcile retries; success is tracked and not re-retained |
+| TG-U-39 | digester window/dedup/buckets | intents with duplicate key, multiple wallets, flush before/after window | one bucket per user/chat/wallet; duplicate dedup key counted once; only expired buckets flush |
+| TG-U-40 | digest data aggregation | limit/cancel/close intents, max groups 2 | grouped by kind+coin+side, summed size/PnL, `more` count set |
+| TG-U-41 | digest render VI/EN | digest data with link/group/PnL | localized title/action labels, size/PnL lines, link, `+N` line; empty Following group omitted |
 
 #### Integration (//go:build integration)
 
 | Case | Function | Scenario | Expected |
 |------|----------|----------|----------|
 | TG-I-03 | dedup across restarts | unique index | duplicate blocked |
+| TG-I-04 | digest flush | 3 order intents, min_events 2 | one digest outbox row (`:digest:` key), body has `3×` |
+| TG-I-05 | digest single pass-through | 1 order intent, min_events 2 | individual order row (non-digest key), not a digest |
 
 ---
 

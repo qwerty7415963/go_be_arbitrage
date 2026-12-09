@@ -30,6 +30,7 @@ type CloseDurationProvider interface {
 type Dispatcher struct {
 	repo             *Repository
 	coalescer        *Coalescer
+	digester         *Digester
 	appPublicURL     string
 	events           chan trader.WalletEvent
 	durationProvider CloseDurationProvider
@@ -61,6 +62,8 @@ func NewDispatcher(args ...interface{}) *Dispatcher {
 			if v > 0 {
 				d.coalescer = NewCoalescer(v)
 			}
+		case DigestConfig:
+			d.digester = NewDigester(v.Window, v.MinEvents, v.MaxGroups)
 		case *telegram.Service:
 			// no-op; service used for config only
 		case CloseDurationProvider:
@@ -100,6 +103,7 @@ func (d *Dispatcher) Start(ctx context.Context) {
 			for _, ci := range d.coalescer.FlushExpired(time.Now()) {
 				_ = d.dispatchCoalesced(ctx, ci)
 			}
+			d.flushDigests(ctx, false)
 		}
 	}
 }
@@ -131,6 +135,7 @@ func (d *Dispatcher) Flush(ctx context.Context) error {
 	for _, ci := range d.coalescer.Flush() {
 		_ = d.dispatchCoalesced(ctx, ci)
 	}
+	d.flushDigests(ctx, true)
 	return nil
 }
 
@@ -199,6 +204,23 @@ func (d *Dispatcher) Dispatch(ctx context.Context, intent Intent, meta DispatchM
 		}
 	}
 	d.enrichCloseDuration(&intent)
+	if d.digester != nil && d.digester.Enabled() && PreferenceCategory(intent.Kind) == "order_algo_fills" {
+		d.digester.Add(intent, meta, time.Now())
+		return nil
+	}
+	return d.dispatchNow(ctx, intent, meta)
+}
+
+func (d *Dispatcher) dispatchNow(ctx context.Context, intent Intent, meta DispatchMeta) error {
+	if d == nil {
+		return nil
+	}
+	if intent.DedupKey != "" && d.repo != nil {
+		exists, err := d.repo.HasDedupKey(ctx, intent.DedupKey)
+		if err == nil && exists {
+			return nil
+		}
+	}
 	wallet := intent.Wallet
 	if meta.Wallet != "" {
 		wallet = meta.Wallet
@@ -251,6 +273,79 @@ func (d *Dispatcher) Dispatch(ctx context.Context, intent Intent, meta DispatchM
 				"wallet", wallet,
 				"err", err)
 		}
+		return err
+	}
+	return nil
+}
+
+func (d *Dispatcher) flushDigests(ctx context.Context, all bool) {
+	if d == nil || d.digester == nil {
+		return
+	}
+	var buckets []*digestBucket
+	if all {
+		buckets = d.digester.Flush()
+	} else {
+		buckets = d.digester.FlushExpired(time.Now())
+	}
+	for _, bucket := range buckets {
+		if len(bucket.entries) <= d.digester.minEvents {
+			for _, entry := range bucket.entries {
+				_ = d.dispatchNow(ctx, entry.intent, entry.meta)
+			}
+			continue
+		}
+		if err := d.dispatchDigest(ctx, bucket); err != nil {
+			slog.Warn("notify: digest insert failed",
+				"wallet", bucket.key.wallet,
+				"user_id", bucket.key.userID,
+				"err", err)
+		}
+	}
+}
+
+func (d *Dispatcher) dispatchDigest(ctx context.Context, bucket *digestBucket) error {
+	if d == nil || d.digester == nil || bucket == nil || len(bucket.entries) == 0 {
+		return nil
+	}
+	first := bucket.entries[0]
+	data := d.digester.buildData(bucket)
+	locale := first.meta.Locale
+	if !locale.IsValid() {
+		locale = telegram.LocaleVI
+	}
+	if data.Link == "" && d.appPublicURL != "" {
+		data.Link = fmt.Sprintf("%s/%s/traders/%s", d.appPublicURL, string(locale), data.Wallet)
+	}
+	body := telegram.RenderDigest(locale, data)
+	if body == "" {
+		for _, entry := range bucket.entries {
+			_ = d.dispatchNow(ctx, entry.intent, entry.meta)
+		}
+		return nil
+	}
+
+	var dedupKey *string
+	if first.meta.UserID != uuid.Nil {
+		key := fmt.Sprintf("user:%s:digest:%s:%d", first.meta.UserID, data.Wallet, bucket.first.Unix())
+		if d.repo != nil {
+			exists, err := d.repo.HasDedupKey(ctx, key)
+			if err == nil && exists {
+				return nil
+			}
+		}
+		dedupKey = &key
+	}
+
+	row := &OutboxRow{
+		UserID:   first.meta.UserID,
+		ChatID:   first.meta.ChatID,
+		DedupKey: dedupKey,
+		Body:     body,
+		Attempts: 0,
+	}
+	if d.repo != nil {
+		_, err := d.repo.InsertOutbox(ctx, row)
 		return err
 	}
 	return nil

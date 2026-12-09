@@ -2195,6 +2195,7 @@ Additional delivery facts:
 - The supervisor, dispatcher, and outbox worker start only when both `TELEGRAM_BOT_TOKEN` and `TELEGRAM_BOT_USERNAME` are configured. Group alert evaluation and in-app events still run without Telegram.
 - Retry backoff is `2^attempts` seconds, capped at 5 minutes. A Telegram 429 `retry_after` pauses the whole worker and takes precedence over the backoff. After `attempts = 5`, `ListPendingOutbox` no longer selects the row.
 - The worker sends newest rows first in bounded batches and paces each chat to one message per second so a backlog cannot starve fresh alerts.
+- Order/fill intents are digested per user/chat/wallet over `ARBITRAGE_TELEGRAM_DIGEST_WINDOW` (default 20s): low-count buckets keep individual messages; larger buckets enqueue one summary row with a window dedup key (`user:<id>:digest:<wallet>:<window_start>`). Deposits, withdrawals, and liquidation warnings stay immediate.
 - Unsent rows older than one hour (`maxAge`) are expired with `attempts = 5` so stale order alerts never block current ones.
 - There is no `FOR UPDATE SKIP LOCKED`; the worker assumes the single-replica deployment. Multiple replicas could send the same row concurrently.
 - Sent/failed rows have no automated deletion; they accumulate until a retention job is added.
