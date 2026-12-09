@@ -1350,14 +1350,16 @@ change.
 | TG-U-39 | digester window/dedup/buckets | intents with duplicate key, multiple wallets, flush before/after window | one bucket per user/chat/wallet; duplicate dedup key counted once; only expired buckets flush |
 | TG-U-40 | digest data aggregation | limit/cancel/close intents, max groups 2 | grouped by kind+coin+side, summed size/PnL, `more` count set |
 | TG-U-41 | digest render VI/EN | digest data with link/group/PnL | localized title/action labels, size/PnL lines, link, `+N` line; empty Following group omitted |
+| TG-U-42 | HFT order classification | order events above threshold, then fills | orders digest only after threshold and during hold; fills always individual |
 
 #### Integration (//go:build integration)
 
 | Case | Function | Scenario | Expected |
 |------|----------|----------|----------|
 | TG-I-03 | dedup across restarts | unique index | duplicate blocked |
-| TG-I-04 | digest flush | 3 order intents, min_events 2 | one digest outbox row (`:digest:` key), body has `3×` |
-| TG-I-05 | digest single pass-through | 1 order intent, min_events 2 | individual order row (non-digest key), not a digest |
+| TG-I-04 | HFT order digest flush | threshold 1, 4 order intents, min_events 2 | first order individual; one digest outbox row (`:digest:` key), body has `3×` |
+| TG-I-05 | normal order pass-through | 1 order intent, default threshold | individual order row (non-digest key), not a digest |
+| TG-I-06 | fills bypass HFT digest | threshold 1, position opened/closed intents | individual fill rows, never `:digest:` |
 
 ---
 

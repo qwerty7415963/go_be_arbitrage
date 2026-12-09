@@ -12,11 +12,13 @@ import (
 	"github.com/qwerty7415963/go_be_arbitrage/internal/telegram"
 )
 
-// DigestConfig controls the outbox digest window.
+// DigestConfig controls the HFT order digest.
 type DigestConfig struct {
-	Window    time.Duration
-	MinEvents int
-	MaxGroups int
+	Window            time.Duration
+	MinEvents         int
+	MaxGroups         int
+	HFTOrderThreshold int
+	HFTHold           time.Duration
 }
 
 type digestKey struct {

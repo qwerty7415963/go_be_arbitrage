@@ -76,3 +76,33 @@ func TestDigester_BuildDataGroupsAndLimits(t *testing.T) {
 		t.Fatalf("grouped limit item: %+v", data.Items[0])
 	}
 }
+
+func TestDispatcher_ShouldDigestOrder(t *testing.T) {
+	d := NewDispatcher(DigestConfig{
+		Window: time.Second, MinEvents: 2, MaxGroups: 6,
+		HFTOrderThreshold: 2, HFTHold: time.Minute,
+	})
+	meta := DispatchMeta{UserID: uuid.New(), ChatID: 1, Wallet: "0xabc"}
+	order := Intent{Kind: "limit_placed", Wallet: "0xabc", Data: map[string]any{"coin": "BTC", "side": "BUY"}}
+	fill := Intent{Kind: "position_opened", Wallet: "0xabc", Data: map[string]any{"coin": "BTC", "side": "BUY"}}
+	start := time.Unix(4000, 0)
+
+	if d.shouldDigestOrder(order, meta, start) {
+		t.Fatal("first order must stay individual")
+	}
+	if d.shouldDigestOrder(order, meta, start.Add(time.Second)) {
+		t.Fatal("second order must stay individual")
+	}
+	if !d.shouldDigestOrder(order, meta, start.Add(2*time.Second)) {
+		t.Fatal("threshold-crossing order must digest")
+	}
+	if !d.shouldDigestOrder(order, meta, start.Add(30*time.Second)) {
+		t.Fatal("order during HFT hold must digest")
+	}
+	if d.shouldDigestOrder(fill, meta, start.Add(30*time.Second)) {
+		t.Fatal("fills must never digest")
+	}
+	if d.shouldDigestOrder(order, meta, start.Add(2*time.Minute)) {
+		t.Fatal("order after hold expiry must stay individual")
+	}
+}

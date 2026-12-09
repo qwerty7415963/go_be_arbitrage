@@ -28,25 +28,38 @@ type CloseDurationProvider interface {
 }
 
 type Dispatcher struct {
-	repo             *Repository
-	coalescer        *Coalescer
-	digester         *Digester
-	appPublicURL     string
-	events           chan trader.WalletEvent
-	durationProvider CloseDurationProvider
-	mu               sync.Mutex
+	repo              *Repository
+	coalescer         *Coalescer
+	digester          *Digester
+	hftOrderThreshold int
+	hftHold           time.Duration
+	appPublicURL      string
+	events            chan trader.WalletEvent
+	durationProvider  CloseDurationProvider
+	mu                sync.Mutex
 
 	// liquidation hysteresis state keyed by wallet|coin|side.
 	liqMu    sync.Mutex
 	liqArmed map[string]bool
 	liqGen   map[string]int
+
+	hftMu     sync.Mutex
+	hftOrders map[string]*hftOrderWindow
+}
+
+type hftOrderWindow struct {
+	start time.Time
+	count int
+	until time.Time
 }
 
 func NewDispatcher(args ...interface{}) *Dispatcher {
 	d := &Dispatcher{
-		coalescer:    NewCoalescer(3 * time.Second),
-		appPublicURL: "http://localhost:3000",
-		events:       make(chan trader.WalletEvent, 1024),
+		coalescer:         NewCoalescer(3 * time.Second),
+		appPublicURL:      "http://localhost:3000",
+		events:            make(chan trader.WalletEvent, 1024),
+		hftOrderThreshold: 20,
+		hftHold:           5 * time.Minute,
 	}
 	for _, a := range args {
 		switch v := a.(type) {
@@ -64,6 +77,12 @@ func NewDispatcher(args ...interface{}) *Dispatcher {
 			}
 		case DigestConfig:
 			d.digester = NewDigester(v.Window, v.MinEvents, v.MaxGroups)
+			if v.HFTOrderThreshold > 0 {
+				d.hftOrderThreshold = v.HFTOrderThreshold
+			}
+			if v.HFTHold > 0 {
+				d.hftHold = v.HFTHold
+			}
 		case *telegram.Service:
 			// no-op; service used for config only
 		case CloseDurationProvider:
@@ -204,11 +223,59 @@ func (d *Dispatcher) Dispatch(ctx context.Context, intent Intent, meta DispatchM
 		}
 	}
 	d.enrichCloseDuration(&intent)
-	if d.digester != nil && d.digester.Enabled() && PreferenceCategory(intent.Kind) == "order_algo_fills" {
-		d.digester.Add(intent, meta, time.Now())
+	now := time.Now()
+	if d.shouldDigestOrder(intent, meta, now) {
+		d.digester.Add(intent, meta, now)
 		return nil
 	}
 	return d.dispatchNow(ctx, intent, meta)
+}
+
+// shouldDigestOrder routes only order-lifecycle events of wallets that exceed
+// the HFT order rate into the order digest. Fills always dispatch individually.
+func (d *Dispatcher) shouldDigestOrder(intent Intent, meta DispatchMeta, now time.Time) bool {
+	if d == nil || d.digester == nil || !d.digester.Enabled() {
+		return false
+	}
+	if !isOrderLifecycleKind(intent.Kind) {
+		return false
+	}
+	wallet := meta.Wallet
+	if wallet == "" {
+		wallet = intent.Wallet
+	}
+	wallet = stringsLower(strings.TrimSpace(wallet))
+	if wallet == "" {
+		return false
+	}
+
+	d.hftMu.Lock()
+	defer d.hftMu.Unlock()
+	if d.hftOrders == nil {
+		d.hftOrders = map[string]*hftOrderWindow{}
+	}
+	window := d.hftOrders[wallet]
+	if window == nil {
+		window = &hftOrderWindow{start: now}
+		d.hftOrders[wallet] = window
+	}
+	if now.Sub(window.start) >= time.Minute {
+		window.start = now
+		window.count = 0
+	}
+	window.count++
+	if d.hftOrderThreshold > 0 && window.count > d.hftOrderThreshold {
+		window.until = now.Add(d.hftHold)
+	}
+	return now.Before(window.until)
+}
+
+func isOrderLifecycleKind(kind string) bool {
+	switch kind {
+	case "limit_placed", "close_limit_placed", "order_canceled", "tp_placed", "sl_placed":
+		return true
+	}
+	return false
 }
 
 func (d *Dispatcher) dispatchNow(ctx context.Context, intent Intent, meta DispatchMeta) error {
