@@ -35,6 +35,8 @@ WORKDIR /app
 
 # Copy binary from builder
 COPY --from=builder --chown=appuser:appgroup /arbitrage-be .
+COPY --chown=appuser:appgroup scripts/docker-entrypoint.sh /app/docker-entrypoint.sh
+RUN chmod +x /app/docker-entrypoint.sh
 COPY --from=builder /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/
 
 # Security: switch to non-root user
@@ -46,4 +48,4 @@ EXPOSE 8080
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
     CMD curl -sf http://localhost:8080/health || exit 1
 
-ENTRYPOINT ["/app/arbitrage-be"]
+ENTRYPOINT ["/app/docker-entrypoint.sh"]
