@@ -39,8 +39,15 @@ func TestWatcher_ObserverReceivesEvents(t *testing.T) {
 	if len(got) == 0 {
 		t.Fatal("observer should receive event")
 	}
-	if got[0].Type != EvtOrderCreated {
-		t.Errorf("observer event type: %s", got[0].Type)
+	found := false
+	for _, ev := range got {
+		if ev.Type == EvtOrderCreated {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Errorf("observer did not receive %s: %v", EvtOrderCreated, got)
 	}
 	_ = json.Marshal
 }

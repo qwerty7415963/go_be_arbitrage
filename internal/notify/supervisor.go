@@ -91,15 +91,25 @@ func (s *Supervisor) Reconcile(ctx context.Context) error {
 			toRelease = append(toRelease, w)
 		}
 	}
-	s.retained = desired
 	s.mu.Unlock()
 
 	if s.wm != nil {
 		for _, w := range toRetain {
-			_ = s.wm.Retain(w)
+			if err := s.wm.Retain(w); err != nil {
+				continue
+			}
+			s.mu.Lock()
+			if s.retained == nil {
+				s.retained = map[string]struct{}{}
+			}
+			s.retained[w] = struct{}{}
+			s.mu.Unlock()
 		}
 		for _, w := range toRelease {
 			s.wm.Release(w)
+			s.mu.Lock()
+			delete(s.retained, w)
+			s.mu.Unlock()
 		}
 	}
 	return nil

@@ -750,7 +750,7 @@ func (a *App) Run() error {
 	}
 
 	if a.realtimeMatcher != nil {
-		go a.realtimeMatcher.Start(ctx)
+		a.realtimeMatcher.Start(ctx)
 	}
 	if a.telegramBot != nil {
 		go a.telegramBot.Start(ctx)

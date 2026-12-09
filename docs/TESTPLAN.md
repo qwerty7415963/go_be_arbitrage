@@ -1346,6 +1346,7 @@ change.
 | TG-U-35 | outbox worker batch | 2 due rows, limit 10 | newest-first rows sent/marked; limit passed to repo; stale rows expired (~1h cutoff) |
 | TG-U-36 | outbox worker permanent error | 400 `chat not found` | not marked sent; attempts forced to max (row dropped) |
 | TG-U-37 | outbox worker 429 pause | first send returns 429 retry after 60s | loop halts after row 1; next attempt >= 60s; paused RunOnce sends nothing |
+| TG-U-38 | supervisor retain retry | first Retain fails (wallet not yet priority), then succeeds | failed retain is not tracked; next reconcile retries; success is tracked and not re-retained |
 
 #### Integration (//go:build integration)
 

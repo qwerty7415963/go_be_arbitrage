@@ -3,6 +3,7 @@ package trader
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"sort"
 	"strconv"
@@ -15,8 +16,12 @@ import (
 	"github.com/qwerty7415963/go_be_arbitrage/internal/hyperliquid"
 )
 
+// ErrWalletNotPriority is returned by Retain when the wallet is not yet in
+// the realtime priority set; callers may retry on the next reconcile.
+var ErrWalletNotPriority = errors.New("wallet is not in the realtime priority set")
+
 // ConnectionState is the per-wallet reconnect state machine
-// (LIVE-CONTRACT v1.2 §2), surfaced to FE via wallet.connection.updated.
+// (LIVE-CONTRACT v1.2 A2), surfaced to FE via wallet.connection.updated.
 // Never display non-LIVE data with a LIVE badge.
 type ConnectionState string
 
@@ -401,7 +406,7 @@ func (m *WatcherManager) Retain(addr string) error {
 	addr = strings.ToLower(strings.TrimSpace(addr))
 	// Non-priority wallets use the public trades path; no user-specific WS.
 	if !m.IsPriority(addr) {
-		return nil
+		return ErrWalletNotPriority
 	}
 	m.mu.Lock()
 	w, ok := m.watchers[addr]
