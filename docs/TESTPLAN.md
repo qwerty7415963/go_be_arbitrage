@@ -2154,7 +2154,7 @@ Migration `000055_follow_group_members`; membership and follow are unified in bo
 | FGM-I-01 | Migration 000055 | Membership without follow, then up | Follow backfilled (notify true); idempotent re-run keeps one |
 | FGM-I-02 | MembershipFollowUnification | Add to A and B ? remove A ? remove B | Follow created; kept after A; deleted after B; members expose notify |
 | FGM-I-03 | Unfollow removes memberships | Follow + second group ? unfollow | Follow and two memberships gone; two removal events |
-| FGM-I-04 | Telegram signal delivery (`TargetsForWallet`) | membership+follow; group+follow; follow off/group on; both off | 1 outbox row; 1 row (per-user dedup); 1 row; 0 rows; no stale `m.alias` error |
+| FGM-I-04 | Telegram signal delivery (`TargetsForWallet`) | membership+follow; group+follow; follow off/group on; both off | 1 outbox row; 1 row (per-user dedup); 0 rows (member muted); 0 rows; muted member absent from `WatchedWallets`; no stale `m.alias` error |
 
 ## Data Consistency & Total Account Value (contract v1.0, `plans/data-consistency/contract.md`)
 

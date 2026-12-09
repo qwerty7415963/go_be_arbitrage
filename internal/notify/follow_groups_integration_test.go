@@ -235,18 +235,27 @@ func TestMembershipFollow_TelegramSignalDelivery(t *testing.T) {
 		t.Fatalf("group+follow enqueued %d rows want 1 (dedup)", n)
 	}
 
-	// Follow off, group on â†’ group path still delivers.
+	// Follow off, group on → member is muted; no group-path delivery.
 	if _, err := pool.Exec(ctx,
 		`UPDATE trader_follows SET notify_enabled=FALSE WHERE user_id=$1 AND venue_id=$2 AND wallet_address=$3`,
 		userID, venueID, wallet); err != nil {
 		t.Fatalf("disable follow notify: %v", err)
 	}
+	watched, err = notifyRepo.WatchedWallets(ctx)
+	if err != nil {
+		t.Fatalf("watched after mute: %v", err)
+	}
+	for _, w := range watched {
+		if strings.EqualFold(w, wallet) {
+			t.Fatalf("muted member must not be watched: %v", watched)
+		}
+	}
 	clearOutbox()
 	if err := d.dispatchCoalesced(ctx, event(3)); err != nil {
-		t.Fatalf("dispatch group: %v", err)
+		t.Fatalf("dispatch muted: %v", err)
 	}
-	if n := outboxCount(); n != 1 {
-		t.Fatalf("group notify enqueued %d rows want 1", n)
+	if n := outboxCount(); n != 0 {
+		t.Fatalf("muted member enqueued %d rows want 0", n)
 	}
 
 	// Both off â†’ no delivery.

@@ -84,7 +84,9 @@ func (r *Repository) WatchedWallets(ctx context.Context) ([]string, error) {
 			FROM trader_group_members m
 			JOIN trader_groups g ON g.id = m.group_id
 			JOIN telegram_bindings b ON b.user_id = g.user_id
+			LEFT JOIN trader_follows f ON f.user_id = g.user_id AND f.venue_id = m.venue_id AND f.wallet_address = m.wallet_address
 			WHERE g.notify_enabled = TRUE AND b.status = 'active'
+			  AND COALESCE(f.notify_enabled, TRUE) = TRUE
 			UNION
 			SELECT f.wallet_address
 			FROM trader_follows f
@@ -122,6 +124,7 @@ func (r *Repository) TargetsForWallet(ctx context.Context, wallet string) ([]Not
 			LEFT JOIN trader_registry r ON r.venue_id = m.venue_id AND r.wallet_address = m.wallet_address
 			LEFT JOIN trader_follows f ON f.user_id = g.user_id AND f.venue_id = m.venue_id AND f.wallet_address = m.wallet_address
 			WHERE m.wallet_address = $1 AND g.notify_enabled = TRUE AND b.status = 'active'
+			  AND COALESCE(f.notify_enabled, TRUE) = TRUE
 			UNION ALL
 			SELECT f.user_id, 'Following' AS group_name, COALESCE(f.alias, r.display_name, f.wallet_address) AS who,
 			       b.chat_id, b.locale, f.wallet_address

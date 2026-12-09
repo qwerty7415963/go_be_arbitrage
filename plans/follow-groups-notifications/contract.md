@@ -6,7 +6,7 @@
 > **Mirror:** `FE_arbitrage/plans/follow-groups-notifications/contract.md` (byte-identical)
 > **Change control:** any change requires human approval + version bump + mirror sync. Workers are read-only on this file.
 >
-> **Changelog:** v1.1 — resolved the v1.0 contradiction between the fixed liquidation dedup key and the >10% re-arm hysteresis (D9); clarified that deposit/withdrawal events are emitted on transfer ingestion (fetch-scoped), not by a continuous poller. v1.2 — added migration `000053` to backfill pre-existing orphan follows (followed but in no group) into a default `Main` group, closing the gap left by "no backfill".
+> **Changelog:** v1.1 — resolved the v1.0 contradiction between the fixed liquidation dedup key and the >10% re-arm hysteresis (D9); clarified that deposit/withdrawal events are emitted on transfer ingestion (fetch-scoped), not by a continuous poller. v1.2 — added migration `000053` to backfill pre-existing orphan follows (followed but in no group) into a default `Main` group, closing the gap left by "no backfill". v1.3 — a member-level follow mute now also gates group Telegram delivery for that wallet.
 
 ## 1. Scope & precedence
 
@@ -54,6 +54,7 @@ Hard rules > `AGENTS.md` > this contract > task instructions.
 | D8 | Liquidation warning threshold: `distance_to_liquidation_pct <= 5.0`, re-armed with 5pt hysteresis (re-arm when `> 10.0`). |
 | D9 | Because the outbox dedup key is permanently unique, a fixed liquidation key cannot re-fire after re-arm. Resolution: the first approach uses the exact key `user:<id>:liq:<coin>:<side>`; each re-armed approach (generation `g>0`) uses `user:<id>:liq:<coin>:<side>:g<n>`. Hysteresis state is in-memory per process (documented limitation). |
 | D10 | Existing data is migrated, not left orphaned: migration `000053` gives every user with follows (but no group) a `Main` group and attaches every follow that is in none of the user's groups to that user's earliest-created group (idempotent). This is a one-time backfill; lazy-ensure still covers future follows. |
+| D11 | Per-member mute: `trader_follows.notify_enabled = FALSE` suppresses **both** follow and group Telegram delivery for that wallet, even when `trader_groups.notify_enabled = TRUE`. The group-level toggle still gates all members. |
 
 ## 2. API contract
 
@@ -235,7 +236,8 @@ Note: the `UNIQUE(user_id, name)` constraint means `Main` is only inserted for u
 ### 5.3 Filtering
 
 - `dispatchCoalesced` (or `Dispatch`) resolves the target user's preferences (new `Repository.NotificationPreferences(ctx, userID)` returning the 3 bools, defaults `true` when no row) and skips enqueueing the Telegram outbox row when the intent's category is disabled.
-- `WatchedWallets` is unchanged (subscription scope independent of preferences).
+- `TargetsForWallet` group rows require `COALESCE(trader_follows.notify_enabled, TRUE) = TRUE`, so a muted member receives no group Telegram alerts.
+- `WatchedWallets` and `WatchedWalletDetails` apply the same group-membership filter, so a muted member is not watched for Telegram delivery; the group-level `notify_enabled` still gates all members.
 
 ## 6. FE behavior
 
@@ -311,6 +313,7 @@ Tier: **L2** (new feature; migrations + auth + notify concurrency flagged for ri
 - New users get a `Main` group at registration; pre-existing orphan follows are backfilled into a `Main` group by migration `000053` (and future follows are covered by lazy-ensure).
 - Deleting the last group returns `GROUP-004` and is blocked in the FE.
 - `user_notification_preferences` exists with defaults all `true`; GET/PATCH round-trips; the notify pipeline skips disabled categories.
+- A muted member (`trader_follows.notify_enabled = FALSE`) receives no follow or group Telegram alerts even when the group's `notify_enabled = TRUE`; re-enabling resumes delivery.
 - Settings renders Preferences + Alerts tabs; Telegram connection lives under Alerts; three per-type toggles persist and gate real notifications.
 - `go vet`, targeted tests per tier, `pnpm type-check`, and relevant E2E pass.
 

@@ -34,7 +34,9 @@ func (r *Repository) WatchedWalletDetails(ctx context.Context) ([]WatchedWalletD
 			FROM trader_group_members m
 			JOIN trader_groups g ON g.id = m.group_id
 			JOIN telegram_bindings b ON b.user_id = g.user_id AND b.status = 'active'
+			LEFT JOIN trader_follows f ON f.user_id = g.user_id AND f.venue_id = m.venue_id AND f.wallet_address = m.wallet_address
 			WHERE g.notify_enabled = TRUE
+			  AND COALESCE(f.notify_enabled, TRUE) = TRUE
 			GROUP BY m.venue_id, m.wallet_address
 		),
 		follow_rows AS (
