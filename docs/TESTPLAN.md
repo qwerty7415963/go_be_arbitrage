@@ -2294,3 +2294,62 @@ history can be shorter (no `is_partial` change in v1).
 
 Swagger: no endpoint/DTO changes in v1.0, so no `swag init` output is expected; the
 swagger sync test remains the guard.
+
+---
+
+## 20. Copy Trade (Paper) (`internal/copytrade/`)
+
+Feature contract: `plans/copy-trade/contract.md` v1.0. Paper-only, L3.
+Migration `000058_copy_trade` (contract labels it 000057 but that slot is already
+`000057_sync_batch_indexes`).
+
+### 20.1 Unit
+
+| Case | Function | Input | Expected |
+|------|----------|-------|----------|
+| CT-U-01 | MapAction | open/close × BUY/SELL | open BUY?LONG, open SELL?SHORT, close SELL?reduce LONG, close BUY?reduce SHORT |
+| CT-U-02 | NormalizeDir | "Open Long", "close", "deposit" | open, close, not-ok |
+| CT-U-03 | TargetNotional | FIXED / PCT_EQUITY / RATIO | sizing_value / pct×equity / ratio×traderNotional |
+| CT-U-04 | TargetNotional cap | max_notional_usd > 0 and 0 | min(target, cap); 0 = no cap |
+| CT-U-05 | Margin/Qty | notional/leverage; notional/price | correct; zero price ? 0 |
+| CT-U-06 | UnrealizedPnL | long/short mark up/down | signed correctly |
+| CT-U-07 | LiquidationPrice | LONG/SHORT, entry*(1±1/lev+mmr) | mirrored; lev 0 ? 0 |
+| CT-U-08 | Fee/RealizedPnL | notional×feeRate; reduce net of fee | correct |
+| CT-U-09 | Equity/FreeMargin | cash + Supnl - Smargin | correct; closed excluded |
+| CT-U-10 | DecideHedge open | hedge off opposite / hedge on / same-side add | skip `opposite_position_open` / allow / add |
+| CT-U-11 | DecideHedge reduce | cap at size / partial / no position | capped / partial / skip `no_matching_position` |
+| CT-U-12 | CallbackData HMAC | sign?parse?verify; tamper | roundtrip; =64 bytes; tamper fails |
+| CT-U-13 | Validate | account/config request bounds | §9 rules enforced |
+
+### 20.2 Handler
+
+| Case | Endpoint | Scenario | Expected |
+|------|----------|----------|----------|
+| CT-H-01 | POST /v1/copy/accounts | valid | 201 summary |
+| CT-H-02 | POST /v1/copy/accounts | invalid body / validation | 400 |
+| CT-H-03 | GET /v1/copy/accounts | page/page_size | 200 `{accounts}` + meta |
+| CT-H-04 | GET /v1/copy/accounts/:id | not owner | 403 |
+| CT-H-05 | GET /v1/copy/accounts/:id | bad id | 400 |
+| CT-H-06 | POST /v1/copy/configs | duplicate trader | 409 |
+| CT-H-07 | DELETE /v1/copy/configs/:id | valid | 200 `{removed:true}` |
+| CT-H-08 | POST /v1/copy/signals/:id/execute | valid | 200 CopySignal |
+| CT-H-09 | GET /v1/copy/signals | bad account_id | 400 |
+| CT-H-10 | POST /v1/copy/telegram/callback | bad token | 403 |
+| CT-H-11 | POST /v1/copy/telegram/callback | valid | 200 `{ok:true}` |
+| CT-H-12 | any copy route | no JWT | 403 |
+| CT-H-13 | any copy route | flag off | 404 (routes not mounted) |
+
+### 20.3 Integration (`//go:build integration`)
+
+| Case | Function | Scenario | Expected |
+|------|----------|----------|----------|
+| CT-I-01 | CreateSignalIfAbsent | same (config_id, source_tid, coin) twice | second no-op (dedup) |
+| CT-I-02 | ExecuteSignal | 8 concurrent execute of one PENDING | exactly one paper_fill; status EXECUTED; cash moved once |
+| CT-I-03 | ResetAccount | after an open | cash=starting, `reset_at` set, open positions gone, fills retained |
+| CT-I-04 | CreateConfig | duplicate (user,venue,wallet) | conflict |
+| CT-I-05 | Migration 000058 | down then up in a rolled-back tx | 5 tables dropped then recreated |
+
+### 20.4 E2E (deferred to QA conformance)
+
+Followed fill ? auto copy position; Telegram callback executes manual copy;
+insufficient margin ? SKIPPED; reset restores balance.

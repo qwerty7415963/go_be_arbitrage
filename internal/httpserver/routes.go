@@ -11,6 +11,7 @@ import (
 	"github.com/qwerty7415963/go_be_arbitrage/internal/appsettings"
 	"github.com/qwerty7415963/go_be_arbitrage/internal/assetlogo"
 	"github.com/qwerty7415963/go_be_arbitrage/internal/auth"
+	"github.com/qwerty7415963/go_be_arbitrage/internal/copytrade"
 	"github.com/qwerty7415963/go_be_arbitrage/internal/execution"
 	"github.com/qwerty7415963/go_be_arbitrage/internal/fundingarbitrage"
 	"github.com/qwerty7415963/go_be_arbitrage/internal/health"
@@ -60,7 +61,7 @@ func (s *Server) SetupRoutes(
 	searchHandler *search.Handler,
 	notificationPrefHandler *notificationpref.Handler,
 ) {
-	s.SetupPublicRoutes(healthHandler, instrumentHandler, marketHandler, orderbookHandler, unifiedHandler, authService, authHandler, web3Handler, fundingArbitrageHandler, opportunityHandler, traderHandler, traderGroupHandler, traderFollowHandler, telegramHandler, assetLogoHandler, searchHandler, notificationPrefHandler)
+	s.SetupPublicRoutes(healthHandler, instrumentHandler, marketHandler, orderbookHandler, unifiedHandler, authService, authHandler, web3Handler, fundingArbitrageHandler, opportunityHandler, traderHandler, traderGroupHandler, traderFollowHandler, telegramHandler, assetLogoHandler, searchHandler, notificationPrefHandler, nil)
 	s.SetupAdminRoutes(healthHandler, venueHandler, instrumentHandler, marketHandler, orderbookHandler, storageHandler, authService, strategyHandler, riskHandler, executionHandler, reconciliationHandler, traderHandler, appSettingsHandler, assetLogoHandler, nil)
 }
 
@@ -89,6 +90,7 @@ func (s *Server) SetupPublicRoutes(
 	assetLogoHandler *assetlogo.Handler,
 	searchHandler *search.Handler,
 	notificationPrefHandler *notificationpref.Handler,
+	copyTradeHandler *copytrade.Handler,
 ) {
 	s.publicEngine.Use(middleware.RequestID())
 	s.publicEngine.Use(middleware.Logger(s.logger))
@@ -194,6 +196,9 @@ func (s *Server) SetupPublicRoutes(
 		}
 		if notificationPrefHandler != nil {
 			notificationPrefHandler.RegisterRoutes(v1, middleware.JWT(authService))
+		}
+		if copyTradeHandler != nil {
+			copyTradeHandler.RegisterRoutes(v1, middleware.JWT(authService))
 		}
 
 		// Asset Logos read

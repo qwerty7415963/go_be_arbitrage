@@ -1,6 +1,7 @@
 package telegram
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -13,14 +14,20 @@ import (
 )
 
 type Bot struct {
-	Token   string
-	BaseURL string
-	Repo    *Repository
-	Service *Service
-	Linker  LinkService
-	Sender  *Sender
-	Client  *http.Client
-	Offset  int64
+	Token    string
+	BaseURL  string
+	Repo     *Repository
+	Service  *Service
+	Linker   LinkService
+	Callback CallbackHandler
+	Sender   *Sender
+	Client   *http.Client
+	Offset   int64
+}
+
+// CallbackHandler processes signed inline-button callback data.
+type CallbackHandler interface {
+	HandleCallbackData(ctx context.Context, data string) error
 }
 
 type LinkService interface {
@@ -52,8 +59,16 @@ type tgMessage struct {
 }
 
 type tgUpdate struct {
-	UpdateID int64      `json:"update_id"`
-	Message  *tgMessage `json:"message"`
+	UpdateID      int64            `json:"update_id"`
+	Message       *tgMessage       `json:"message"`
+	CallbackQuery *tgCallbackQuery `json:"callback_query"`
+}
+
+type tgCallbackQuery struct {
+	ID      string     `json:"id"`
+	Data    string     `json:"data"`
+	From    *tgUser    `json:"from"`
+	Message *tgMessage `json:"message"`
 }
 
 func NewBot(args ...interface{}) *Bot {
@@ -75,6 +90,8 @@ func NewBot(args ...interface{}) *Bot {
 			b.Linker = v
 		case *Sender:
 			b.Sender = v
+		case CallbackHandler:
+			b.Callback = v
 		case *http.Client:
 			b.Client = v
 		case *config.TelegramConfig:
@@ -150,6 +167,10 @@ func (b *Bot) getUpdates(ctx context.Context) ([]tgUpdate, error) {
 }
 
 func (b *Bot) handleUpdate(ctx context.Context, u tgUpdate) {
+	if u.CallbackQuery != nil {
+		b.handleCallback(ctx, u.CallbackQuery)
+		return
+	}
 	if u.Message == nil {
 		return
 	}
@@ -263,6 +284,44 @@ func (b *Bot) handleStop(ctx context.Context, m *tgMessage) {
 	}
 	_ = b.Repo.DeleteBinding(ctx, binding.UserID)
 	b.reply(ctx, m.Chat.ID, replyText(loc2, "Đã hủy kết nối. Bạn sẽ không nhận thông báo nữa.", "Disconnected. You will no longer receive notifications."))
+}
+
+func (b *Bot) handleCallback(ctx context.Context, cb *tgCallbackQuery) {
+	if cb == nil || cb.Data == "" {
+		return
+	}
+	text := ""
+	if b.Callback == nil {
+		text = "Unsupported action."
+	} else if err := b.Callback.HandleCallbackData(ctx, cb.Data); err != nil {
+		text = "Copy failed."
+	} else {
+		text = "Copied."
+	}
+	b.answerCallback(ctx, cb.ID, text)
+}
+
+func (b *Bot) answerCallback(ctx context.Context, id, text string) {
+	if b.Token == "" {
+		return
+	}
+	if b.Client == nil {
+		b.Client = &http.Client{Timeout: 10 * time.Second}
+	}
+	if b.BaseURL == "" {
+		b.BaseURL = "https://api.telegram.org"
+	}
+	payload, _ := json.Marshal(map[string]any{"callback_query_id": id, "text": text})
+	url := fmt.Sprintf("%s/bot%s/answerCallbackQuery", b.BaseURL, b.Token)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(payload))
+	if err != nil {
+		return
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := b.Client.Do(req)
+	if err == nil {
+		resp.Body.Close()
+	}
 }
 
 func (b *Bot) reply(ctx context.Context, chatID int64, html string) {

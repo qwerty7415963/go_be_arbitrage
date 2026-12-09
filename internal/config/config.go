@@ -38,6 +38,10 @@ type Config struct {
 	TurnstileExpectedHostnames []string `yaml:"turnstile_expected_hostnames"`
 	BucketProjectorEnabled     bool     `yaml:"bucket_projector_enabled"`
 
+	// Copy trade (paper) feature flag + pending-signal TTL.
+	CopyTradeEnabled bool          `yaml:"copy_trade_enabled"`
+	CopySignalTTL    time.Duration `yaml:"copy_signal_ttl"`
+
 	Cookie  CookieConfig  `yaml:"cookie"`
 	Captcha CaptchaConfig `yaml:"captcha"`
 
@@ -236,6 +240,8 @@ func Load() (*Config, error) {
 			TurnstileExpectedHostnames: getEnvStringSlice("TURNSTILE_EXPECTED_HOSTNAMES", nil),
 		},
 		BucketProjectorEnabled:   getEnvBool("ARBITRAGE_BUCKET_PROJECTOR_ENABLED", true),
+		CopyTradeEnabled:         getEnvBool("COPY_TRADE_ENABLED", false),
+		CopySignalTTL:            getEnvDurationInRange("COPY_SIGNAL_TTL", 60*time.Second, 5*time.Second, 3600*time.Second),
 		HLBudgetEnforce:          getEnvBool("HL_BUDGET_ENFORCE", true),
 		HLBudgetWeightPerMin:     getEnvIntInRange("HL_BUDGET_WEIGHT_PER_MIN", 900, 60, 1200),
 		HLBudgetRedisURL:         getEnv("HL_BUDGET_REDIS_URL", ""),

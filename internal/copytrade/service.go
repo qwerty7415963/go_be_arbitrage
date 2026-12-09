@@ -1,0 +1,459 @@
+package copytrade
+
+import (
+	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
+	"fmt"
+	"log/slog"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/qwerty7415963/go_be_arbitrage/internal/domain"
+)
+
+// Notifier delivers the manual-copy Telegram message with its inline button.
+// *telegram.Sender implements it.
+type Notifier interface {
+	SendInlineButton(ctx context.Context, chatID int64, html, label, callbackData string) error
+}
+
+// Service is the copy-trade orchestrator: CRUD validation/authz, signal ingest
+// and transactional execution.
+type Service struct {
+	repo      *Repository
+	enabled   bool
+	feeRate   float64
+	mmr       float64
+	signalTTL time.Duration
+	secret    []byte
+	marks     MarkPriceProvider
+	notifier  Notifier
+}
+
+// NewService builds the copy-trade service. jwtSecret seeds the HMAC used to
+// sign Telegram callback data (contract §7.3).
+func NewService(repo *Repository, enabled bool, jwtSecret string, signalTTL time.Duration) *Service {
+	if signalTTL <= 0 {
+		signalTTL = 60 * time.Second
+	}
+	return &Service{
+		repo:      repo,
+		enabled:   enabled,
+		feeRate:   DefaultFeeRate,
+		mmr:       DefaultMaintenanceMarginRatio,
+		signalTTL: signalTTL,
+		secret:    []byte("copy-trade:callback:v1:" + jwtSecret),
+	}
+}
+
+// Enabled reports whether the feature flag is on.
+func (s *Service) Enabled() bool { return s != nil && s.enabled }
+
+// WithNotifier attaches the Telegram sender.
+func (s *Service) WithNotifier(n Notifier) *Service {
+	s.notifier = n
+	return s
+}
+
+// WithMarkProvider attaches an optional live mark source for unrealized PnL
+// and lazy liquidation.
+func (s *Service) WithMarkProvider(p MarkPriceProvider) *Service {
+	s.marks = p
+	return s
+}
+
+func (s *Service) marksFor(ctx context.Context, positions []*PaperPosition) map[string]float64 {
+	if s.marks == nil {
+		return nil
+	}
+	out := map[string]float64{}
+	for _, p := range positions {
+		if p == nil {
+			continue
+		}
+		if m, ok := s.marks.MarkPrice(ctx, p.Coin); ok && m > 0 {
+			out[p.Coin] = m
+		}
+	}
+	return out
+}
+
+// ---------------------------------------------------------------------------
+// Accounts
+// ---------------------------------------------------------------------------
+
+func (s *Service) accountSummary(ctx context.Context, a *accountRecord, positions []*PaperPosition) *PaperAccountSummary {
+	marks := s.marksFor(ctx, positions)
+	var realized float64
+	open := 0
+	for _, p := range positions {
+		realized += p.RealizedPnL
+		if p.Status == PositionOpen {
+			open++
+		}
+	}
+	return &PaperAccountSummary{
+		ID:            a.ID,
+		Name:          a.Name,
+		Equity:        Equity(a.CashBalance, positions, marks),
+		CashBalance:   a.CashBalance,
+		UnrealizedPnL: Equity(a.CashBalance, positions, marks) - a.CashBalance,
+		RealizedPnL:   realized,
+		Leverage:      a.Leverage,
+		HedgeMode:     a.HedgeMode,
+		Status:        a.Status,
+		OpenPositions: open,
+		CreatedAt:     a.CreatedAt,
+		ResetAt:       a.ResetAt,
+	}
+}
+
+func (s *Service) decoratePositions(ctx context.Context, positions []*PaperPosition) []*PaperPosition {
+	marks := s.marksFor(ctx, positions)
+	for _, p := range positions {
+		if p == nil || p.Status != PositionOpen {
+			continue
+		}
+		mark := p.EntryPrice
+		if m, ok := marks[p.Coin]; ok {
+			mark = m
+		}
+		p.UnrealizedPnL = UnrealizedPnL(p.Side, p.EntryPrice, mark, p.Size)
+	}
+	return positions
+}
+
+func (s *Service) CreateAccount(ctx context.Context, userID uuid.UUID, req CreateAccountRequest) (*PaperAccountSummary, error) {
+	if err := req.Validate(); err != nil {
+		return nil, err
+	}
+	a, err := s.repo.CreateAccount(ctx, userID, req)
+	if err != nil {
+		return nil, err
+	}
+	return s.accountSummary(ctx, a, nil), nil
+}
+
+func (s *Service) ListAccounts(ctx context.Context, userID uuid.UUID, page, pageSize int) ([]*PaperAccountSummary, int, error) {
+	page, pageSize = normalizePaging(page, pageSize)
+	recs, total, err := s.repo.ListAccounts(ctx, userID, page, pageSize)
+	if err != nil {
+		return nil, 0, err
+	}
+	out := make([]*PaperAccountSummary, 0, len(recs))
+	for _, a := range recs {
+		positions, err := s.repo.AccountPositions(ctx, a.ID)
+		if err != nil {
+			return nil, 0, err
+		}
+		out = append(out, s.accountSummary(ctx, a, positions))
+	}
+	return out, total, nil
+}
+
+func (s *Service) GetAccountDetail(ctx context.Context, userID, accountID uuid.UUID) (*PaperAccountDetail, error) {
+	a, err := s.repo.GetAccount(ctx, userID, accountID)
+	if err != nil {
+		return nil, err
+	}
+	positions, err := s.repo.AccountPositions(ctx, accountID)
+	if err != nil {
+		return nil, err
+	}
+	positions = s.decoratePositions(ctx, positions)
+	return &PaperAccountDetail{
+		PaperAccountSummary: *s.accountSummary(ctx, a, positions),
+		Positions:           positions,
+	}, nil
+}
+
+func (s *Service) UpdateAccount(ctx context.Context, userID, accountID uuid.UUID, req UpdateAccountRequest) (*PaperAccountSummary, error) {
+	if err := req.Validate(); err != nil {
+		return nil, err
+	}
+	a, err := s.repo.UpdateAccount(ctx, userID, accountID, req)
+	if err != nil {
+		return nil, err
+	}
+	positions, err := s.repo.AccountPositions(ctx, a.ID)
+	if err != nil {
+		return nil, err
+	}
+	return s.accountSummary(ctx, a, positions), nil
+}
+
+func (s *Service) ResetAccount(ctx context.Context, userID, accountID uuid.UUID) (*PaperAccountSummary, error) {
+	a, err := s.repo.ResetAccount(ctx, userID, accountID)
+	if err != nil {
+		return nil, err
+	}
+	positions, err := s.repo.AccountPositions(ctx, a.ID)
+	if err != nil {
+		return nil, err
+	}
+	return s.accountSummary(ctx, a, positions), nil
+}
+
+func (s *Service) AccountPositions(ctx context.Context, userID, accountID uuid.UUID) ([]*PaperPosition, error) {
+	if _, err := s.repo.GetAccount(ctx, userID, accountID); err != nil {
+		return nil, err
+	}
+	positions, err := s.repo.AccountPositions(ctx, accountID)
+	if err != nil {
+		return nil, err
+	}
+	return s.decoratePositions(ctx, positions), nil
+}
+
+func (s *Service) AccountFills(ctx context.Context, userID, accountID uuid.UUID, page, pageSize int) ([]*PaperFill, int, error) {
+	if _, err := s.repo.GetAccount(ctx, userID, accountID); err != nil {
+		return nil, 0, err
+	}
+	page, pageSize = normalizePaging(page, pageSize)
+	return s.repo.AccountFills(ctx, accountID, page, pageSize)
+}
+
+// ---------------------------------------------------------------------------
+// Configs
+// ---------------------------------------------------------------------------
+
+func (s *Service) configDTO(c *configRecord) *CopyConfig {
+	return &CopyConfig{
+		ID:               c.ID,
+		PaperAccountID:   c.PaperAccountID,
+		Venue:            c.Venue,
+		WalletAddress:    c.WalletAddress,
+		TriggerMode:      c.TriggerMode,
+		SizingMode:       c.SizingMode,
+		SizingValue:      c.SizingValue,
+		MaxNotionalUSD:   c.MaxNotionalUSD,
+		LeverageOverride: c.LeverageOverride,
+		Enabled:          c.Enabled,
+		CreatedAt:        c.CreatedAt,
+		UpdatedAt:        c.UpdatedAt,
+	}
+}
+
+func (s *Service) CreateConfig(ctx context.Context, userID uuid.UUID, req CreateConfigRequest) (*CopyConfig, error) {
+	if err := req.Validate(); err != nil {
+		return nil, err
+	}
+	c, err := s.repo.CreateConfig(ctx, userID, req)
+	if err != nil {
+		return nil, err
+	}
+	return s.configDTO(c), nil
+}
+
+func (s *Service) ListConfigs(ctx context.Context, userID uuid.UUID) ([]*CopyConfig, error) {
+	recs, err := s.repo.ListConfigs(ctx, userID)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]*CopyConfig, 0, len(recs))
+	for _, c := range recs {
+		out = append(out, s.configDTO(c))
+	}
+	return out, nil
+}
+
+func (s *Service) UpdateConfig(ctx context.Context, userID, configID uuid.UUID, req UpdateConfigRequest) (*CopyConfig, error) {
+	if err := req.Validate(); err != nil {
+		return nil, err
+	}
+	cur, err := s.repo.GetConfig(ctx, userID, configID)
+	if err != nil {
+		return nil, err
+	}
+	merged := *cur
+	if req.TriggerMode != nil {
+		merged.TriggerMode = *req.TriggerMode
+	}
+	if req.SizingMode != nil {
+		merged.SizingMode = *req.SizingMode
+	}
+	if req.SizingValue != nil {
+		merged.SizingValue = *req.SizingValue
+	}
+	if req.MaxNotionalUSD != nil {
+		merged.MaxNotionalUSD = *req.MaxNotionalUSD
+	}
+	if req.LeverageOverride != nil {
+		merged.LeverageOverride = req.LeverageOverride
+	}
+	if req.Enabled != nil {
+		merged.Enabled = *req.Enabled
+	}
+	if err := validateSizingValue(merged.SizingMode, merged.SizingValue); err != nil {
+		return nil, err
+	}
+	updated, err := s.repo.UpdateConfig(ctx, userID, configID, &merged)
+	if err != nil {
+		return nil, err
+	}
+	return s.configDTO(updated), nil
+}
+
+func (s *Service) DeleteConfig(ctx context.Context, userID, configID uuid.UUID) error {
+	return s.repo.DeleteConfig(ctx, userID, configID)
+}
+
+func (s *Service) ConfigSignals(ctx context.Context, userID, configID uuid.UUID, status string, page, pageSize int) ([]*CopySignal, int, error) {
+	page, pageSize = normalizePaging(page, pageSize)
+	return s.repo.ConfigSignals(ctx, userID, configID, status, page, pageSize)
+}
+
+// ---------------------------------------------------------------------------
+// Signals
+// ---------------------------------------------------------------------------
+
+func (s *Service) ListSignals(ctx context.Context, userID uuid.UUID, accountID *uuid.UUID, status string, page, pageSize int) ([]*CopySignal, int, error) {
+	page, pageSize = normalizePaging(page, pageSize)
+	return s.repo.ListSignals(ctx, userID, accountID, status, page, pageSize)
+}
+
+// ExecuteSignal is the JWT-authenticated manual execute path.
+func (s *Service) ExecuteSignal(ctx context.Context, userID, signalID uuid.UUID) (*CopySignal, error) {
+	sig, err := s.repo.GetSignal(ctx, userID, signalID)
+	if err != nil {
+		return nil, err
+	}
+	if sig.Status != SignalPending {
+		return sig, nil
+	}
+	return s.repo.ExecuteSignal(ctx, signalID, s.feeRate, s.mmr, s.marks)
+}
+
+// ExecuteByCallback is the HMAC-authenticated Telegram path.
+func (s *Service) ExecuteByCallback(ctx context.Context, signalID uuid.UUID, token string) (*CopySignal, error) {
+	if !s.verifyToken(signalID, token) {
+		return nil, domain.NewError(domain.ErrCodeAuthForbidden, "invalid callback token")
+	}
+	return s.repo.ExecuteSignal(ctx, signalID, s.feeRate, s.mmr, s.marks)
+}
+
+// ExpirePendingSignals moves stale PENDING signals to EXPIRED (contract §4.3).
+func (s *Service) ExpirePendingSignals(ctx context.Context) (int64, error) {
+	return s.repo.ExpirePendingSignals(ctx, time.Now().Add(-s.signalTTL))
+}
+
+// ---------------------------------------------------------------------------
+// Signal callback HMAC
+// ---------------------------------------------------------------------------
+
+func (s *Service) sign(signalID uuid.UUID) string {
+	mac := hmac.New(sha256.New, s.secret)
+	mac.Write([]byte("copy-signal:" + signalID.String()))
+	return hex.EncodeToString(mac.Sum(nil))[:16]
+}
+
+func (s *Service) verifyToken(signalID uuid.UUID, token string) bool {
+	want := s.sign(signalID)
+	return hmac.Equal([]byte(want), []byte(strings.TrimSpace(token)))
+}
+
+// CallbackData returns the inline-button payload "ct:<uuid>:<token>".
+func (s *Service) CallbackData(signalID uuid.UUID) string {
+	return "ct:" + signalID.String() + ":" + s.sign(signalID)
+}
+
+// ParseCallbackData splits a Telegram callback payload into its signal id and
+// token.
+func ParseCallbackData(data string) (uuid.UUID, string, bool) {
+	parts := strings.Split(strings.TrimSpace(data), ":")
+	if len(parts) != 3 || parts[0] != "ct" {
+		return uuid.Nil, "", false
+	}
+	id, err := uuid.Parse(parts[1])
+	if err != nil {
+		return uuid.Nil, "", false
+	}
+	return id, parts[2], true
+}
+
+// HandleCallbackData is used by the Telegram bot poller.
+func (s *Service) HandleCallbackData(ctx context.Context, data string) error {
+	id, token, ok := ParseCallbackData(data)
+	if !ok {
+		return domain.NewError(domain.ErrCodeValidation, "invalid callback data")
+	}
+	_, err := s.ExecuteByCallback(ctx, id, token)
+	return err
+}
+
+// ---------------------------------------------------------------------------
+// Ingest
+// ---------------------------------------------------------------------------
+
+// OnFillIntent is the notify fan-out hook. It resolves enabled configs for
+// (venue, wallet), creates exactly one signal per fill (dedup), and either
+// auto-executes or sends the manual button.
+func (s *Service) OnFillIntent(ctx context.Context, venueID uuid.UUID, intent FillIntent) {
+	if s == nil || !s.enabled || venueID == uuid.Nil {
+		return
+	}
+	dir, ok := NormalizeDir(intent.Dir)
+	if !ok {
+		return
+	}
+	if intent.Size <= 0 || intent.Price <= 0 {
+		return
+	}
+	wallet := strings.ToLower(strings.TrimSpace(intent.Wallet))
+	if wallet == "" {
+		return
+	}
+	cfgs, err := s.repo.EnabledConfigsForWallet(ctx, venueID, wallet)
+	if err != nil {
+		slog.Warn("copytrade: config lookup failed", "wallet", wallet, "err", err)
+		return
+	}
+	for _, cfg := range cfgs {
+		sig, created, err := s.repo.CreateSignalIfAbsent(ctx, cfg, intent, dir)
+		if err != nil {
+			slog.Warn("copytrade: create signal failed", "config_id", cfg.ID, "err", err)
+			continue
+		}
+		if !created {
+			continue
+		}
+		if cfg.TriggerMode == TriggerAuto {
+			if _, err := s.repo.ExecuteSignal(ctx, sig.ID, s.feeRate, s.mmr, s.marks); err != nil {
+				slog.Warn("copytrade: auto execute failed", "signal_id", sig.ID, "err", err)
+			}
+			continue
+		}
+		s.sendManualMessage(ctx, cfg, sig)
+	}
+}
+
+func (s *Service) sendManualMessage(ctx context.Context, cfg *configRecord, sig *CopySignal) {
+	if s.notifier == nil {
+		return
+	}
+	chatID, _, ok, err := s.repo.TelegramChatForUser(ctx, cfg.UserID)
+	if err != nil || !ok {
+		return
+	}
+	text := fmt.Sprintf("📋 <b>Copy signal</b> — %s %s\nWallet: %s\nSize: %g @ %g\nDir: %s",
+		sig.Coin, sig.Side, cfg.WalletAddress, sig.Size, sig.Price, sig.Dir)
+	if err := s.notifier.SendInlineButton(ctx, chatID, text, "Copy", s.CallbackData(sig.ID)); err != nil {
+		slog.Warn("copytrade: telegram send failed", "signal_id", sig.ID, "err", err)
+	}
+}
+
+func normalizePaging(page, pageSize int) (int, int) {
+	if page <= 0 {
+		page = 1
+	}
+	if pageSize <= 0 {
+		pageSize = 20
+	}
+	if pageSize > 100 {
+		pageSize = 100
+	}
+	return page, pageSize
+}

@@ -179,6 +179,21 @@ var expectedSecured = []string{
 	// admin asset logos (JWT + admin role)
 	"POST /v1/admin/assets/logos/refresh",
 	"GET /v1/admin/assets/logos",
+	// copy trade (JWT) — callback is HMAC, not JWT
+	"GET /v1/copy/accounts",
+	"POST /v1/copy/accounts",
+	"GET /v1/copy/accounts/{id}",
+	"PATCH /v1/copy/accounts/{id}",
+	"POST /v1/copy/accounts/{id}/reset",
+	"GET /v1/copy/accounts/{id}/positions",
+	"GET /v1/copy/accounts/{id}/fills",
+	"GET /v1/copy/configs",
+	"POST /v1/copy/configs",
+	"PATCH /v1/copy/configs/{id}",
+	"DELETE /v1/copy/configs/{id}",
+	"GET /v1/copy/configs/{id}/signals",
+	"GET /v1/copy/signals",
+	"POST /v1/copy/signals/{id}/execute",
 }
 
 // DOCS-S-02: exactly the JWT-protected endpoints are documented with

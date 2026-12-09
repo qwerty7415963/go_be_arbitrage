@@ -1,0 +1,316 @@
+package copytrade
+
+import (
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/qwerty7415963/go_be_arbitrage/internal/domain"
+)
+
+// Accounts.
+const (
+	AccountStatusActive   = "ACTIVE"
+	AccountStatusArchived = "ARCHIVED"
+)
+
+// Trigger modes.
+const (
+	TriggerAuto   = "AUTO"
+	TriggerManual = "MANUAL"
+)
+
+// Sizing modes.
+const (
+	SizingFixed     = "FIXED"
+	SizingPctEquity = "PCT_EQUITY"
+	SizingRatio     = "RATIO"
+)
+
+// Signal statuses.
+const (
+	SignalPending  = "PENDING"
+	SignalExecuted = "EXECUTED"
+	SignalSkipped  = "SKIPPED"
+	SignalFailed   = "FAILED"
+	SignalExpired  = "EXPIRED"
+)
+
+// Signal directions (contract §3: lowercase open/close).
+const (
+	DirOpen  = "open"
+	DirClose = "close"
+)
+
+// Position sides.
+const (
+	SideLong  = "LONG"
+	SideShort = "SHORT"
+
+	PositionOpen   = "OPEN"
+	PositionClosed = "CLOSED"
+)
+
+// Skip reasons (contract §4.4 / §5).
+const (
+	ReasonOppositePositionOpen = "opposite_position_open"
+	ReasonNoMatchingPosition   = "no_matching_position"
+	ReasonInsufficientMargin   = "insufficient_margin"
+	ReasonInvalidSignal        = "invalid_signal"
+	ReasonLiquidated           = "liquidated"
+	ReasonAccountArchived      = "account_archived"
+	ReasonConfigDisabled       = "config_disabled"
+)
+
+// PaperAccountSummary is the account overview row (contract §8).
+type PaperAccountSummary struct {
+	ID            uuid.UUID  `json:"id"`
+	Name          string     `json:"name"`
+	Equity        float64    `json:"equity"`
+	CashBalance   float64    `json:"cash_balance"`
+	UnrealizedPnL float64    `json:"unrealized_pnl"`
+	RealizedPnL   float64    `json:"realized_pnl"`
+	Leverage      float64    `json:"leverage"`
+	HedgeMode     bool       `json:"hedge_mode"`
+	Status        string     `json:"status"`
+	OpenPositions int        `json:"open_positions"`
+	CreatedAt     time.Time  `json:"created_at"`
+	ResetAt       *time.Time `json:"reset_at"`
+}
+
+// PaperAccountDetail embeds the summary plus the open/closed positions.
+type PaperAccountDetail struct {
+	PaperAccountSummary
+	Positions []*PaperPosition `json:"positions"`
+}
+
+// PaperPosition is one paper ledger position (contract §8).
+type PaperPosition struct {
+	ID               uuid.UUID  `json:"id"`
+	Coin             string     `json:"coin"`
+	Side             string     `json:"side"`
+	Size             float64    `json:"size"`
+	EntryPrice       float64    `json:"entry_price"`
+	Leverage         float64    `json:"leverage"`
+	Margin           float64    `json:"margin"`
+	Notional         float64    `json:"notional"`
+	LiquidationPrice *float64   `json:"liquidation_price"`
+	UnrealizedPnL    float64    `json:"unrealized_pnl"`
+	RealizedPnL      float64    `json:"realized_pnl"`
+	Status           string     `json:"status"`
+	OpenedAt         time.Time  `json:"opened_at"`
+	ClosedAt         *time.Time `json:"closed_at"`
+}
+
+// PaperFill is one paper ledger fill (contract §8).
+type PaperFill struct {
+	ID           uuid.UUID `json:"id"`
+	Coin         string    `json:"coin"`
+	Side         string    `json:"side"`
+	Dir          string    `json:"dir"`
+	Size         float64   `json:"size"`
+	Price        float64   `json:"price"`
+	Notional     float64   `json:"notional"`
+	Fee          float64   `json:"fee"`
+	RealizedPnL  float64   `json:"realized_pnl"`
+	SourceWallet string    `json:"source_wallet"`
+	SourceTid    int64     `json:"source_tid"`
+	CreatedAt    time.Time `json:"created_at"`
+}
+
+// CopyConfig is one trader→account copy configuration (contract §8).
+type CopyConfig struct {
+	ID               uuid.UUID `json:"id"`
+	PaperAccountID   uuid.UUID `json:"paper_account_id"`
+	Venue            string    `json:"venue"`
+	WalletAddress    string    `json:"wallet_address"`
+	TriggerMode      string    `json:"trigger_mode"`
+	SizingMode       string    `json:"sizing_mode"`
+	SizingValue      float64   `json:"sizing_value"`
+	MaxNotionalUSD   float64   `json:"max_notional_usd"`
+	LeverageOverride *float64  `json:"leverage_override"`
+	Enabled          bool      `json:"enabled"`
+	CreatedAt        time.Time `json:"created_at"`
+	UpdatedAt        time.Time `json:"updated_at"`
+}
+
+// CopySignal is one copy attempt and doubles as the activity feed (contract §8).
+type CopySignal struct {
+	ID         uuid.UUID  `json:"id"`
+	ConfigID   uuid.UUID  `json:"config_id"`
+	AccountID  uuid.UUID  `json:"account_id"`
+	SourceTid  int64      `json:"source_tid"`
+	Coin       string     `json:"coin"`
+	Side       string     `json:"side"`
+	Size       float64    `json:"size"`
+	Price      float64    `json:"price"`
+	Dir        string     `json:"dir"`
+	Status     string     `json:"status"`
+	Reason     *string    `json:"reason"`
+	CreatedAt  time.Time  `json:"created_at"`
+	ExecutedAt *time.Time `json:"executed_at"`
+}
+
+// CreateAccountRequest is POST /v1/copy/accounts.
+type CreateAccountRequest struct {
+	Name            string  `json:"name"`
+	StartingBalance float64 `json:"starting_balance"`
+	Leverage        float64 `json:"leverage"`
+	HedgeMode       bool    `json:"hedge_mode"`
+}
+
+// UpdateAccountRequest is PATCH /v1/copy/accounts/:id (all optional).
+type UpdateAccountRequest struct {
+	Name      *string  `json:"name"`
+	Leverage  *float64 `json:"leverage"`
+	HedgeMode *bool    `json:"hedge_mode"`
+	Status    *string  `json:"status"`
+}
+
+// CreateConfigRequest is POST /v1/copy/configs.
+type CreateConfigRequest struct {
+	PaperAccountID   uuid.UUID `json:"paper_account_id"`
+	Venue            string    `json:"venue"`
+	WalletAddress    string    `json:"wallet_address"`
+	TriggerMode      string    `json:"trigger_mode"`
+	SizingMode       string    `json:"sizing_mode"`
+	SizingValue      float64   `json:"sizing_value"`
+	MaxNotionalUSD   *float64  `json:"max_notional_usd"`
+	LeverageOverride *float64  `json:"leverage_override"`
+}
+
+// UpdateConfigRequest is PATCH /v1/copy/configs/:id (all optional).
+type UpdateConfigRequest struct {
+	TriggerMode      *string  `json:"trigger_mode"`
+	SizingMode       *string  `json:"sizing_mode"`
+	SizingValue      *float64 `json:"sizing_value"`
+	MaxNotionalUSD   *float64 `json:"max_notional_usd"`
+	LeverageOverride *float64 `json:"leverage_override"`
+	Enabled          *bool    `json:"enabled"`
+}
+
+// FillIntent is a normalized notify fill intent (position_opened/closed).
+type FillIntent struct {
+	Wallet string
+	Coin   string
+	Side   string
+	Dir    string
+	Size   float64
+	Price  float64
+	Tid    int64
+}
+
+// CallbackRequest is POST /v1/copy/telegram/callback.
+type CallbackRequest struct {
+	SignalID string `json:"signal_id"`
+	Token    string `json:"token"`
+}
+
+func (r CreateAccountRequest) Validate() error {
+	name := strings.TrimSpace(r.Name)
+	if name == "" {
+		return domain.NewError(domain.ErrCodeValidation, "name is required")
+	}
+	if r.StartingBalance <= 0 {
+		return domain.NewError(domain.ErrCodeValidation, "starting_balance must be > 0")
+	}
+	if r.Leverage < 1 || r.Leverage > 50 {
+		return domain.NewError(domain.ErrCodeValidation, "leverage must be in [1, 50]")
+	}
+	return nil
+}
+
+func (r UpdateAccountRequest) Validate() error {
+	if r.Name != nil && strings.TrimSpace(*r.Name) == "" {
+		return domain.NewError(domain.ErrCodeValidation, "name must not be empty")
+	}
+	if r.Leverage != nil && (*r.Leverage < 1 || *r.Leverage > 50) {
+		return domain.NewError(domain.ErrCodeValidation, "leverage must be in [1, 50]")
+	}
+	if r.Status != nil && *r.Status != AccountStatusActive && *r.Status != AccountStatusArchived {
+		return domain.NewError(domain.ErrCodeValidation, "invalid status")
+	}
+	return nil
+}
+
+func (r CreateConfigRequest) Validate() error {
+	if r.PaperAccountID == uuid.Nil {
+		return domain.NewError(domain.ErrCodeValidation, "paper_account_id is required")
+	}
+	if strings.TrimSpace(r.Venue) == "" {
+		return domain.NewError(domain.ErrCodeValidation, "venue is required")
+	}
+	wallet := strings.TrimSpace(r.WalletAddress)
+	if wallet == "" {
+		return domain.NewError(domain.ErrCodeValidation, "wallet_address is required")
+	}
+	if wallet != strings.ToLower(wallet) {
+		return domain.NewError(domain.ErrCodeValidation, "wallet_address must be lowercase")
+	}
+	if r.TriggerMode != TriggerAuto && r.TriggerMode != TriggerManual {
+		return domain.NewError(domain.ErrCodeValidation, "trigger_mode must be AUTO or MANUAL")
+	}
+	if !validSizingMode(r.SizingMode) {
+		return domain.NewError(domain.ErrCodeValidation, "sizing_mode must be FIXED, PCT_EQUITY, or RATIO")
+	}
+	if err := validateSizingValue(r.SizingMode, r.SizingValue); err != nil {
+		return err
+	}
+	if r.MaxNotionalUSD != nil && *r.MaxNotionalUSD < 0 {
+		return domain.NewError(domain.ErrCodeValidation, "max_notional_usd must be >= 0")
+	}
+	if r.LeverageOverride != nil && (*r.LeverageOverride < 1 || *r.LeverageOverride > 50) {
+		return domain.NewError(domain.ErrCodeValidation, "leverage_override must be in [1, 50]")
+	}
+	return nil
+}
+
+func (r UpdateConfigRequest) Validate() error {
+	if r.TriggerMode != nil && *r.TriggerMode != TriggerAuto && *r.TriggerMode != TriggerManual {
+		return domain.NewError(domain.ErrCodeValidation, "trigger_mode must be AUTO or MANUAL")
+	}
+	if r.SizingMode != nil && !validSizingMode(*r.SizingMode) {
+		return domain.NewError(domain.ErrCodeValidation, "sizing_mode must be FIXED, PCT_EQUITY, or RATIO")
+	}
+	if r.SizingValue != nil {
+		mode := ""
+		if r.SizingMode != nil {
+			mode = *r.SizingMode
+		}
+		if mode == "" {
+			// Mode unknown here; only the generic > 0 guard applies. When
+			// mode is unchanged the service re-validates against the stored
+			// mode before persisting.
+			if *r.SizingValue <= 0 {
+				return domain.NewError(domain.ErrCodeValidation, "sizing_value must be > 0")
+			}
+		} else if err := validateSizingValue(mode, *r.SizingValue); err != nil {
+			return err
+		}
+	}
+	if r.MaxNotionalUSD != nil && *r.MaxNotionalUSD < 0 {
+		return domain.NewError(domain.ErrCodeValidation, "max_notional_usd must be >= 0")
+	}
+	if r.LeverageOverride != nil && (*r.LeverageOverride < 1 || *r.LeverageOverride > 50) {
+		return domain.NewError(domain.ErrCodeValidation, "leverage_override must be in [1, 50]")
+	}
+	return nil
+}
+
+func validSizingMode(mode string) bool {
+	return mode == SizingFixed || mode == SizingPctEquity || mode == SizingRatio
+}
+
+func validateSizingValue(mode string, value float64) error {
+	switch mode {
+	case SizingFixed, SizingRatio:
+		if value <= 0 {
+			return domain.NewError(domain.ErrCodeValidation, "sizing_value must be > 0")
+		}
+	case SizingPctEquity:
+		if value <= 0 || value > 100 {
+			return domain.NewError(domain.ErrCodeValidation, "sizing_value must be in (0, 100] for PCT_EQUITY")
+		}
+	}
+	return nil
+}

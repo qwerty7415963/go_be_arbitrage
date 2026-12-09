@@ -91,6 +91,21 @@ func (s *Sender) SendMessage(args ...interface{}) error {
 			html = v
 		}
 	}
+	return s.send(ctx, chatID, html, nil)
+}
+
+// SendInlineButton sends an HTML message with one inline callback button. It
+// backs the copy-trade manual "Copy" action (contract §7.3).
+func (s *Sender) SendInlineButton(ctx context.Context, chatID int64, html, label, callbackData string) error {
+	markup := map[string]any{
+		"inline_keyboard": [][]map[string]any{
+			{{"text": label, "callback_data": callbackData}},
+		},
+	}
+	return s.send(ctx, chatID, html, markup)
+}
+
+func (s *Sender) send(ctx context.Context, chatID int64, html string, replyMarkup map[string]any) error {
 	if s == nil {
 		return fmt.Errorf("sender is nil")
 	}
@@ -105,6 +120,9 @@ func (s *Sender) SendMessage(args ...interface{}) error {
 		"text":                     html,
 		"parse_mode":               "HTML",
 		"disable_web_page_preview": true,
+	}
+	if replyMarkup != nil {
+		payload["reply_markup"] = replyMarkup
 	}
 	b, _ := json.Marshal(payload)
 	url := fmt.Sprintf("%s/bot%s/sendMessage", s.BaseURL, s.Token)

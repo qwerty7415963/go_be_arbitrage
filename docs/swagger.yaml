@@ -283,6 +283,214 @@ definitions:
     - message
     - signature
     type: object
+  copytrade.CallbackRequest:
+    properties:
+      signal_id:
+        type: string
+      token:
+        type: string
+    type: object
+  copytrade.CopyConfig:
+    properties:
+      created_at:
+        type: string
+      enabled:
+        type: boolean
+      id:
+        type: string
+      leverage_override:
+        type: number
+      max_notional_usd:
+        type: number
+      paper_account_id:
+        type: string
+      sizing_mode:
+        type: string
+      sizing_value:
+        type: number
+      trigger_mode:
+        type: string
+      updated_at:
+        type: string
+      venue:
+        type: string
+      wallet_address:
+        type: string
+    type: object
+  copytrade.CopySignal:
+    properties:
+      account_id:
+        type: string
+      coin:
+        type: string
+      config_id:
+        type: string
+      created_at:
+        type: string
+      dir:
+        type: string
+      executed_at:
+        type: string
+      id:
+        type: string
+      price:
+        type: number
+      reason:
+        type: string
+      side:
+        type: string
+      size:
+        type: number
+      source_tid:
+        type: integer
+      status:
+        type: string
+    type: object
+  copytrade.CreateAccountRequest:
+    properties:
+      hedge_mode:
+        type: boolean
+      leverage:
+        type: number
+      name:
+        type: string
+      starting_balance:
+        type: number
+    type: object
+  copytrade.CreateConfigRequest:
+    properties:
+      leverage_override:
+        type: number
+      max_notional_usd:
+        type: number
+      paper_account_id:
+        type: string
+      sizing_mode:
+        type: string
+      sizing_value:
+        type: number
+      trigger_mode:
+        type: string
+      venue:
+        type: string
+      wallet_address:
+        type: string
+    type: object
+  copytrade.PaperAccountDetail:
+    properties:
+      cash_balance:
+        type: number
+      created_at:
+        type: string
+      equity:
+        type: number
+      hedge_mode:
+        type: boolean
+      id:
+        type: string
+      leverage:
+        type: number
+      name:
+        type: string
+      open_positions:
+        type: integer
+      positions:
+        items:
+          $ref: '#/definitions/copytrade.PaperPosition'
+        type: array
+      realized_pnl:
+        type: number
+      reset_at:
+        type: string
+      status:
+        type: string
+      unrealized_pnl:
+        type: number
+    type: object
+  copytrade.PaperAccountSummary:
+    properties:
+      cash_balance:
+        type: number
+      created_at:
+        type: string
+      equity:
+        type: number
+      hedge_mode:
+        type: boolean
+      id:
+        type: string
+      leverage:
+        type: number
+      name:
+        type: string
+      open_positions:
+        type: integer
+      realized_pnl:
+        type: number
+      reset_at:
+        type: string
+      status:
+        type: string
+      unrealized_pnl:
+        type: number
+    type: object
+  copytrade.PaperPosition:
+    properties:
+      closed_at:
+        type: string
+      coin:
+        type: string
+      entry_price:
+        type: number
+      id:
+        type: string
+      leverage:
+        type: number
+      liquidation_price:
+        type: number
+      margin:
+        type: number
+      notional:
+        type: number
+      opened_at:
+        type: string
+      realized_pnl:
+        type: number
+      side:
+        type: string
+      size:
+        type: number
+      status:
+        type: string
+      unrealized_pnl:
+        type: number
+    type: object
+  copytrade.UpdateAccountRequest:
+    properties:
+      hedge_mode:
+        type: boolean
+      leverage:
+        type: number
+      name:
+        type: string
+      status:
+        type: string
+    type: object
+  copytrade.UpdateConfigRequest:
+    properties:
+      enabled:
+        type: boolean
+      leverage_override:
+        type: number
+      max_notional_usd:
+        type: number
+      sizing_mode:
+        type: string
+      sizing_value:
+        type: number
+      trigger_mode:
+        type: string
+    type: object
   execution.CreateExecutionRequest:
     properties:
       execution_mode:
@@ -4171,6 +4379,549 @@ paths:
       tags:
       - auth
       - web3
+  /v1/copy/accounts:
+    get:
+      description: The caller's paper accounts with live equity/unrealized PnL. Requires
+        JWT.
+      parameters:
+      - default: 1
+        description: Page (1-based)
+        in: query
+        name: page
+        type: integer
+      - default: 20
+        description: Page size (1..100)
+        in: query
+        name: page_size
+        type: integer
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            allOf:
+            - $ref: '#/definitions/api.Response'
+            - properties:
+                data:
+                  type: object
+              type: object
+        "401":
+          description: Unauthorized
+          schema:
+            allOf:
+            - $ref: '#/definitions/api.Response'
+            - properties:
+                error:
+                  $ref: '#/definitions/api.ErrorBody'
+              type: object
+      security:
+      - BearerAuth: []
+      summary: List paper accounts
+      tags:
+      - copy-trade
+    post:
+      consumes:
+      - application/json
+      description: Creates a virtual paper trading account. Requires JWT.
+      parameters:
+      - description: Account
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/copytrade.CreateAccountRequest'
+      produces:
+      - application/json
+      responses:
+        "201":
+          description: Created
+          schema:
+            allOf:
+            - $ref: '#/definitions/api.Response'
+            - properties:
+                data:
+                  $ref: '#/definitions/copytrade.PaperAccountSummary'
+              type: object
+        "400":
+          description: Bad Request
+          schema:
+            allOf:
+            - $ref: '#/definitions/api.Response'
+            - properties:
+                error:
+                  $ref: '#/definitions/api.ErrorBody'
+              type: object
+        "401":
+          description: Unauthorized
+          schema:
+            allOf:
+            - $ref: '#/definitions/api.Response'
+            - properties:
+                error:
+                  $ref: '#/definitions/api.ErrorBody'
+              type: object
+      security:
+      - BearerAuth: []
+      summary: Create a paper account
+      tags:
+      - copy-trade
+  /v1/copy/accounts/{id}:
+    get:
+      description: Account summary plus positions. Requires JWT and ownership.
+      parameters:
+      - description: Account ID
+        in: path
+        name: id
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            allOf:
+            - $ref: '#/definitions/api.Response'
+            - properties:
+                data:
+                  $ref: '#/definitions/copytrade.PaperAccountDetail'
+              type: object
+        "403":
+          description: Forbidden
+          schema:
+            allOf:
+            - $ref: '#/definitions/api.Response'
+            - properties:
+                error:
+                  $ref: '#/definitions/api.ErrorBody'
+              type: object
+        "404":
+          description: Not Found
+          schema:
+            allOf:
+            - $ref: '#/definitions/api.Response'
+            - properties:
+                error:
+                  $ref: '#/definitions/api.ErrorBody'
+              type: object
+      security:
+      - BearerAuth: []
+      summary: Get a paper account
+      tags:
+      - copy-trade
+    patch:
+      consumes:
+      - application/json
+      description: Partial update of name/leverage/hedge_mode/status. Requires JWT.
+      parameters:
+      - description: Account ID
+        in: path
+        name: id
+        required: true
+        type: string
+      - description: Patch
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/copytrade.UpdateAccountRequest'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            allOf:
+            - $ref: '#/definitions/api.Response'
+            - properties:
+                data:
+                  $ref: '#/definitions/copytrade.PaperAccountSummary'
+              type: object
+        "400":
+          description: Bad Request
+          schema:
+            allOf:
+            - $ref: '#/definitions/api.Response'
+            - properties:
+                error:
+                  $ref: '#/definitions/api.ErrorBody'
+              type: object
+      security:
+      - BearerAuth: []
+      summary: Update a paper account
+      tags:
+      - copy-trade
+  /v1/copy/accounts/{id}/fills:
+    get:
+      description: Paginated paper fills for one account, newest first. Requires JWT.
+      parameters:
+      - description: Account ID
+        in: path
+        name: id
+        required: true
+        type: string
+      - default: 1
+        description: Page
+        in: query
+        name: page
+        type: integer
+      - default: 20
+        description: Page size
+        in: query
+        name: page_size
+        type: integer
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            allOf:
+            - $ref: '#/definitions/api.Response'
+            - properties:
+                data:
+                  type: object
+              type: object
+      security:
+      - BearerAuth: []
+      summary: List account fills
+      tags:
+      - copy-trade
+  /v1/copy/accounts/{id}/positions:
+    get:
+      description: Open and closed paper positions for one account. Requires JWT.
+      parameters:
+      - description: Account ID
+        in: path
+        name: id
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            allOf:
+            - $ref: '#/definitions/api.Response'
+            - properties:
+                data:
+                  type: object
+              type: object
+      security:
+      - BearerAuth: []
+      summary: List account positions
+      tags:
+      - copy-trade
+  /v1/copy/accounts/{id}/reset:
+    post:
+      description: Restores the starting balance and archives open positions/fills.
+        Requires JWT.
+      parameters:
+      - description: Account ID
+        in: path
+        name: id
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            allOf:
+            - $ref: '#/definitions/api.Response'
+            - properties:
+                data:
+                  $ref: '#/definitions/copytrade.PaperAccountSummary'
+              type: object
+      security:
+      - BearerAuth: []
+      summary: Reset a paper account
+      tags:
+      - copy-trade
+  /v1/copy/configs:
+    get:
+      description: The caller's copy configs. Requires JWT.
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            allOf:
+            - $ref: '#/definitions/api.Response'
+            - properties:
+                data:
+                  type: object
+              type: object
+      security:
+      - BearerAuth: []
+      summary: List copy configs
+      tags:
+      - copy-trade
+    post:
+      consumes:
+      - application/json
+      description: One config per followed wallet per user (409 on duplicate). Requires
+        JWT.
+      parameters:
+      - description: Config
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/copytrade.CreateConfigRequest'
+      produces:
+      - application/json
+      responses:
+        "201":
+          description: Created
+          schema:
+            allOf:
+            - $ref: '#/definitions/api.Response'
+            - properties:
+                data:
+                  $ref: '#/definitions/copytrade.CopyConfig'
+              type: object
+        "400":
+          description: Bad Request
+          schema:
+            allOf:
+            - $ref: '#/definitions/api.Response'
+            - properties:
+                error:
+                  $ref: '#/definitions/api.ErrorBody'
+              type: object
+        "409":
+          description: Conflict
+          schema:
+            allOf:
+            - $ref: '#/definitions/api.Response'
+            - properties:
+                error:
+                  $ref: '#/definitions/api.ErrorBody'
+              type: object
+      security:
+      - BearerAuth: []
+      summary: Create a copy config
+      tags:
+      - copy-trade
+  /v1/copy/configs/{id}:
+    delete:
+      description: Stops future copies for this trader; open positions stay. Requires
+        JWT.
+      parameters:
+      - description: Config ID
+        in: path
+        name: id
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            allOf:
+            - $ref: '#/definitions/api.Response'
+            - properties:
+                data:
+                  type: object
+              type: object
+      security:
+      - BearerAuth: []
+      summary: Delete a copy config
+      tags:
+      - copy-trade
+    patch:
+      consumes:
+      - application/json
+      description: Partial update of trigger/sizing/limits/enabled. Requires JWT.
+      parameters:
+      - description: Config ID
+        in: path
+        name: id
+        required: true
+        type: string
+      - description: Patch
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/copytrade.UpdateConfigRequest'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            allOf:
+            - $ref: '#/definitions/api.Response'
+            - properties:
+                data:
+                  $ref: '#/definitions/copytrade.CopyConfig'
+              type: object
+      security:
+      - BearerAuth: []
+      summary: Update a copy config
+      tags:
+      - copy-trade
+  /v1/copy/configs/{id}/signals:
+    get:
+      description: Paginated signals for one config, optionally filtered by status.
+        Requires JWT.
+      parameters:
+      - description: Config ID
+        in: path
+        name: id
+        required: true
+        type: string
+      - description: Signal status
+        in: query
+        name: status
+        type: string
+      - default: 1
+        description: Page
+        in: query
+        name: page
+        type: integer
+      - default: 20
+        description: Page size
+        in: query
+        name: page_size
+        type: integer
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            allOf:
+            - $ref: '#/definitions/api.Response'
+            - properties:
+                data:
+                  type: object
+              type: object
+      security:
+      - BearerAuth: []
+      summary: List config signals
+      tags:
+      - copy-trade
+  /v1/copy/signals:
+    get:
+      description: The caller's signals with optional account/status filters, newest
+        first. Requires JWT.
+      parameters:
+      - description: Account ID
+        in: query
+        name: account_id
+        type: string
+      - description: Signal status
+        in: query
+        name: status
+        type: string
+      - default: 1
+        description: Page
+        in: query
+        name: page
+        type: integer
+      - default: 20
+        description: Page size
+        in: query
+        name: page_size
+        type: integer
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            allOf:
+            - $ref: '#/definitions/api.Response'
+            - properties:
+                data:
+                  type: object
+              type: object
+      security:
+      - BearerAuth: []
+      summary: List signals
+      tags:
+      - copy-trade
+  /v1/copy/signals/{id}/execute:
+    post:
+      description: Executes a PENDING manual signal into its account. Idempotent.
+        Requires JWT.
+      parameters:
+      - description: Signal ID
+        in: path
+        name: id
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            allOf:
+            - $ref: '#/definitions/api.Response'
+            - properties:
+                data:
+                  $ref: '#/definitions/copytrade.CopySignal'
+              type: object
+      security:
+      - BearerAuth: []
+      summary: Execute a manual signal
+      tags:
+      - copy-trade
+  /v1/copy/telegram/callback:
+    post:
+      consumes:
+      - application/json
+      description: Executes a manual copy from an HMAC-signed inline button payload.
+        No JWT.
+      parameters:
+      - description: signal_id + token
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/copytrade.CallbackRequest'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            allOf:
+            - $ref: '#/definitions/api.Response'
+            - properties:
+                data:
+                  type: object
+              type: object
+        "400":
+          description: Bad Request
+          schema:
+            allOf:
+            - $ref: '#/definitions/api.Response'
+            - properties:
+                error:
+                  $ref: '#/definitions/api.ErrorBody'
+              type: object
+        "403":
+          description: Forbidden
+          schema:
+            allOf:
+            - $ref: '#/definitions/api.Response'
+            - properties:
+                error:
+                  $ref: '#/definitions/api.ErrorBody'
+              type: object
+      summary: Telegram copy callback
+      tags:
+      - copy-trade
   /v1/executions:
     get:
       description: Executions for the caller's tenant (currently always an empty array
@@ -7387,7 +8138,6 @@ paths:
             - properties:
                 data:
                   additionalProperties:
-                    format: int64
                     type: integer
                   type: object
               type: object
@@ -7526,7 +8276,6 @@ paths:
             - properties:
                 data:
                   additionalProperties:
-                    format: int64
                     type: integer
                   type: object
               type: object
@@ -7597,7 +8346,6 @@ paths:
             - properties:
                 data:
                   additionalProperties:
-                    format: int64
                     type: integer
                   type: object
               type: object
@@ -7715,7 +8463,6 @@ paths:
             - properties:
                 data:
                   additionalProperties:
-                    format: int64
                     type: integer
                   type: object
               type: object
@@ -8338,7 +9085,6 @@ paths:
             - properties:
                 data:
                   additionalProperties:
-                    format: int64
                     type: integer
                   type: object
               type: object
@@ -8486,7 +9232,6 @@ paths:
             - properties:
                 data:
                   additionalProperties:
-                    format: int64
                     type: integer
                   type: object
               type: object
@@ -8559,7 +9304,6 @@ paths:
             - properties:
                 data:
                   additionalProperties:
-                    format: int64
                     type: integer
                   type: object
               type: object

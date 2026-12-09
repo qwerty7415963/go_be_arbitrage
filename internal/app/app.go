@@ -14,6 +14,7 @@ import (
 	"github.com/qwerty7415963/go_be_arbitrage/internal/auth"
 	"github.com/qwerty7415963/go_be_arbitrage/internal/collector"
 	"github.com/qwerty7415963/go_be_arbitrage/internal/config"
+	"github.com/qwerty7415963/go_be_arbitrage/internal/copytrade"
 	"github.com/qwerty7415963/go_be_arbitrage/internal/database"
 	"github.com/qwerty7415963/go_be_arbitrage/internal/execution"
 	"github.com/qwerty7415963/go_be_arbitrage/internal/fundingarbitrage"
@@ -84,6 +85,7 @@ type App struct {
 	notifySupervisor   *notify.Supervisor
 	notifyDispatcher   *notify.Dispatcher
 	notifyWorker       *notify.Worker
+	copyTradeService   *copytrade.Service
 }
 
 func New(cfg *config.Config) (*App, error) {
@@ -404,6 +406,29 @@ func New(cfg *config.Config) (*App, error) {
 		notifySender = telegram.NewSender(cfg.Telegram.BotToken)
 	}
 	notifyWorker = notify.NewWorker(notifyRepo, notifySender)
+
+	// Copy Trade (paper) — contract v1.0. The module always constructs; routes
+	// and ingest are gated by COPY_TRADE_ENABLED (default off, contract §16).
+	copyTradeRepo := copytrade.NewRepository(db.Pool())
+	copyTradeService := copytrade.NewService(copyTradeRepo, cfg.CopyTradeEnabled, cfg.Auth.JWTSecret, cfg.CopySignalTTL)
+	if notifySender != nil {
+		copyTradeService.WithNotifier(notifySender)
+	}
+	copyTradeHandler := copytrade.NewHandler(copyTradeService)
+	if telegramBot != nil {
+		telegramBot.Callback = copyTradeService
+	}
+	if cfg.CopyTradeEnabled && notifyDispatcher != nil {
+		venueForCopy := hyperliquidVenueID
+		notifyDispatcher.SetFillHandler(func(ctx context.Context, intent notify.Intent) {
+			fill, ok := copyFillFromIntent(intent)
+			if !ok {
+				return
+			}
+			copyTradeService.OnFillIntent(ctx, venueForCopy, fill)
+		})
+	}
+
 	if watcherManager != nil && notifyDispatcher != nil {
 		watcherManager.AddObserver(func(ev trader.WalletEvent) {
 			notifyDispatcher.Enqueue(ev)
@@ -450,7 +475,7 @@ func New(cfg *config.Config) (*App, error) {
 	searchHandler := search.NewHandler(searchService)
 
 	httpServer := httpserver.New(cfg, log)
-	httpServer.SetupPublicRoutes(healthHandler, instrumentHandler, marketHandler, orderbookHandler, unifiedHandler, authService, authHandler, web3Handler, fundingArbitrageHandler, opportunityHandler, traderHandler, traderGroupHandler, traderFollowHandler, telegramHandler, assetLogoHandler, searchHandler, notificationPrefHandler)
+	httpServer.SetupPublicRoutes(healthHandler, instrumentHandler, marketHandler, orderbookHandler, unifiedHandler, authService, authHandler, web3Handler, fundingArbitrageHandler, opportunityHandler, traderHandler, traderGroupHandler, traderFollowHandler, telegramHandler, assetLogoHandler, searchHandler, notificationPrefHandler, copyTradeHandler)
 	httpServer.SetupAdminRoutes(healthHandler, venueHandler, instrumentHandler, marketHandler, orderbookHandler, storageHandler, authService, strategyHandler, riskHandler, executionHandler, reconciliationHandler, traderHandler, appSettingsHandler, assetLogoHandler, realtimeHandler)
 
 	// W1 read policy: sync=1/search are DB-only; live=1 is the explicit
@@ -497,6 +522,7 @@ func New(cfg *config.Config) (*App, error) {
 		notifySupervisor:   notifySupervisor,
 		notifyDispatcher:   notifyDispatcher,
 		notifyWorker:       notifyWorker,
+		copyTradeService:   copyTradeService,
 		assetLogoStorage:   assetLogoStorage,
 		assetLogoCache:     assetLogoCache,
 		assetLogoResolver:  assetLogoResolver,
@@ -770,12 +796,20 @@ func (a *App) Run() error {
 		if a.notifySupervisor != nil {
 			go a.notifySupervisor.Start(ctx)
 		}
-		if a.notifyDispatcher != nil {
-			go a.notifyDispatcher.Start(ctx)
-		}
 		if a.notifyWorker != nil {
 			go a.notifyWorker.Start(ctx)
 		}
+	}
+	// The dispatcher also carries the copy-trade ingest hook, so it must run
+	// whenever either Telegram notifications or copy trade are enabled.
+	telegramEnabled := a.config.Telegram.BotToken != "" && a.config.Telegram.BotUsername != ""
+	if telegramEnabled || (a.copyTradeService != nil && a.copyTradeService.Enabled()) {
+		if a.notifyDispatcher != nil {
+			go a.notifyDispatcher.Start(ctx)
+		}
+	}
+	if a.copyTradeService != nil && a.copyTradeService.Enabled() {
+		go runCopySignalExpiry(ctx, a.logger, a.copyTradeService)
 	}
 	quit := make(chan os.Signal, 1)
 	signal.Notify(quit, syscall.SIGINT, syscall.SIGTERM)
@@ -824,6 +858,80 @@ func (a *App) Shutdown(ctx context.Context) error {
 
 	a.logger.Info("application shutdown complete")
 	return nil
+}
+
+// copyFillFromIntent converts a notify fill intent into a copy-trade fill.
+func copyFillFromIntent(intent notify.Intent) (copytrade.FillIntent, bool) {
+	if intent.Kind != "position_opened" && intent.Kind != "position_closed" {
+		return copytrade.FillIntent{}, false
+	}
+	d := intent.Data
+	coin, _ := d["coin"].(string)
+	side, _ := d["side"].(string)
+	dir, _ := d["dir"].(string)
+	size := anyFloat(d["size"])
+	price := anyFloat(d["price"])
+	tid := anyInt64(d["tid"])
+	wallet := intent.Wallet
+	if wallet == "" {
+		wallet, _ = d["wallet"].(string)
+	}
+	if coin == "" || side == "" || dir == "" || wallet == "" || size <= 0 || price <= 0 {
+		return copytrade.FillIntent{}, false
+	}
+	return copytrade.FillIntent{
+		Wallet: wallet,
+		Coin:   coin,
+		Side:   side,
+		Dir:    dir,
+		Size:   size,
+		Price:  price,
+		Tid:    tid,
+	}, true
+}
+
+func anyFloat(v any) float64 {
+	switch x := v.(type) {
+	case float64:
+		return x
+	case float32:
+		return float64(x)
+	case int:
+		return float64(x)
+	case int64:
+		return float64(x)
+	}
+	return 0
+}
+
+func anyInt64(v any) int64 {
+	switch x := v.(type) {
+	case int64:
+		return x
+	case int:
+		return int64(x)
+	case float64:
+		return int64(x)
+	}
+	return 0
+}
+
+// runCopySignalExpiry periodically expires stale PENDING signals (contract §4.3).
+func runCopySignalExpiry(ctx context.Context, log *logger.Logger, svc *copytrade.Service) {
+	ticker := time.NewTicker(15 * time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			if n, err := svc.ExpirePendingSignals(ctx); err != nil {
+				log.Warn("copy signal expiry failed", "error", err)
+			} else if n > 0 {
+				log.Info("copy signals expired", "count", n)
+			}
+		}
+	}
 }
 
 func runOverviewSnapshotWorker(ctx context.Context, log *logger.Logger, svc *trader.Service, venueID uuid.UUID, settings *appsettings.Service) {

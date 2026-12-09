@@ -36,6 +36,7 @@ type Dispatcher struct {
 	appPublicURL      string
 	events            chan trader.WalletEvent
 	durationProvider  CloseDurationProvider
+	fillHandler       func(context.Context, Intent)
 	mu                sync.Mutex
 
 	// liquidation hysteresis state keyed by wallet|coin|side.
@@ -128,6 +129,15 @@ func (d *Dispatcher) Start(ctx context.Context) {
 	}
 }
 
+// SetFillHandler registers the copy-trade ingest hook, invoked once per
+// mapped position_opened / position_closed intent (contract §4.1).
+func (d *Dispatcher) SetFillHandler(h func(context.Context, Intent)) {
+	if d == nil {
+		return
+	}
+	d.fillHandler = h
+}
+
 func (d *Dispatcher) HandleEvent(ctx context.Context, ev trader.WalletEvent) error {
 	if d == nil {
 		return nil
@@ -139,6 +149,9 @@ func (d *Dispatcher) HandleEvent(ctx context.Context, ev trader.WalletEvent) err
 				continue
 			}
 			intent = adjusted
+		}
+		if d.fillHandler != nil && (intent.Kind == "position_opened" || intent.Kind == "position_closed") {
+			d.fillHandler(ctx, intent)
 		}
 		d.coalescer.Add(intent)
 	}
