@@ -12773,6 +12773,15 @@ const docTemplate = `{
                         "type": "string"
                     }
                 },
+                "telegram_digest_window_seconds": {
+                    "type": "integer"
+                },
+                "telegram_hft_hold_seconds": {
+                    "type": "integer"
+                },
+                "telegram_hft_order_threshold": {
+                    "type": "integer"
+                },
                 "trader_portfolio_cold_interval_seconds": {
                     "type": "integer"
                 },
@@ -12801,6 +12810,15 @@ const docTemplate = `{
         "appsettings.TelegramSettings": {
             "type": "object",
             "properties": {
+                "digest_window_seconds": {
+                    "type": "integer"
+                },
+                "hft_hold_seconds": {
+                    "type": "integer"
+                },
+                "hft_order_threshold": {
+                    "type": "integer"
+                },
                 "max_wallets_per_user": {
                     "type": "integer"
                 }
@@ -12820,6 +12838,15 @@ const docTemplate = `{
                     "items": {
                         "type": "string"
                     }
+                },
+                "telegram_digest_window_seconds": {
+                    "type": "integer"
+                },
+                "telegram_hft_hold_seconds": {
+                    "type": "integer"
+                },
+                "telegram_hft_order_threshold": {
+                    "type": "integer"
                 },
                 "trader_portfolio_cold_interval_seconds": {
                     "type": "integer"
@@ -12848,10 +12875,16 @@ const docTemplate = `{
         },
         "appsettings.updateSettingsRequest": {
             "type": "object",
-            "required": [
-                "max_wallets_per_user"
-            ],
             "properties": {
+                "digest_window_seconds": {
+                    "type": "integer"
+                },
+                "hft_hold_seconds": {
+                    "type": "integer"
+                },
+                "hft_order_threshold": {
+                    "type": "integer"
+                },
                 "max_wallets_per_user": {
                     "type": "integer"
                 }

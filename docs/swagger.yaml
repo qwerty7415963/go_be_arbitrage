@@ -63,6 +63,12 @@ definitions:
         items:
           type: string
         type: array
+      telegram_digest_window_seconds:
+        type: integer
+      telegram_hft_hold_seconds:
+        type: integer
+      telegram_hft_order_threshold:
+        type: integer
       trader_portfolio_cold_interval_seconds:
         type: integer
       trader_portfolio_interval_seconds:
@@ -81,6 +87,12 @@ definitions:
     type: object
   appsettings.TelegramSettings:
     properties:
+      digest_window_seconds:
+        type: integer
+      hft_hold_seconds:
+        type: integer
+      hft_order_threshold:
+        type: integer
       max_wallets_per_user:
         type: integer
     type: object
@@ -94,6 +106,12 @@ definitions:
         items:
           type: string
         type: array
+      telegram_digest_window_seconds:
+        type: integer
+      telegram_hft_hold_seconds:
+        type: integer
+      telegram_hft_order_threshold:
+        type: integer
       trader_portfolio_cold_interval_seconds:
         type: integer
       trader_portfolio_interval_seconds:
@@ -112,10 +130,14 @@ definitions:
     type: object
   appsettings.updateSettingsRequest:
     properties:
+      digest_window_seconds:
+        type: integer
+      hft_hold_seconds:
+        type: integer
+      hft_order_threshold:
+        type: integer
       max_wallets_per_user:
         type: integer
-    required:
-    - max_wallets_per_user
     type: object
   assetlogo.refreshLogosRequest:
     properties:
