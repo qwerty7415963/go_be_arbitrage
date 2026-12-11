@@ -62,7 +62,7 @@ func (s *Server) SetupRoutes(
 	notificationPrefHandler *notificationpref.Handler,
 ) {
 	s.SetupPublicRoutes(healthHandler, instrumentHandler, marketHandler, orderbookHandler, unifiedHandler, authService, authHandler, web3Handler, fundingArbitrageHandler, opportunityHandler, traderHandler, traderGroupHandler, traderFollowHandler, telegramHandler, assetLogoHandler, searchHandler, notificationPrefHandler, appSettingsHandler, nil)
-	s.SetupAdminRoutes(healthHandler, venueHandler, instrumentHandler, marketHandler, orderbookHandler, storageHandler, authService, strategyHandler, riskHandler, executionHandler, reconciliationHandler, traderHandler, appSettingsHandler, assetLogoHandler, nil)
+	s.SetupAdminRoutes(healthHandler, venueHandler, instrumentHandler, marketHandler, orderbookHandler, storageHandler, authService, strategyHandler, riskHandler, executionHandler, reconciliationHandler, traderHandler, appSettingsHandler, assetLogoHandler, nil, nil)
 }
 
 func (s *Server) trustedProxies() []string {
@@ -239,6 +239,7 @@ func (s *Server) SetupAdminRoutes(
 	appSettingsHandler *appsettings.Handler,
 	assetLogoHandler *assetlogo.Handler,
 	realtimeHandler *realtime.Handler,
+	copyTradeHandler *copytrade.Handler,
 ) {
 	s.adminEngine.Use(middleware.RequestID())
 	s.adminEngine.Use(middleware.Logger(s.logger))
@@ -322,6 +323,11 @@ func (s *Server) SetupAdminRoutes(
 				adminAssetLogos.POST("/refresh", assetLogoHandler.RefreshLogos)
 				adminAssetLogos.GET("", assetLogoHandler.ListLogos)
 			}
+		}
+
+		// Copy-trade watch slots (admin)
+		if copyTradeHandler != nil {
+			copyTradeHandler.RegisterAdminRoutes(v1.Group("/admin/copy"))
 		}
 
 		// Realtime status (admin)

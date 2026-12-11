@@ -155,6 +155,12 @@ func executeSignalV2(ctx context.Context, r *Repository, tx pgx.Tx, sig *CopySig
 	}
 
 	if open {
+		if cfg.WindingDown {
+			return r.finishSignal(ctx, tx, sig.ID, SignalSkipped, ReasonWindingDown, false)
+		}
+		if cfg.SourceState != nil && *cfg.SourceState == "source_unavailable" {
+			return r.finishSignal(ctx, tx, sig.ID, SignalSkipped, ReasonSourceUnavailable, false)
+		}
 		if !acct.HedgeMode {
 			for _, p := range positions {
 				if p.Coin == sig.Coin && p.Side != targetSide && p.Size > epsilon {

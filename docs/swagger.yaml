@@ -584,6 +584,22 @@ definitions:
       paused_by:
         type: string
     type: object
+  copytrade.WatchSlotGroup:
+    properties:
+      total:
+        type: integer
+      used:
+        type: integer
+    type: object
+  copytrade.WatchSlotsReport:
+    properties:
+      persistent:
+        $ref: '#/definitions/copytrade.WatchSlotGroup'
+      reserve:
+        $ref: '#/definitions/copytrade.WatchSlotGroup'
+      viewer:
+        $ref: '#/definitions/copytrade.WatchSlotGroup'
+    type: object
   execution.CreateExecutionRequest:
     properties:
       execution_mode:
@@ -3845,6 +3861,27 @@ paths:
       summary: Refresh asset logos
       tags:
       - admin-assets
+  /v1/admin/copy/watch-slots:
+    get:
+      description: Used/total persistent, viewer and reserve slots for admin. Requires
+        JWT + admin role.
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            allOf:
+            - $ref: '#/definitions/api.Response'
+            - properties:
+                data:
+                  $ref: '#/definitions/copytrade.WatchSlotsReport'
+              type: object
+      security:
+      - BearerAuth: []
+      summary: Copy watch-slot usage
+      tags:
+      - admin-copy
   /v1/admin/perp-dexes:
     get:
       description: Get admin-configurable perp dex list. Requires JWT + admin role.
@@ -5002,6 +5039,33 @@ paths:
       summary: List signals
       tags:
       - copy-trade
+  /v1/copy/signals/{id}/approve:
+    post:
+      description: Re-evaluates and executes a PENDING manual signal, recording the
+        actor. Requires JWT.
+      parameters:
+      - description: Signal ID
+        in: path
+        name: id
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            allOf:
+            - $ref: '#/definitions/api.Response'
+            - properties:
+                data:
+                  $ref: '#/definitions/copytrade.CopySignal'
+              type: object
+      security:
+      - BearerAuth: []
+      summary: Approve a manual signal
+      tags:
+      - copy-trade
   /v1/copy/signals/{id}/execute:
     post:
       description: Executes a PENDING manual signal into its account. Idempotent.
@@ -5027,6 +5091,32 @@ paths:
       security:
       - BearerAuth: []
       summary: Execute a manual signal
+      tags:
+      - copy-trade
+  /v1/copy/signals/{id}/reject:
+    post:
+      description: Dismisses a PENDING signal and records the actor. Requires JWT.
+      parameters:
+      - description: Signal ID
+        in: path
+        name: id
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            allOf:
+            - $ref: '#/definitions/api.Response'
+            - properties:
+                data:
+                  $ref: '#/definitions/copytrade.CopySignal'
+              type: object
+      security:
+      - BearerAuth: []
+      summary: Reject a manual signal
       tags:
       - copy-trade
   /v1/copy/telegram/callback:

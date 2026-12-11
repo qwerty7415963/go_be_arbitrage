@@ -68,6 +68,7 @@ const (
 	ReasonConfigContribution = "CONFIG_CONTRIBUTION_EXCEEDED"
 	ReasonOrderBudget        = "ORDER_BUDGET_EXHAUSTED"
 	ReasonCancelByReset      = "CANCELLED_BY_RESET"
+	ReasonRejected           = "rejected"
 	ReasonRiskExposure       = "RISK_EXPOSURE"
 	ReasonRiskCoinNotional   = "RISK_COIN_NOTIONAL"
 	ReasonRiskMaxPositions   = "RISK_MAX_POSITIONS"
@@ -77,6 +78,8 @@ const (
 	ReasonRiskPaused         = "RISK_PAUSED"
 	ReasonRiskDailyLoss      = "RISK_DAILY_LOSS"
 	ReasonRiskDrawdown       = "RISK_DRAWDOWN"
+	ReasonWindingDown        = "CONFIG_WINDING_DOWN"
+	ReasonSourceUnavailable  = "SOURCE_UNAVAILABLE"
 )
 
 // PaperAccountSummary is the account overview row (contract §8).
@@ -219,6 +222,15 @@ type CreateAccountRequest struct {
 	HedgeMode       bool    `json:"hedge_mode"`
 }
 
+// ResetAccountRequest is the optional body for POST /v1/copy/accounts/:id/reset.
+type ResetAccountRequest struct {
+	IdempotencyKey string   `json:"idempotency_key"`
+	KeepConfigs    *bool    `json:"keep_configs"`
+	KeepHistory    *bool    `json:"keep_history"`
+	StartingEquity *float64 `json:"starting_equity"`
+	ConfirmName    string   `json:"confirm_name"`
+}
+
 // UpdateAccountRequest is PATCH /v1/copy/accounts/:id (all optional).
 type UpdateAccountRequest struct {
 	Name      *string  `json:"name"`
@@ -355,6 +367,13 @@ func (r CreateConfigRequest) Validate() error {
 
 func validGroupWindow(ms int) bool {
 	return ms == 0 || ms == 250 || ms == 500 || ms == 1000
+}
+
+func (r ResetAccountRequest) Validate() error {
+	if r.StartingEquity != nil && *r.StartingEquity <= 0 {
+		return domain.NewError(domain.ErrCodeValidation, "starting_equity must be > 0")
+	}
+	return nil
 }
 
 func (r UpdateRiskRequest) Validate() error {

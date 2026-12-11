@@ -246,6 +246,43 @@
                 }
             }
         },
+        "/v1/admin/copy/watch-slots": {
+            "get": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "description": "Used/total persistent, viewer and reserve slots for admin. Requires JWT + admin role.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "admin-copy"
+                ],
+                "summary": "Copy watch-slot usage",
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/api.Response"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/copytrade.WatchSlotsReport"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    }
+                }
+            }
+        },
         "/v1/admin/perp-dexes": {
             "get": {
                 "security": [
@@ -2262,6 +2299,52 @@
                 }
             }
         },
+        "/v1/copy/signals/{id}/approve": {
+            "post": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "description": "Re-evaluates and executes a PENDING manual signal, recording the actor. Requires JWT.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "copy-trade"
+                ],
+                "summary": "Approve a manual signal",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Signal ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/api.Response"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/copytrade.CopySignal"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    }
+                }
+            }
+        },
         "/v1/copy/signals/{id}/execute": {
             "post": {
                 "security": [
@@ -2277,6 +2360,52 @@
                     "copy-trade"
                 ],
                 "summary": "Execute a manual signal",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Signal ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/api.Response"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/copytrade.CopySignal"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    }
+                }
+            }
+        },
+        "/v1/copy/signals/{id}/reject": {
+            "post": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "description": "Dismisses a PENDING signal and records the actor. Requires JWT.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "copy-trade"
+                ],
+                "summary": "Reject a manual signal",
                 "parameters": [
                     {
                         "type": "string",
@@ -14640,6 +14769,31 @@
                 },
                 "paused_by": {
                     "type": "string"
+                }
+            }
+        },
+        "copytrade.WatchSlotGroup": {
+            "type": "object",
+            "properties": {
+                "total": {
+                    "type": "integer"
+                },
+                "used": {
+                    "type": "integer"
+                }
+            }
+        },
+        "copytrade.WatchSlotsReport": {
+            "type": "object",
+            "properties": {
+                "persistent": {
+                    "$ref": "#/definitions/copytrade.WatchSlotGroup"
+                },
+                "reserve": {
+                    "$ref": "#/definitions/copytrade.WatchSlotGroup"
+                },
+                "viewer": {
+                    "$ref": "#/definitions/copytrade.WatchSlotGroup"
                 }
             }
         },

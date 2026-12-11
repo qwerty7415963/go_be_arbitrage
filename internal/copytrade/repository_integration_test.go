@@ -83,6 +83,7 @@ func seedBase(t *testing.T, pool *pgxpool.Pool) *seed {
 		t.Fatalf("follow: %v", err)
 	}
 	t.Cleanup(func() {
+		_, _ = pool.Exec(ctx, `DELETE FROM copy_watch_slots WHERE wallet=$1`, wallet)
 		_, _ = pool.Exec(ctx, `DELETE FROM paper_accounts WHERE user_id=$1`, userID)
 		_, _ = pool.Exec(ctx, `DELETE FROM trader_follows WHERE user_id=$1`, userID)
 		_, _ = pool.Exec(ctx, `DELETE FROM trader_registry WHERE venue_id=$1`, venueID)
@@ -238,6 +239,88 @@ func TestService_OnFillIntent_GroupsOrderFills(t *testing.T) {
 	}
 }
 
+func TestRepo_RejectSignal_Audit(t *testing.T) {
+	pool := testPool(t)
+	s := seedBase(t, pool)
+	repo := NewRepository(pool)
+	acct := s.account(t, repo)
+	cfg := s.config(t, repo, acct, TriggerManual)
+
+	in := FillIntent{Wallet: s.wallet, Coin: "BTC", Side: "BUY", Dir: "open", Size: 1, Price: 100, Tid: 501}
+	sig, created, err := repo.CreateSignalIfAbsent(context.Background(), cfg, in, DirOpen)
+	if err != nil || !created {
+		t.Fatalf("signal: %v created=%v", err, created)
+	}
+	got, err := repo.RejectSignal(context.Background(), s.userID, sig.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Status != SignalSkipped || got.Reason == nil || *got.Reason != ReasonRejected {
+		t.Fatalf("status=%s reason=%v", got.Status, got.Reason)
+	}
+	var actor *uuid.UUID
+	var at *time.Time
+	if err := pool.QueryRow(context.Background(), `SELECT action_by, action_at FROM copy_signals WHERE id=$1`, sig.ID).Scan(&actor, &at); err != nil {
+		t.Fatal(err)
+	}
+	if actor == nil || *actor != s.userID || at == nil {
+		t.Fatalf("actor=%v at=%v", actor, at)
+	}
+	// A second reject is idempotent and keeps the first audit timestamp.
+	again, err := repo.RejectSignal(context.Background(), s.userID, sig.ID)
+	if err != nil || again.Status != SignalSkipped {
+		t.Fatalf("second reject: %v status=%s", err, again.Status)
+	}
+}
+
+func TestService_CreateConfig_CapacityReached(t *testing.T) {
+	pool := testPool(t)
+	s := seedBase(t, pool)
+	repo := NewRepository(pool)
+	acct := s.account(t, repo)
+	ctx := context.Background()
+
+	wallets := make([]string, 0, PersistentWatchSlots)
+	for i := 0; i < PersistentWatchSlots; i++ {
+		w := fmt.Sprintf("0xcap%036d", i)
+		wallets = append(wallets, w)
+		if _, err := pool.Exec(ctx, `
+			INSERT INTO copy_watch_slots (scope_type, scope_key, wallet, slot_group, state)
+			VALUES ('global','global',$1,'persistent','active')`, w); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Cleanup(func() {
+		for _, w := range wallets {
+			_, _ = pool.Exec(ctx, `DELETE FROM copy_watch_slots WHERE wallet=$1`, w)
+		}
+	})
+
+	svc := NewService(repo, true, "test-secret", time.Minute)
+	_, err := svc.CreateConfig(ctx, s.userID, CreateConfigRequest{
+		PaperAccountID: acct.ID,
+		Venue:          s.venueCode,
+		WalletAddress:  s.wallet,
+		TriggerMode:    TriggerAuto,
+		SizingMode:     SizingFixed,
+		SizingValue:    100,
+	})
+	if err == nil {
+		t.Fatal("expected capacity error")
+	}
+	var ae *domain.AppError
+	if !isAppErr(err, &ae) || ae.Code != domain.ErrCodeCopyCapacityReached {
+		t.Fatalf("want COPY_CAPACITY_REACHED, got %v", err)
+	}
+	var n int
+	if err := pool.QueryRow(ctx, `SELECT COUNT(*)::int FROM copy_configs WHERE user_id=$1`, s.userID).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	if n != 0 {
+		t.Fatalf("config count=%d want 0 after rollback", n)
+	}
+}
+
 func TestRepo_ExecuteSignal_ConcurrentDoubleCopy(t *testing.T) {
 	pool := testPool(t)
 	s := seedBase(t, pool)
@@ -340,6 +423,87 @@ func TestRepo_ExecuteSignalV2_RiskExposureSkips(t *testing.T) {
 	}
 	if dayStart != 1000 || peak != 1000 {
 		t.Fatalf("risk state day=%v peak=%v want 1000/1000", dayStart, peak)
+	}
+}
+
+func TestRepo_ResetAccountV2_EpochAndLedger(t *testing.T) {
+	pool := testPool(t)
+	s := seedBase(t, pool)
+	repo := NewRepository(pool)
+	ctx := context.Background()
+	acct := s.account(t, repo)
+	cfg := s.config(t, repo, acct, TriggerAuto)
+	if _, err := pool.Exec(ctx, `UPDATE paper_accounts SET current_epoch=2 WHERE id=$1`, acct.ID); err != nil {
+		t.Fatal(err)
+	}
+	store := NewMarkStore(nil, uuid.Nil, fakeMids{m: map[string]string{"BTC": "90000"}})
+	if err := store.Refresh(ctx); err != nil {
+		t.Fatal(err)
+	}
+	in := FillIntent{Wallet: s.wallet, Coin: "BTC", Side: "BUY", Dir: "Open Long",
+		Size: 0.002, Price: 90000, Tid: time.Now().UnixNano()}
+	sig, _, err := repo.CreateSignalIfAbsent(ctx, cfg, in, DirOpen)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := repo.ExecuteSignal(ctx, sig.ID, 0.0005, 0.005, store); err != nil {
+		t.Fatal(err)
+	}
+	enabled := true
+	manual := "manual"
+	if _, err := repo.UpdateAccountRisk(ctx, s.userID, acct.ID, UpdateRiskRequest{Enabled: &enabled, PausedBy: &manual}); err != nil {
+		t.Fatal(err)
+	}
+
+	req := ResetAccountRequest{IdempotencyKey: "reset-test-1"}
+	reset, err := repo.ResetAccountV2(ctx, s.userID, acct.ID, req, store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reset.CurrentEpoch != 3 || reset.CashBalance != 1000 {
+		t.Fatalf("epoch=%d cash=%v want 3/1000", reset.CurrentEpoch, reset.CashBalance)
+	}
+	var open int
+	if err := pool.QueryRow(ctx, `SELECT COUNT(*)::int FROM paper_positions WHERE account_id=$1 AND status='OPEN'`, acct.ID).Scan(&open); err != nil {
+		t.Fatal(err)
+	}
+	if open != 0 {
+		t.Fatalf("open positions=%d want 0", open)
+	}
+	var resets int
+	if err := pool.QueryRow(ctx, `SELECT COUNT(*)::int FROM paper_account_resets WHERE account_id=$1 AND idempotency_key=$2`,
+		acct.ID, req.IdempotencyKey).Scan(&resets); err != nil {
+		t.Fatal(err)
+	}
+	if resets != 1 {
+		t.Fatalf("reset rows=%d want 1", resets)
+	}
+	var stale bool
+	var kind, source string
+	if err := pool.QueryRow(ctx, `
+		SELECT kind, mark_stale, price_source FROM paper_fills
+		WHERE account_id=$1 AND epoch=2 AND kind='reset_close' ORDER BY created_at DESC LIMIT 1`,
+		acct.ID).Scan(&kind, &stale, &source); err != nil {
+		t.Fatal(err)
+	}
+	if kind != "reset_close" || stale || source == "" {
+		t.Fatalf("reset fill kind=%s stale=%v source=%s", kind, stale, source)
+	}
+	var paused *string
+	var peak *float64
+	if err := pool.QueryRow(ctx, `SELECT paused_by, peak_equity FROM paper_accounts WHERE id=$1`, acct.ID).Scan(&paused, &peak); err != nil {
+		t.Fatal(err)
+	}
+	if paused == nil || *paused != "manual" || peak != nil {
+		t.Fatalf("risk state paused=%v peak=%v want manual/nil", paused, peak)
+	}
+
+	again, err := repo.ResetAccountV2(ctx, s.userID, acct.ID, req, store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if again.CurrentEpoch != 3 {
+		t.Fatalf("idempotent reset advanced epoch to %d", again.CurrentEpoch)
 	}
 }
 

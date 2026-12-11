@@ -2,6 +2,7 @@ package copytrade
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -338,12 +339,179 @@ func (r *Repository) ResetAccount(ctx context.Context, userID, accountID uuid.UU
 	return updated, nil
 }
 
+// ResetAccountV2 implements D10: close open positions into the old epoch at
+// mark (reset_close, no fee/slippage), advance the epoch, preserve history by
+// default, and write the reset ledger row idempotently.
+func (r *Repository) ResetAccountV2(ctx context.Context, userID, accountID uuid.UUID, req ResetAccountRequest, marks MarkPriceProvider) (*accountRecord, error) {
+	keepConfigs := true
+	if req.KeepConfigs != nil {
+		keepConfigs = *req.KeepConfigs
+	}
+	keepHistory := true
+	if req.KeepHistory != nil {
+		keepHistory = *req.KeepHistory
+	}
+	key := strings.TrimSpace(req.IdempotencyKey)
+	if key == "" {
+		key = uuid.NewString()
+	}
+
+	tx, err := r.pool.Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	a, err := scanAccount(tx.QueryRow(ctx, `SELECT `+accountColumns+` FROM paper_accounts WHERE id=$1 FOR UPDATE`, accountID))
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, domain.NewError(domain.ErrCodeNotFound, "account not found")
+		}
+		return nil, err
+	}
+	if a.UserID != userID {
+		return nil, domain.NewError(domain.ErrCodeAuthForbidden, "not your account")
+	}
+	var existing uuid.UUID
+	err = tx.QueryRow(ctx, `SELECT id FROM paper_account_resets WHERE account_id=$1 AND idempotency_key=$2`,
+		accountID, key).Scan(&existing)
+	if err == nil {
+		if err := tx.Commit(ctx); err != nil {
+			return nil, err
+		}
+		return a, nil
+	}
+	if !errors.Is(err, pgx.ErrNoRows) {
+		return nil, err
+	}
+
+	oldEpoch := a.CurrentEpoch
+	newEpoch := oldEpoch + 1
+	starting := a.StartingBalance
+	if req.StartingEquity != nil {
+		starting = *req.StartingEquity
+	}
+	positions, err := loadEpochPositions(ctx, tx, accountID, oldEpoch)
+	if err != nil {
+		return nil, err
+	}
+	now := time.Now().UTC()
+	equityBefore := a.CashBalance
+	closed := []map[string]any{}
+	for _, p := range positions {
+		mp, hasMark := resolveMark(ctx, marks, p.Coin)
+		exit := p.EntryPrice
+		stale := true
+		source := "entry_fallback"
+		if hasMark {
+			exit = mp.Price
+			stale = MarkStale(mp, now, MarkStaleAfter)
+			source = mp.Source
+			if source == "" {
+				source = "mark"
+			}
+		}
+		realized := 0.0
+		if exit > 0 && p.EntryPrice > 0 {
+			if p.Side == SideLong {
+				realized = (exit - p.EntryPrice) * p.Size
+			} else {
+				realized = (p.EntryPrice - exit) * p.Size
+			}
+		}
+		mark := exit
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO paper_fills
+				(account_id, config_id, signal_id, source_tid, source_wallet, coin, side, dir,
+				 size, price, notional, fee, realized_pnl, created_at, epoch, kind,
+				 trader_price, mark, price_vs_trader_bps, mark_stale, price_source)
+			VALUES ($1,$2,NULL,NULL,NULL,$3,$4,'close',$5,$6,$7,0,$8,$9,$10,'reset_close',
+			        NULL,$11,NULL,$12,$13)`,
+			accountID, nil, p.Coin, p.Side, p.Size, exit, p.Size*exit, realized,
+			now, oldEpoch, mark, stale, source); err != nil {
+			return nil, err
+		}
+		if _, err := tx.Exec(ctx, `
+			UPDATE paper_positions
+			SET status='CLOSED', closed_at=$2, size=0, notional=0, margin=0,
+			    liquidation_price=NULL, realized_pnl=realized_pnl+$3
+			WHERE id=$1`, p.ID, now, realized); err != nil {
+			return nil, err
+		}
+		equityBefore += realized
+		closed = append(closed, map[string]any{
+			"coin": p.Coin, "side": p.Side, "size": p.Size, "entry_price": p.EntryPrice,
+			"exit_price": exit, "mark_stale": stale, "price_source": source, "realized_pnl": realized,
+		})
+	}
+	if _, err := tx.Exec(ctx, `
+		UPDATE position_contributions SET size=0, closed_at=$2
+		WHERE account_id=$1 AND epoch=$3 AND closed_at IS NULL`, accountID, now, oldEpoch); err != nil {
+		return nil, err
+	}
+	if _, err := tx.Exec(ctx, `
+		UPDATE copy_signals SET status='CANCELLED_BY_RESET', reason='reset'
+		WHERE account_id=$1 AND status='PENDING'`, accountID); err != nil {
+		return nil, err
+	}
+	if !keepConfigs {
+		if _, err := tx.Exec(ctx, `
+			UPDATE copy_configs SET enabled=FALSE, deleted_at=NOW(), updated_at=NOW()
+			WHERE paper_account_id=$1 AND deleted_at IS NULL`, accountID); err != nil {
+			return nil, err
+		}
+	}
+	if !keepHistory {
+		if _, err := tx.Exec(ctx, `DELETE FROM paper_fills WHERE account_id=$1 AND epoch < $2`, accountID, newEpoch); err != nil {
+			return nil, err
+		}
+		if _, err := tx.Exec(ctx, `DELETE FROM copy_signals WHERE account_id=$1 AND epoch < $2`, accountID, newEpoch); err != nil {
+			return nil, err
+		}
+		if _, err := tx.Exec(ctx, `DELETE FROM paper_positions WHERE account_id=$1 AND epoch < $2`, accountID, newEpoch); err != nil {
+			return nil, err
+		}
+		if _, err := tx.Exec(ctx, `DELETE FROM position_contributions WHERE account_id=$1 AND epoch < $2`, accountID, newEpoch); err != nil {
+			return nil, err
+		}
+	}
+	params, _ := json.Marshal(map[string]any{
+		"keep_configs": keepConfigs, "keep_history": keepHistory, "starting_equity": req.StartingEquity,
+	})
+	snapshot, _ := json.Marshal(map[string]any{
+		"epoch_from": oldEpoch, "epoch_to": newEpoch, "equity_before": equityBefore,
+		"cash_before": a.CashBalance, "starting_balance": starting, "closed_positions": closed,
+	})
+	if _, err := tx.Exec(ctx, `
+		INSERT INTO paper_account_resets
+			(account_id, epoch_from, epoch_to, at, actor, params, snapshot, idempotency_key)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`,
+		accountID, oldEpoch, newEpoch, now, userID, params, snapshot, key); err != nil {
+		return nil, err
+	}
+	updated, err := scanAccount(tx.QueryRow(ctx, `
+		UPDATE paper_accounts
+		SET current_epoch=$2, starting_balance=$3, cash_balance=$3, reset_at=$4, updated_at=$4,
+		    peak_equity=NULL, day_start_equity=NULL, day_key=NULL,
+		    paused_by=CASE WHEN paused_by='manual' THEN 'manual' ELSE NULL END,
+		    paused_at=CASE WHEN paused_by='manual' THEN paused_at ELSE NULL END
+		WHERE id=$1
+		RETURNING `+accountColumns, accountID, newEpoch, starting, now))
+	if err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return nil, err
+	}
+	return updated, nil
+}
+
 func (r *Repository) AccountPositions(ctx context.Context, accountID uuid.UUID) ([]*PaperPosition, error) {
 	rows, err := r.pool.Query(ctx, `
 		SELECT id, coin, side, size, entry_price, leverage, margin, notional, liquidation_price,
 		       status, opened_at, closed_at, realized_pnl
 		FROM paper_positions
-		WHERE account_id=$1
+		WHERE account_id=$1 AND epoch=(SELECT current_epoch FROM paper_accounts WHERE id=$1)
 		ORDER BY opened_at DESC, id ASC`, accountID)
 	if err != nil {
 		return nil, err
@@ -365,7 +533,8 @@ func (r *Repository) AccountFills(ctx context.Context, accountID uuid.UUID, page
 	offset := (page - 1) * pageSize
 	rows, err := r.pool.Query(ctx, `
 		SELECT id, coin, side, dir, size, price, notional, fee, realized_pnl, source_wallet, source_tid, created_at
-		FROM paper_fills WHERE account_id=$1
+		FROM paper_fills
+		WHERE account_id=$1 AND epoch=(SELECT current_epoch FROM paper_accounts WHERE id=$1)
 		ORDER BY created_at DESC, id ASC
 		LIMIT $2 OFFSET $3`, accountID, pageSize, offset)
 	if err != nil {
@@ -385,7 +554,8 @@ func (r *Repository) AccountFills(ctx context.Context, accountID uuid.UUID, page
 		return nil, 0, err
 	}
 	var total int
-	if err := r.pool.QueryRow(ctx, `SELECT COUNT(*)::int FROM paper_fills WHERE account_id=$1`, accountID).Scan(&total); err != nil {
+	if err := r.pool.QueryRow(ctx, `SELECT COUNT(*)::int FROM paper_fills
+		WHERE account_id=$1 AND epoch=(SELECT current_epoch FROM paper_accounts WHERE id=$1)`, accountID).Scan(&total); err != nil {
 		return nil, 0, err
 	}
 	return out, total, nil
@@ -451,7 +621,7 @@ func (r *Repository) CreateConfig(ctx context.Context, userID uuid.UUID, req Cre
 			max_notional_usd, max_notional_per_signal, max_notional_per_position, leverage_override, enabled,
 			entry_guard, existing_positions_mode, group_window_ms)
 		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,TRUE,$12,$13,$14)
-		ON CONFLICT (user_id, venue_id, wallet_address) DO NOTHING
+		ON CONFLICT (user_id, venue_id, wallet_address) WHERE deleted_at IS NULL DO NOTHING
 		RETURNING id`, userID, req.PaperAccountID, venueID, req.WalletAddress, req.TriggerMode, req.SizingMode, req.SizingValue,
 		maxNotional, maxSignal, maxPosition, req.LeverageOverride, entryGuard, existingMode, groupWindow)
 	var id uuid.UUID
@@ -468,7 +638,7 @@ func (r *Repository) getConfigByID(ctx context.Context, id uuid.UUID) (*configRe
 	row := r.pool.QueryRow(ctx, `
 		SELECT `+configColumns+`
 		FROM copy_configs c JOIN venues v ON v.id=c.venue_id
-		WHERE c.id=$1`, id)
+		WHERE c.id=$1 AND c.deleted_at IS NULL`, id)
 	c, err := scanConfig(row)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -494,7 +664,7 @@ func (r *Repository) ListConfigs(ctx context.Context, userID uuid.UUID) ([]*conf
 	rows, err := r.pool.Query(ctx, `
 		SELECT `+configColumns+`
 		FROM copy_configs c JOIN venues v ON v.id=c.venue_id
-		WHERE c.user_id=$1
+		WHERE c.user_id=$1 AND c.deleted_at IS NULL
 		ORDER BY c.created_at DESC, c.id ASC`, userID)
 	if err != nil {
 		return nil, err
@@ -531,7 +701,7 @@ func (r *Repository) UpdateConfig(ctx context.Context, userID, configID uuid.UUI
 		       max_notional_usd=$7, max_notional_per_signal=$8, max_notional_per_position=$9,
 		       leverage_override=$10, enabled=$11, entry_guard=$12, existing_positions_mode=$13,
 		       group_window_ms=$14, updated_at=NOW()
-		WHERE id=$1 AND user_id=$2
+		WHERE id=$1 AND user_id=$2 AND deleted_at IS NULL
 		RETURNING id`, configID, userID, merged.PaperAccountID, merged.TriggerMode, merged.SizingMode, merged.SizingValue,
 		merged.MaxNotionalUSD, merged.MaxNotionalPerSignal, merged.MaxNotionalPerPosition,
 		merged.LeverageOverride, merged.Enabled, merged.EntryGuard, merged.ExistingPositionsMode, merged.GroupWindowMS)
@@ -568,7 +738,7 @@ func (r *Repository) EnabledConfigsForWallet(ctx context.Context, venueID uuid.U
 	rows, err := r.pool.Query(ctx, `
 		SELECT `+configColumns+`
 		FROM copy_configs c JOIN venues v ON v.id=c.venue_id
-		WHERE c.venue_id=$1 AND c.wallet_address=$2 AND c.enabled=TRUE
+		WHERE c.venue_id=$1 AND c.wallet_address=$2 AND c.enabled=TRUE AND c.deleted_at IS NULL
 		ORDER BY c.created_at ASC`, venueID, wallet)
 	if err != nil {
 		return nil, err
@@ -1065,6 +1235,35 @@ func (r *Repository) ExecuteSignal(ctx context.Context, signalID uuid.UUID, feeR
 		return nil, err
 	}
 	return r.finishSignal(ctx, tx, sig.ID, SignalExecuted, "", true)
+}
+
+// RejectSignal marks a pending manual signal as rejected and records the actor.
+func (r *Repository) RejectSignal(ctx context.Context, userID, signalID uuid.UUID) (*CopySignal, error) {
+	row := r.pool.QueryRow(ctx, `
+		UPDATE copy_signals s
+		SET status='SKIPPED', reason=$3, action_by=$2, action_at=NOW()
+		WHERE s.id=$1 AND s.status='PENDING'
+		  AND EXISTS (SELECT 1 FROM copy_configs c WHERE c.id=s.config_id AND c.user_id=$2)
+		RETURNING id, config_id, account_id, source_tid, coin, side, size, price, dir, status, reason, created_at, executed_at`,
+		signalID, userID, ReasonRejected)
+	sig, err := scanSignal(row)
+	if err == nil {
+		return sig, nil
+	}
+	if !errors.Is(err, pgx.ErrNoRows) {
+		return nil, err
+	}
+	return r.GetSignal(ctx, userID, signalID)
+}
+
+// RecordSignalAction audits the user who approved/executed a manual signal.
+func (r *Repository) RecordSignalAction(ctx context.Context, userID, signalID uuid.UUID) error {
+	_, err := r.pool.Exec(ctx, `
+		UPDATE copy_signals s SET action_by=$2, action_at=NOW()
+		WHERE s.id=$1
+		  AND EXISTS (SELECT 1 FROM copy_configs c WHERE c.id=s.config_id AND c.user_id=$2)`,
+		signalID, userID)
+	return err
 }
 
 func (r *Repository) finishSignal(ctx context.Context, tx pgx.Tx, signalID uuid.UUID, status, reason string, executed bool) (*CopySignal, error) {

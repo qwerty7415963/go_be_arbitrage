@@ -23,7 +23,7 @@ type mockService struct {
 	listAccountsFn  func(ctx context.Context, userID uuid.UUID, page, pageSize int) ([]*PaperAccountSummary, int, error)
 	getAccountFn    func(ctx context.Context, userID, id uuid.UUID) (*PaperAccountDetail, error)
 	updateAccountFn func(ctx context.Context, userID, id uuid.UUID, req UpdateAccountRequest) (*PaperAccountSummary, error)
-	resetAccountFn  func(ctx context.Context, userID, id uuid.UUID) (*PaperAccountSummary, error)
+	resetAccountFn  func(ctx context.Context, userID, id uuid.UUID, req ResetAccountRequest) (*PaperAccountSummary, error)
 	positionsFn     func(ctx context.Context, userID, id uuid.UUID) ([]*PaperPosition, error)
 	fillsFn         func(ctx context.Context, userID, id uuid.UUID, page, pageSize int) ([]*PaperFill, int, error)
 	getRiskFn       func(ctx context.Context, userID, id uuid.UUID) (*AccountRisk, error)
@@ -34,9 +34,12 @@ type mockService struct {
 	updateConfigFn func(ctx context.Context, userID, id uuid.UUID, req UpdateConfigRequest) (*CopyConfig, error)
 	deleteConfigFn func(ctx context.Context, userID, id uuid.UUID) error
 	configSigFn    func(ctx context.Context, userID, id uuid.UUID, status string, page, pageSize int) ([]*CopySignal, int, error)
+	watchSlotsFn   func(ctx context.Context) (*WatchSlotsReport, error)
 
 	listSignalsFn func(ctx context.Context, userID uuid.UUID, accountID *uuid.UUID, status string, page, pageSize int) ([]*CopySignal, int, error)
 	executeFn     func(ctx context.Context, userID, id uuid.UUID) (*CopySignal, error)
+	approveFn     func(ctx context.Context, userID, id uuid.UUID) (*CopySignal, error)
+	rejectFn      func(ctx context.Context, userID, id uuid.UUID) (*CopySignal, error)
 	callbackFn    func(ctx context.Context, id uuid.UUID, token string) (*CopySignal, error)
 }
 
@@ -66,9 +69,9 @@ func (m *mockService) UpdateAccount(ctx context.Context, userID, id uuid.UUID, r
 	}
 	return &PaperAccountSummary{}, nil
 }
-func (m *mockService) ResetAccount(ctx context.Context, userID, id uuid.UUID) (*PaperAccountSummary, error) {
+func (m *mockService) ResetAccount(ctx context.Context, userID, id uuid.UUID, req ResetAccountRequest) (*PaperAccountSummary, error) {
 	if m.resetAccountFn != nil {
-		return m.resetAccountFn(ctx, userID, id)
+		return m.resetAccountFn(ctx, userID, id, req)
 	}
 	return &PaperAccountSummary{}, nil
 }
@@ -126,6 +129,12 @@ func (m *mockService) ConfigSignals(ctx context.Context, userID, id uuid.UUID, s
 	}
 	return []*CopySignal{}, 0, nil
 }
+func (m *mockService) WatchSlotsReport(ctx context.Context) (*WatchSlotsReport, error) {
+	if m.watchSlotsFn != nil {
+		return m.watchSlotsFn(ctx)
+	}
+	return &WatchSlotsReport{}, nil
+}
 func (m *mockService) ListSignals(ctx context.Context, userID uuid.UUID, accountID *uuid.UUID, status string, page, pageSize int) ([]*CopySignal, int, error) {
 	if m.listSignalsFn != nil {
 		return m.listSignalsFn(ctx, userID, accountID, status, page, pageSize)
@@ -135,6 +144,18 @@ func (m *mockService) ListSignals(ctx context.Context, userID uuid.UUID, account
 func (m *mockService) ExecuteSignal(ctx context.Context, userID, id uuid.UUID) (*CopySignal, error) {
 	if m.executeFn != nil {
 		return m.executeFn(ctx, userID, id)
+	}
+	return &CopySignal{}, nil
+}
+func (m *mockService) ApproveSignal(ctx context.Context, userID, id uuid.UUID) (*CopySignal, error) {
+	if m.approveFn != nil {
+		return m.approveFn(ctx, userID, id)
+	}
+	return &CopySignal{}, nil
+}
+func (m *mockService) RejectSignal(ctx context.Context, userID, id uuid.UUID) (*CopySignal, error) {
+	if m.rejectFn != nil {
+		return m.rejectFn(ctx, userID, id)
 	}
 	return &CopySignal{}, nil
 }
@@ -291,6 +312,29 @@ func TestHandler_ExecuteSignal(t *testing.T) {
 	w := do(t, newRouter(h), "POST", "/v1/copy/signals/"+id.String()+"/execute", "")
 	if w.Code != http.StatusOK {
 		t.Fatalf("got %d %s", w.Code, w.Body.String())
+	}
+}
+
+func TestHandler_ApproveRejectSignal(t *testing.T) {
+	id := uuid.New()
+	approved := false
+	h := NewHandler(&mockService{enabled: true,
+		approveFn: func(_ context.Context, _ uuid.UUID, got uuid.UUID) (*CopySignal, error) {
+			approved = got == id
+			return &CopySignal{ID: id, Status: SignalExecuted}, nil
+		},
+		rejectFn: func(_ context.Context, _ uuid.UUID, got uuid.UUID) (*CopySignal, error) {
+			if got != id {
+				t.Fatalf("reject id=%s want %s", got, id)
+			}
+			return &CopySignal{ID: id, Status: SignalSkipped}, nil
+		},
+	})
+	if w := do(t, newRouter(h), "POST", "/v1/copy/signals/"+id.String()+"/approve", ""); w.Code != http.StatusOK || !approved {
+		t.Fatalf("approve got %d %s approved=%v", w.Code, w.Body.String(), approved)
+	}
+	if w := do(t, newRouter(h), "POST", "/v1/copy/signals/"+id.String()+"/reject", ""); w.Code != http.StatusOK {
+		t.Fatalf("reject got %d %s", w.Code, w.Body.String())
 	}
 }
 

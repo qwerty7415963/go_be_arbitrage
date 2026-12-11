@@ -196,6 +196,9 @@ var expectedSecured = []string{
 	"GET /v1/copy/configs/{id}/signals",
 	"GET /v1/copy/signals",
 	"POST /v1/copy/signals/{id}/execute",
+	"GET /v1/admin/copy/watch-slots",
+	"POST /v1/copy/signals/{id}/approve",
+	"POST /v1/copy/signals/{id}/reject",
 }
 
 // DOCS-S-02: exactly the JWT-protected endpoints are documented with

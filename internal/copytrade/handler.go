@@ -3,6 +3,7 @@ package copytrade
 import (
 	"context"
 	"errors"
+	"io"
 	"net/http"
 	"strconv"
 	"strings"
@@ -22,7 +23,7 @@ type ServiceAPI interface {
 	ListAccounts(ctx context.Context, userID uuid.UUID, page, pageSize int) ([]*PaperAccountSummary, int, error)
 	GetAccountDetail(ctx context.Context, userID, accountID uuid.UUID) (*PaperAccountDetail, error)
 	UpdateAccount(ctx context.Context, userID, accountID uuid.UUID, req UpdateAccountRequest) (*PaperAccountSummary, error)
-	ResetAccount(ctx context.Context, userID, accountID uuid.UUID) (*PaperAccountSummary, error)
+	ResetAccount(ctx context.Context, userID, accountID uuid.UUID, req ResetAccountRequest) (*PaperAccountSummary, error)
 	AccountPositions(ctx context.Context, userID, accountID uuid.UUID) ([]*PaperPosition, error)
 	AccountFills(ctx context.Context, userID, accountID uuid.UUID, page, pageSize int) ([]*PaperFill, int, error)
 	GetAccountRisk(ctx context.Context, userID, accountID uuid.UUID) (*AccountRisk, error)
@@ -33,9 +34,12 @@ type ServiceAPI interface {
 	UpdateConfig(ctx context.Context, userID, configID uuid.UUID, req UpdateConfigRequest) (*CopyConfig, error)
 	DeleteConfig(ctx context.Context, userID, configID uuid.UUID) error
 	ConfigSignals(ctx context.Context, userID, configID uuid.UUID, status string, page, pageSize int) ([]*CopySignal, int, error)
+	WatchSlotsReport(ctx context.Context) (*WatchSlotsReport, error)
 
 	ListSignals(ctx context.Context, userID uuid.UUID, accountID *uuid.UUID, status string, page, pageSize int) ([]*CopySignal, int, error)
 	ExecuteSignal(ctx context.Context, userID, signalID uuid.UUID) (*CopySignal, error)
+	ApproveSignal(ctx context.Context, userID, signalID uuid.UUID) (*CopySignal, error)
+	RejectSignal(ctx context.Context, userID, signalID uuid.UUID) (*CopySignal, error)
 	ExecuteByCallback(ctx context.Context, signalID uuid.UUID, token string) (*CopySignal, error)
 }
 
@@ -94,6 +98,16 @@ func (h *Handler) RegisterRoutes(router *gin.RouterGroup, jwtMiddleware ...gin.H
 
 	protected.GET("/signals", h.ListSignals)
 	protected.POST("/signals/:id/execute", h.ExecuteSignal)
+	protected.POST("/signals/:id/approve", h.ApproveSignal)
+	protected.POST("/signals/:id/reject", h.RejectSignal)
+}
+
+// RegisterAdminRoutes mounts admin-only copy-trade observability.
+func (h *Handler) RegisterAdminRoutes(g *gin.RouterGroup) {
+	if h == nil || h.svc == nil {
+		return
+	}
+	g.GET("/watch-slots", h.WatchSlots)
 }
 
 func (h *Handler) getUserID(c *gin.Context) (uuid.UUID, bool) {
@@ -286,7 +300,12 @@ func (h *Handler) ResetAccount(c *gin.Context) {
 	if !ok {
 		return
 	}
-	resp, err := h.svc.ResetAccount(c.Request.Context(), userID, id)
+	var req ResetAccountRequest
+	if err := c.ShouldBindJSON(&req); err != nil && !errors.Is(err, io.EOF) {
+		api.RespondError(c, domain.NewError(domain.ErrCodeValidation, "invalid request body"))
+		return
+	}
+	resp, err := h.svc.ResetAccount(c.Request.Context(), userID, id, req)
 	if err != nil {
 		api.RespondError(c, appErr(err))
 		return
@@ -607,6 +626,75 @@ func (h *Handler) ExecuteSignal(c *gin.Context) {
 		return
 	}
 	api.RespondSuccess(c, sig)
+}
+
+// ApproveSignal godoc
+// @Summary      Approve a manual signal
+// @Description  Re-evaluates and executes a PENDING manual signal, recording the actor. Requires JWT.
+// @Tags         copy-trade
+// @Produce      json
+// @Security     BearerAuth
+// @Param        id  path  string  true  "Signal ID"
+// @Success      200  {object}  api.Response{data=CopySignal}
+// @Router       /v1/copy/signals/{id}/approve [post]
+func (h *Handler) ApproveSignal(c *gin.Context) {
+	userID, ok := h.getUserID(c)
+	if !ok {
+		return
+	}
+	id, ok := pathUUID(c, "id")
+	if !ok {
+		return
+	}
+	sig, err := h.svc.ApproveSignal(c.Request.Context(), userID, id)
+	if err != nil {
+		api.RespondError(c, appErr(err))
+		return
+	}
+	api.RespondSuccess(c, sig)
+}
+
+// RejectSignal godoc
+// @Summary      Reject a manual signal
+// @Description  Dismisses a PENDING signal and records the actor. Requires JWT.
+// @Tags         copy-trade
+// @Produce      json
+// @Security     BearerAuth
+// @Param        id  path  string  true  "Signal ID"
+// @Success      200  {object}  api.Response{data=CopySignal}
+// @Router       /v1/copy/signals/{id}/reject [post]
+func (h *Handler) RejectSignal(c *gin.Context) {
+	userID, ok := h.getUserID(c)
+	if !ok {
+		return
+	}
+	id, ok := pathUUID(c, "id")
+	if !ok {
+		return
+	}
+	sig, err := h.svc.RejectSignal(c.Request.Context(), userID, id)
+	if err != nil {
+		api.RespondError(c, appErr(err))
+		return
+	}
+	api.RespondSuccess(c, sig)
+}
+
+// WatchSlots godoc
+// @Summary      Copy watch-slot usage
+// @Description  Used/total persistent, viewer and reserve slots for admin. Requires JWT + admin role.
+// @Tags         admin-copy
+// @Produce      json
+// @Security     BearerAuth
+// @Success      200  {object}  api.Response{data=WatchSlotsReport}
+// @Router       /v1/admin/copy/watch-slots [get]
+func (h *Handler) WatchSlots(c *gin.Context) {
+	report, err := h.svc.WatchSlotsReport(c.Request.Context())
+	if err != nil {
+		api.RespondError(c, appErr(err))
+		return
+	}
+	api.RespondSuccess(c, report)
 }
 
 // TelegramCallback godoc

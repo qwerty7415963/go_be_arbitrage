@@ -262,8 +262,23 @@ func (s *Service) UpdateAccount(ctx context.Context, userID, accountID uuid.UUID
 	return s.accountSummary(ctx, a, positions), nil
 }
 
-func (s *Service) ResetAccount(ctx context.Context, userID, accountID uuid.UUID) (*PaperAccountSummary, error) {
-	a, err := s.repo.ResetAccount(ctx, userID, accountID)
+func (s *Service) ResetAccount(ctx context.Context, userID, accountID uuid.UUID, req ResetAccountRequest) (*PaperAccountSummary, error) {
+	if err := req.Validate(); err != nil {
+		return nil, err
+	}
+	current, err := s.repo.GetAccount(ctx, userID, accountID)
+	if err != nil {
+		return nil, err
+	}
+	if req.KeepHistory != nil && !*req.KeepHistory && strings.TrimSpace(req.ConfirmName) != current.Name {
+		return nil, domain.NewError(domain.ErrCodeValidation, "confirm_name must match the account name")
+	}
+	var a *accountRecord
+	if current.CurrentEpoch >= 2 {
+		a, err = s.repo.ResetAccountV2(ctx, userID, accountID, req, s.marks)
+	} else {
+		a, err = s.repo.ResetAccount(ctx, userID, accountID)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -330,6 +345,10 @@ func (s *Service) CreateConfig(ctx context.Context, userID uuid.UUID, req Create
 	if err != nil {
 		return nil, err
 	}
+	if err := s.repo.ReservePersistentSlot(ctx, c.WalletAddress); err != nil {
+		_ = s.repo.DeleteConfig(ctx, userID, c.ID)
+		return nil, err
+	}
 	return s.configDTO(c), nil
 }
 
@@ -393,15 +412,37 @@ func (s *Service) UpdateConfig(ctx context.Context, userID, configID uuid.UUID, 
 	if err := validateSizingValue(merged.SizingMode, merged.SizingValue); err != nil {
 		return nil, err
 	}
+	if !cur.Enabled && merged.Enabled {
+		if err := s.repo.ReservePersistentSlot(ctx, cur.WalletAddress); err != nil {
+			return nil, err
+		}
+	}
 	updated, err := s.repo.UpdateConfig(ctx, userID, configID, &merged)
 	if err != nil {
 		return nil, err
 	}
+	if err := s.repo.ReconcileWalletSlots(ctx, cur.WalletAddress); err != nil {
+		slog.Warn("copytrade: slot reconcile failed", "wallet", cur.WalletAddress, "err", err)
+	}
 	return s.configDTO(updated), nil
 }
 
+func (s *Service) WatchSlotsReport(ctx context.Context) (*WatchSlotsReport, error) {
+	return s.repo.WatchSlotsReport(ctx)
+}
+
 func (s *Service) DeleteConfig(ctx context.Context, userID, configID uuid.UUID) error {
-	return s.repo.DeleteConfig(ctx, userID, configID)
+	cfg, err := s.repo.GetConfig(ctx, userID, configID)
+	if err != nil {
+		return err
+	}
+	if err := s.repo.DeleteConfig(ctx, userID, configID); err != nil {
+		return err
+	}
+	if err := s.repo.ReconcileWalletSlots(ctx, cfg.WalletAddress); err != nil {
+		slog.Warn("copytrade: slot reconcile failed", "wallet", cfg.WalletAddress, "err", err)
+	}
+	return nil
 }
 
 func (s *Service) ConfigSignals(ctx context.Context, userID, configID uuid.UUID, status string, page, pageSize int) ([]*CopySignal, int, error) {
@@ -427,7 +468,28 @@ func (s *Service) ExecuteSignal(ctx context.Context, userID, signalID uuid.UUID)
 	if sig.Status != SignalPending {
 		return sig, nil
 	}
-	return s.repo.ExecuteSignal(ctx, signalID, s.feeRate, s.mmr, s.marks)
+	sig, err = s.repo.ExecuteSignal(ctx, signalID, s.feeRate, s.mmr, s.marks)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.repo.RecordSignalAction(ctx, userID, signalID); err != nil {
+		slog.Warn("copytrade: signal audit failed", "signal_id", signalID, "err", err)
+	}
+	return sig, nil
+}
+
+// ApproveSignal is the explicit manual-queue approval (same engine path as
+// ExecuteSignal, with the actor recorded).
+func (s *Service) ApproveSignal(ctx context.Context, userID, signalID uuid.UUID) (*CopySignal, error) {
+	return s.ExecuteSignal(ctx, userID, signalID)
+}
+
+// RejectSignal dismisses a pending manual signal and records the actor.
+func (s *Service) RejectSignal(ctx context.Context, userID, signalID uuid.UUID) (*CopySignal, error) {
+	if _, err := s.repo.GetSignal(ctx, userID, signalID); err != nil {
+		return nil, err
+	}
+	return s.repo.RejectSignal(ctx, userID, signalID)
 }
 
 // ExecuteByCallback is the HMAC-authenticated Telegram path.

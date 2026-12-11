@@ -148,6 +148,7 @@ const (
 
 	// COPY -- Copy trading (paper)
 	ErrCodeCopyWalletNotFollowed ErrorCode = "COPY-001"
+	ErrCodeCopyCapacityReached   ErrorCode = "COPY-002"
 
 	// COMMON — Cross-cutting (901-999)
 	ErrCodeInternal         ErrorCode = "COMMON-901"
@@ -340,6 +341,7 @@ var errorStatusMap = map[ErrorCode]int{
 
 	ErrCodeTelegramWalletCap:     http.StatusConflict,
 	ErrCodeCopyWalletNotFollowed: http.StatusUnprocessableEntity,
+	ErrCodeCopyCapacityReached:   http.StatusConflict,
 
 	ErrCodeInternal:         http.StatusInternalServerError,
 	ErrCodeValidation:       http.StatusBadRequest,
