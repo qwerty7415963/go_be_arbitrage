@@ -2374,3 +2374,28 @@ insufficient margin ? SKIPPED; reset restores balance.
 | CT-CFG-03 | Repository.UpdateConfig | move to another user's account | AUTH-005 forbidden |
 | CT-CFG-04 | Repository.UpdateConfig | missing target account | COMMON-903 |
 | CT-CFG-05 | Service.UpdateConfig | PATCH paper_account_id | merged and persisted |
+
+### 20.7 Copy-trade v2 engine (2026-12-11)
+
+| Case | Function | Scenario | Expected |
+|------|----------|----------|----------|
+| CT-V2-U-01 | CheckEntryGuard | strict LONG/SHORT equal/worse; off | pass at equal; `PRICE_WORSE_THAN_TRADER` when worse; off always passes |
+| CT-V2-U-02 | OpenFillPrice / CloseFillPrice | strict, guard off, close | trader VWAP; mark ��5 bps adverse |
+| CT-V2-U-03 | PlanProportionalClose | ratio, full close, dust, missing baseline, step | proportional, full, DUST_BELOW_STEP, NO_POSITION_BASELINE, floor |
+| CT-V2-U-04 | groupFlushDeadline | tail, extension, max wait, late fill | debounce extends to 1000ms cap |
+| CT-V2-U-05 | evaluateOpenRisk | pause, daily loss/new day, drawdown, exposure/coin/positions, equal boundary | first failing reason; daily auto-resumes next UTC day; equal allowed |
+| CT-V2-U-06 | UpdateRiskRequest.Validate | negative limits / bad paused_by | validation error |
+| CT-V2-I-01 | CreateGroupedSignal | two fills same oid | size=sum, price=VWAP, 2 component fills, group_seq 0 |
+| CT-V2-I-02 | CreateGroupedSignal | late fill / duplicate fill | group_seq 1; duplicate ignored |
+| CT-V2-I-03 | Service.OnFillIntent | two fills same oid within 250ms | one signal with grouped size/price |
+| CT-V2-I-04 | ExecuteSignalV2 | risk exposure limit | SKIPPED RISK_EXPOSURE, no position, day/peak persisted |
+| CT-V2-I-05 | ResetAccountV2 | reset with open position | epoch+1, reset_close old epoch, reset ledger row, manual pause kept, peak cleared, idempotent |
+| CT-V2-I-06 | RejectSignal | pending manual signal | SKIPPED `rejected`, action_by/action_at persisted, idempotent |
+| CT-V2-I-07 | Service.CreateConfig | persistent slots full | COPY-002 409, config insert rolled back |
+| CT-V2-I-08 | ResetAccountV2 | keep_history=false | old epoch fills/signals/positions/contributions deleted |
+| CT-V2-I-09 | ResetAccountV2 | keep_configs=false | configs soft-deleted and hidden from list/create |
+| CT-V2-I-10 | ExecuteSignalV2 | second grouped signal same source_oid exceeds FIXED budget | SKIPPED ORDER_BUDGET_EXHAUSTED |
+| CT-V2-I-11 | SignalFills | grouped signal page | component fills attached to GET signals |
+| CT-V2-I-12 | FeeSchedule | GET/PATCH account fees | defaults 5/2; patch validated 0..1000; v2 feeRate uses row |
+| CT-V2-I-13 | AccountHistory | after reset | reset epoch + current epoch, equity_before retained, realized/fees/fills totals |
+| CT-V2-I-14 | ClosePaperPosition | manual full close | position CLOSED, trade fill, contributions closed, cash moved once |

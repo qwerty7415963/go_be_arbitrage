@@ -181,6 +181,10 @@ func TestRepo_CreateGroupedSignal_VWAPAndGroupSeq(t *testing.T) {
 	if components != 2 {
 		t.Fatalf("components=%d want 2", components)
 	}
+	bySignal, err := repo.SignalFills(ctx, []uuid.UUID{sig.ID})
+	if err != nil || len(bySignal[sig.ID]) != 2 {
+		t.Fatalf("signal fills: %v count=%d", err, len(bySignal[sig.ID]))
+	}
 
 	late := []FillIntent{{Wallet: s.wallet, Coin: "BTC", Side: "BUY", Dir: "open", Size: 2, Price: 120, Tid: 103, Oid: 9001, StartPosition: 10}}
 	sig2, created, err := repo.CreateGroupedSignal(ctx, cfg, s.wallet, "BTC", "BUY", DirOpen, 9001, late)
@@ -236,6 +240,45 @@ func TestService_OnFillIntent_GroupsOrderFills(t *testing.T) {
 	}
 	if math.Abs(size-2) > 1e-9 || math.Abs(price-101) > 1e-9 {
 		t.Fatalf("grouped size/price=%v/%v want 2/101", size, price)
+	}
+}
+
+func TestRepo_ExecuteSignalV2_OrderBudget(t *testing.T) {
+	pool := testPool(t)
+	s := seedBase(t, pool)
+	repo := NewRepository(pool)
+	ctx := context.Background()
+	acct := s.account(t, repo)
+	cfg := s.config(t, repo, acct, TriggerAuto)
+	if _, err := pool.Exec(ctx, `UPDATE paper_accounts SET current_epoch=2 WHERE id=$1`, acct.ID); err != nil {
+		t.Fatal(err)
+	}
+	store := NewMarkStore(nil, uuid.Nil, fakeMids{m: map[string]string{"BTC": "90000"}})
+	if err := store.Refresh(ctx); err != nil {
+		t.Fatal(err)
+	}
+	oid := int64(7001)
+	first, _, err := repo.CreateGroupedSignal(ctx, cfg, s.wallet, "BTC", "BUY", DirOpen, oid,
+		[]FillIntent{{Wallet: s.wallet, Coin: "BTC", Side: "BUY", Dir: "open", Size: 0.001,
+			Price: 90000, Tid: 601, Oid: oid, StartPosition: 0}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := repo.ExecuteSignal(ctx, first.ID, 0.0005, 0.005, store); err != nil || got.Status != SignalExecuted {
+		t.Fatalf("first: status=%v err=%v", got, err)
+	}
+	second, _, err := repo.CreateGroupedSignal(ctx, cfg, s.wallet, "BTC", "BUY", DirOpen, oid,
+		[]FillIntent{{Wallet: s.wallet, Coin: "BTC", Side: "BUY", Dir: "open", Size: 0.001,
+			Price: 90000, Tid: 602, Oid: oid, StartPosition: 0}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := repo.ExecuteSignal(ctx, second.ID, 0.0005, 0.005, store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Status != SignalSkipped || got.Reason == nil || *got.Reason != ReasonOrderBudget {
+		t.Fatalf("second status=%s reason=%v want SKIPPED/%s", got.Status, got.Reason, ReasonOrderBudget)
 	}
 }
 
@@ -313,7 +356,7 @@ func TestService_CreateConfig_CapacityReached(t *testing.T) {
 		t.Fatalf("want COPY_CAPACITY_REACHED, got %v", err)
 	}
 	var n int
-	if err := pool.QueryRow(ctx, `SELECT COUNT(*)::int FROM copy_configs WHERE user_id=$1`, s.userID).Scan(&n); err != nil {
+	if err := pool.QueryRow(ctx, `SELECT COUNT(*)::int FROM copy_configs WHERE user_id=$1 AND deleted_at IS NULL`, s.userID).Scan(&n); err != nil {
 		t.Fatal(err)
 	}
 	if n != 0 {
@@ -372,6 +415,63 @@ func TestRepo_ExecuteSignal_ConcurrentDoubleCopy(t *testing.T) {
 	// One open of 100 notional at 0.05% => 0.05 fee. Cash = 1000 - 0.05.
 	if diff := cash - (1000 - 100*DefaultFeeRate); diff > 1e-6 || diff < -1e-6 {
 		t.Fatalf("cash=%v want ~999.95", cash)
+	}
+}
+
+func TestRepo_ClosePaperPosition_ManualClose(t *testing.T) {
+	pool := testPool(t)
+	s := seedBase(t, pool)
+	repo := NewRepository(pool)
+	ctx := context.Background()
+	acct := s.account(t, repo)
+	cfg := s.config(t, repo, acct, TriggerAuto)
+	if _, err := pool.Exec(ctx, `UPDATE paper_accounts SET current_epoch=2 WHERE id=$1`, acct.ID); err != nil {
+		t.Fatal(err)
+	}
+	store := NewMarkStore(nil, uuid.Nil, fakeMids{m: map[string]string{"BTC": "90000"}})
+	if err := store.Refresh(ctx); err != nil {
+		t.Fatal(err)
+	}
+	in := FillIntent{Wallet: s.wallet, Coin: "BTC", Side: "BUY", Dir: "Open Long",
+		Size: 0.002, Price: 90000, Tid: time.Now().UnixNano()}
+	sig, _, err := repo.CreateSignalIfAbsent(ctx, cfg, in, DirOpen)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := repo.ExecuteSignal(ctx, sig.ID, 0.0005, 0.005, store); err != nil {
+		t.Fatal(err)
+	}
+	var posID uuid.UUID
+	if err := pool.QueryRow(ctx, `SELECT id FROM paper_positions WHERE account_id=$1 AND status='OPEN'`, acct.ID).Scan(&posID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := repo.ClosePaperPosition(ctx, s.userID, acct.ID, posID, nil, store); err != nil {
+		t.Fatal(err)
+	}
+	var status string
+	if err := pool.QueryRow(ctx, `SELECT status FROM paper_positions WHERE id=$1`, posID).Scan(&status); err != nil {
+		t.Fatal(err)
+	}
+	if status != PositionClosed {
+		t.Fatalf("status=%s want CLOSED", status)
+	}
+	var closeFills int
+	if err := pool.QueryRow(ctx, `
+		SELECT COUNT(*)::int FROM paper_fills
+		WHERE account_id=$1 AND epoch=2 AND dir='close' AND kind='trade'`, acct.ID).Scan(&closeFills); err != nil {
+		t.Fatal(err)
+	}
+	if closeFills != 1 {
+		t.Fatalf("close fills=%d want 1", closeFills)
+	}
+	var openContribs int
+	if err := pool.QueryRow(ctx, `
+		SELECT COUNT(*)::int FROM position_contributions
+		WHERE account_id=$1 AND epoch=2 AND closed_at IS NULL`, acct.ID).Scan(&openContribs); err != nil {
+		t.Fatal(err)
+	}
+	if openContribs != 0 {
+		t.Fatalf("open contributions=%d want 0", openContribs)
 	}
 }
 
@@ -504,6 +604,16 @@ func TestRepo_ResetAccountV2_EpochAndLedger(t *testing.T) {
 	}
 	if again.CurrentEpoch != 3 {
 		t.Fatalf("idempotent reset advanced epoch to %d", again.CurrentEpoch)
+	}
+	history, err := repo.AccountHistory(ctx, acct.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(history) != 2 || history[0].Epoch != 2 || !history[1].IsCurrent || history[1].Epoch != 3 {
+		t.Fatalf("history=%+v", history)
+	}
+	if history[0].EquityBefore == nil {
+		t.Fatal("older epoch must keep equity_before")
 	}
 }
 

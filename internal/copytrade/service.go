@@ -214,6 +214,17 @@ func (s *Service) UpdateAccountRisk(ctx context.Context, userID, accountID uuid.
 	return &risk, nil
 }
 
+func (s *Service) GetFeeSchedule(ctx context.Context, userID, accountID uuid.UUID) (*FeeSchedule, error) {
+	return s.repo.GetFeeSchedule(ctx, userID, accountID)
+}
+
+func (s *Service) UpdateFeeSchedule(ctx context.Context, userID, accountID uuid.UUID, req UpdateFeeScheduleRequest) (*FeeSchedule, error) {
+	if err := req.Validate(); err != nil {
+		return nil, err
+	}
+	return s.repo.UpdateFeeSchedule(ctx, userID, accountID, req)
+}
+
 func (s *Service) ListAccounts(ctx context.Context, userID uuid.UUID, page, pageSize int) ([]*PaperAccountSummary, int, error) {
 	page, pageSize = normalizePaging(page, pageSize)
 	recs, total, err := s.repo.ListAccounts(ctx, userID, page, pageSize)
@@ -427,6 +438,23 @@ func (s *Service) UpdateConfig(ctx context.Context, userID, configID uuid.UUID, 
 	return s.configDTO(updated), nil
 }
 
+func (s *Service) ClosePosition(ctx context.Context, userID, accountID, positionID uuid.UUID, req ClosePositionRequest) (*PaperPosition, error) {
+	if err := req.Validate(); err != nil {
+		return nil, err
+	}
+	if _, err := s.repo.GetAccount(ctx, userID, accountID); err != nil {
+		return nil, err
+	}
+	return s.repo.ClosePaperPosition(ctx, userID, accountID, positionID, req.Size, s.marks)
+}
+
+func (s *Service) AccountHistory(ctx context.Context, userID, accountID uuid.UUID) ([]*AccountEpochSummary, error) {
+	if _, err := s.repo.GetAccount(ctx, userID, accountID); err != nil {
+		return nil, err
+	}
+	return s.repo.AccountHistory(ctx, accountID)
+}
+
 func (s *Service) WatchSlotsReport(ctx context.Context) (*WatchSlotsReport, error) {
 	return s.repo.WatchSlotsReport(ctx)
 }
@@ -447,7 +475,31 @@ func (s *Service) DeleteConfig(ctx context.Context, userID, configID uuid.UUID) 
 
 func (s *Service) ConfigSignals(ctx context.Context, userID, configID uuid.UUID, status string, page, pageSize int) ([]*CopySignal, int, error) {
 	page, pageSize = normalizePaging(page, pageSize)
-	return s.repo.ConfigSignals(ctx, userID, configID, status, page, pageSize)
+	signals, total, err := s.repo.ConfigSignals(ctx, userID, configID, status, page, pageSize)
+	if err != nil {
+		return nil, 0, err
+	}
+	if err := s.attachSignalFills(ctx, signals); err != nil {
+		return nil, 0, err
+	}
+	return signals, total, nil
+}
+
+func (s *Service) attachSignalFills(ctx context.Context, signals []*CopySignal) error {
+	ids := make([]uuid.UUID, 0, len(signals))
+	for _, sig := range signals {
+		ids = append(ids, sig.ID)
+	}
+	fills, err := s.repo.SignalFills(ctx, ids)
+	if err != nil {
+		return err
+	}
+	for _, sig := range signals {
+		if rows := fills[sig.ID]; len(rows) > 0 {
+			sig.Fills = rows
+		}
+	}
+	return nil
 }
 
 // ---------------------------------------------------------------------------
@@ -456,7 +508,14 @@ func (s *Service) ConfigSignals(ctx context.Context, userID, configID uuid.UUID,
 
 func (s *Service) ListSignals(ctx context.Context, userID uuid.UUID, accountID *uuid.UUID, status string, page, pageSize int) ([]*CopySignal, int, error) {
 	page, pageSize = normalizePaging(page, pageSize)
-	return s.repo.ListSignals(ctx, userID, accountID, status, page, pageSize)
+	signals, total, err := s.repo.ListSignals(ctx, userID, accountID, status, page, pageSize)
+	if err != nil {
+		return nil, 0, err
+	}
+	if err := s.attachSignalFills(ctx, signals); err != nil {
+		return nil, 0, err
+	}
+	return signals, total, nil
 }
 
 // ExecuteSignal is the JWT-authenticated manual execute path.

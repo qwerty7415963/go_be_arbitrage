@@ -1,6 +1,7 @@
 package copytrade
 
 import (
+	"math"
 	"strings"
 	"time"
 
@@ -126,6 +127,37 @@ type UpdateRiskRequest struct {
 	PausedBy           *string  `json:"paused_by"`
 }
 
+// ClosePositionRequest is POST /v1/copy/accounts/:id/positions/:positionId/close.
+type ClosePositionRequest struct {
+	Size *float64 `json:"size"`
+}
+
+// AccountEpochSummary is one row of GET /v1/copy/accounts/:id/history.
+type AccountEpochSummary struct {
+	Epoch           int        `json:"epoch"`
+	StartedAt       *time.Time `json:"started_at"`
+	EndedAt         *time.Time `json:"ended_at"`
+	ResetAt         *time.Time `json:"reset_at"`
+	StartingBalance *float64   `json:"starting_balance"`
+	EquityBefore    *float64   `json:"equity_before"`
+	RealizedPnL     float64    `json:"realized_pnl"`
+	Fees            float64    `json:"fees"`
+	Fills           int        `json:"fills"`
+	IsCurrent       bool       `json:"is_current"`
+}
+
+// FeeSchedule is the account-scoped copy taker/maker fee (N10).
+type FeeSchedule struct {
+	TakerBps int `json:"taker_bps"`
+	MakerBps int `json:"maker_bps"`
+}
+
+// UpdateFeeScheduleRequest is PATCH /v1/copy/accounts/:id/fees.
+type UpdateFeeScheduleRequest struct {
+	TakerBps *int `json:"taker_bps"`
+	MakerBps *int `json:"maker_bps"`
+}
+
 // PaperAccountDetail embeds the summary plus the open/closed positions.
 type PaperAccountDetail struct {
 	PaperAccountSummary
@@ -199,19 +231,30 @@ const (
 
 // CopySignal is one copy attempt and doubles as the activity feed (contract §8).
 type CopySignal struct {
-	ID         uuid.UUID  `json:"id"`
-	ConfigID   uuid.UUID  `json:"config_id"`
-	AccountID  uuid.UUID  `json:"account_id"`
-	SourceTid  int64      `json:"source_tid"`
-	Coin       string     `json:"coin"`
-	Side       string     `json:"side"`
-	Size       float64    `json:"size"`
-	Price      float64    `json:"price"`
-	Dir        string     `json:"dir"`
-	Status     string     `json:"status"`
-	Reason     *string    `json:"reason"`
-	CreatedAt  time.Time  `json:"created_at"`
-	ExecutedAt *time.Time `json:"executed_at"`
+	ID         uuid.UUID    `json:"id"`
+	ConfigID   uuid.UUID    `json:"config_id"`
+	AccountID  uuid.UUID    `json:"account_id"`
+	SourceTid  int64        `json:"source_tid"`
+	Coin       string       `json:"coin"`
+	Side       string       `json:"side"`
+	Size       float64      `json:"size"`
+	Price      float64      `json:"price"`
+	Dir        string       `json:"dir"`
+	Status     string       `json:"status"`
+	Reason     *string      `json:"reason"`
+	CreatedAt  time.Time    `json:"created_at"`
+	ExecutedAt *time.Time   `json:"executed_at"`
+	Fills      []SignalFill `json:"fills,omitempty"`
+}
+
+// SignalFill is one component fill of a D9 grouped signal.
+type SignalFill struct {
+	TID   int64     `json:"tid"`
+	Coin  string    `json:"coin"`
+	Side  string    `json:"side"`
+	Size  float64   `json:"size"`
+	Price float64   `json:"price"`
+	At    time.Time `json:"created_at"`
 }
 
 // CreateAccountRequest is POST /v1/copy/accounts.
@@ -367,6 +410,23 @@ func (r CreateConfigRequest) Validate() error {
 
 func validGroupWindow(ms int) bool {
 	return ms == 0 || ms == 250 || ms == 500 || ms == 1000
+}
+
+func (r ClosePositionRequest) Validate() error {
+	if r.Size != nil && (*r.Size <= 0 || math.IsNaN(*r.Size) || math.IsInf(*r.Size, 0)) {
+		return domain.NewError(domain.ErrCodeValidation, "size must be > 0")
+	}
+	return nil
+}
+
+func (r UpdateFeeScheduleRequest) Validate() error {
+	if r.TakerBps != nil && (*r.TakerBps < 0 || *r.TakerBps > 1000) {
+		return domain.NewError(domain.ErrCodeValidation, "taker_bps must be in [0,1000]")
+	}
+	if r.MakerBps != nil && (*r.MakerBps < 0 || *r.MakerBps > 1000) {
+		return domain.NewError(domain.ErrCodeValidation, "maker_bps must be in [0,1000]")
+	}
+	return nil
 }
 
 func (r ResetAccountRequest) Validate() error {

@@ -34,6 +34,31 @@ func maxSignalCap(cfg *configRecord) float64 {
 	return cfg.MaxNotionalUSD
 }
 
+// orderBudgetLimit is the per-(config, source order) copied notional budget.
+// RATIO sizing is exempt (contract D4 / section 5.4).
+func orderBudgetLimit(cfg *configRecord, equity float64) float64 {
+	switch cfg.SizingMode {
+	case SizingFixed:
+		return cfg.SizingValue
+	case SizingPctEquity:
+		return equity * cfg.SizingValue / 100
+	default:
+		return 0
+	}
+}
+
+func orderBudgetUsed(ctx context.Context, tx pgx.Tx, accountID uuid.UUID, epoch int, configID uuid.UUID, oid int64) (float64, error) {
+	var used float64
+	err := tx.QueryRow(ctx, `
+		SELECT COALESCE(SUM(f.notional), 0)
+		FROM paper_fills f
+		JOIN copy_signals s ON s.id=f.signal_id
+		WHERE f.account_id=$1 AND f.epoch=$2 AND f.dir='open' AND f.kind='trade'
+		  AND s.config_id=$3 AND s.source_oid=$4`,
+		accountID, epoch, configID, oid).Scan(&used)
+	return used, err
+}
+
 func feeRateFor(ctx context.Context, tx pgx.Tx, accountID uuid.UUID) float64 {
 	bps := 5
 	_ = tx.QueryRow(ctx, `SELECT taker_bps FROM fee_schedule WHERE account_id=$1`, accountID).Scan(&bps)
@@ -201,6 +226,22 @@ func executeSignalV2(ctx context.Context, r *Repository, tx pgx.Tx, sig *CopySig
 		}
 		if cfg.MaxNotionalPerPosition > 0 && posNotional+notional > cfg.MaxNotionalPerPosition+epsilon {
 			return r.finishSignal(ctx, tx, sig.ID, SignalSkipped, ReasonRiskMaxPositionNtl, false)
+		}
+		var sourceOid *int64
+		if err := tx.QueryRow(ctx, `SELECT source_oid FROM copy_signals WHERE id=$1`, sig.ID).Scan(&sourceOid); err != nil {
+			return nil, err
+		}
+		if sourceOid != nil {
+			budget := orderBudgetLimit(cfg, equity)
+			if budget > 0 {
+				used, err := orderBudgetUsed(ctx, tx, acct.ID, epoch, cfg.ID, *sourceOid)
+				if err != nil {
+					return nil, err
+				}
+				if used+notional > budget+epsilon {
+					return r.finishSignal(ctx, tx, sig.ID, SignalSkipped, ReasonOrderBudget, false)
+				}
+			}
 		}
 		margin := Margin(notional, leverage)
 		if margin > FreeMargin(equity, positions)+epsilon {

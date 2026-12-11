@@ -25,9 +25,13 @@ type ServiceAPI interface {
 	UpdateAccount(ctx context.Context, userID, accountID uuid.UUID, req UpdateAccountRequest) (*PaperAccountSummary, error)
 	ResetAccount(ctx context.Context, userID, accountID uuid.UUID, req ResetAccountRequest) (*PaperAccountSummary, error)
 	AccountPositions(ctx context.Context, userID, accountID uuid.UUID) ([]*PaperPosition, error)
+	ClosePosition(ctx context.Context, userID, accountID, positionID uuid.UUID, req ClosePositionRequest) (*PaperPosition, error)
 	AccountFills(ctx context.Context, userID, accountID uuid.UUID, page, pageSize int) ([]*PaperFill, int, error)
+	AccountHistory(ctx context.Context, userID, accountID uuid.UUID) ([]*AccountEpochSummary, error)
 	GetAccountRisk(ctx context.Context, userID, accountID uuid.UUID) (*AccountRisk, error)
 	UpdateAccountRisk(ctx context.Context, userID, accountID uuid.UUID, req UpdateRiskRequest) (*AccountRisk, error)
+	GetFeeSchedule(ctx context.Context, userID, accountID uuid.UUID) (*FeeSchedule, error)
+	UpdateFeeSchedule(ctx context.Context, userID, accountID uuid.UUID, req UpdateFeeScheduleRequest) (*FeeSchedule, error)
 
 	ListConfigs(ctx context.Context, userID uuid.UUID) ([]*CopyConfig, error)
 	CreateConfig(ctx context.Context, userID uuid.UUID, req CreateConfigRequest) (*CopyConfig, error)
@@ -86,9 +90,13 @@ func (h *Handler) RegisterRoutes(router *gin.RouterGroup, jwtMiddleware ...gin.H
 	protected.PATCH("/accounts/:id", h.UpdateAccount)
 	protected.POST("/accounts/:id/reset", h.ResetAccount)
 	protected.GET("/accounts/:id/positions", h.AccountPositions)
+	protected.POST("/accounts/:id/positions/:positionId/close", h.ClosePosition)
 	protected.GET("/accounts/:id/fills", h.AccountFills)
+	protected.GET("/accounts/:id/history", h.AccountHistory)
 	protected.GET("/accounts/:id/risk", h.GetAccountRisk)
 	protected.PATCH("/accounts/:id/risk", h.UpdateAccountRisk)
+	protected.GET("/accounts/:id/fees", h.GetFeeSchedule)
+	protected.PATCH("/accounts/:id/fees", h.UpdateFeeSchedule)
 
 	protected.GET("/configs", h.ListConfigs)
 	protected.POST("/configs", h.CreateConfig)
@@ -284,11 +292,13 @@ func (h *Handler) UpdateAccount(c *gin.Context) {
 
 // ResetAccount godoc
 // @Summary      Reset a paper account
-// @Description  Restores the starting balance and archives open positions/fills. Requires JWT.
+// @Description  Closes open positions at mark into the old epoch, advances the epoch and resets capital. Optional body: idempotency_key, keep_configs, keep_history, starting_equity, confirm_name. Requires JWT.
 // @Tags         copy-trade
+// @Accept       json
 // @Produce      json
 // @Security     BearerAuth
-// @Param        id  path  string  true  "Account ID"
+// @Param        id       path  string              true   "Account ID"
+// @Param        request  body  ResetAccountRequest  false  "Reset options"
 // @Success      200  {object}  api.Response{data=PaperAccountSummary}
 // @Router       /v1/copy/accounts/{id}/reset [post]
 func (h *Handler) ResetAccount(c *gin.Context) {
@@ -339,6 +349,44 @@ func (h *Handler) AccountPositions(c *gin.Context) {
 	c.JSON(http.StatusOK, api.Response{Success: true, Data: gin.H{"positions": positions}})
 }
 
+// ClosePosition godoc
+// @Summary      Manually close a paper position
+// @Description  Closes or reduces an OPEN position at the adverse mark with taker fee. Requires JWT.
+// @Tags         copy-trade
+// @Accept       json
+// @Produce      json
+// @Security     BearerAuth
+// @Param        id          path  string                true   "Account ID"
+// @Param        positionId  path  string                true   "Position ID"
+// @Param        request     body  ClosePositionRequest  false  "Optional size (full close when absent)"
+// @Success      200  {object}  api.Response{data=PaperPosition}
+// @Router       /v1/copy/accounts/{id}/positions/{positionId}/close [post]
+func (h *Handler) ClosePosition(c *gin.Context) {
+	userID, ok := h.getUserID(c)
+	if !ok {
+		return
+	}
+	accountID, ok := pathUUID(c, "id")
+	if !ok {
+		return
+	}
+	positionID, ok := pathUUID(c, "positionId")
+	if !ok {
+		return
+	}
+	var req ClosePositionRequest
+	if err := c.ShouldBindJSON(&req); err != nil && !errors.Is(err, io.EOF) {
+		api.RespondError(c, domain.NewError(domain.ErrCodeValidation, "invalid request body"))
+		return
+	}
+	position, err := h.svc.ClosePosition(c.Request.Context(), userID, accountID, positionID, req)
+	if err != nil {
+		api.RespondError(c, appErr(err))
+		return
+	}
+	api.RespondSuccess(c, position)
+}
+
 // AccountFills godoc
 // @Summary      List account fills
 // @Description  Paginated paper fills for one account, newest first. Requires JWT.
@@ -366,6 +414,32 @@ func (h *Handler) AccountFills(c *gin.Context) {
 		return
 	}
 	api.RespondList(c, gin.H{"fills": fills}, listMeta(page, pageSize, total))
+}
+
+// AccountHistory godoc
+// @Summary      Account epoch history
+// @Description  Reset epochs plus the current epoch with ledger totals. Requires JWT.
+// @Tags         copy-trade
+// @Produce      json
+// @Security     BearerAuth
+// @Param        id  path  string  true  "Account ID"
+// @Success      200  {object}  api.Response{data=object}
+// @Router       /v1/copy/accounts/{id}/history [get]
+func (h *Handler) AccountHistory(c *gin.Context) {
+	userID, ok := h.getUserID(c)
+	if !ok {
+		return
+	}
+	id, ok := pathUUID(c, "id")
+	if !ok {
+		return
+	}
+	history, err := h.svc.AccountHistory(c.Request.Context(), userID, id)
+	if err != nil {
+		api.RespondError(c, appErr(err))
+		return
+	}
+	api.RespondSuccess(c, gin.H{"epochs": history})
 }
 
 // GetAccountRisk godoc
@@ -425,6 +499,65 @@ func (h *Handler) UpdateAccountRisk(c *gin.Context) {
 		return
 	}
 	api.RespondSuccess(c, risk)
+}
+
+// GetFeeSchedule godoc
+// @Summary      Get account fee schedule
+// @Description  Copy taker/maker fee in bps (defaults 5/2). Requires JWT.
+// @Tags         copy-trade
+// @Produce      json
+// @Security     BearerAuth
+// @Param        id  path  string  true  "Account ID"
+// @Success      200  {object}  api.Response{data=FeeSchedule}
+// @Router       /v1/copy/accounts/{id}/fees [get]
+func (h *Handler) GetFeeSchedule(c *gin.Context) {
+	userID, ok := h.getUserID(c)
+	if !ok {
+		return
+	}
+	id, ok := pathUUID(c, "id")
+	if !ok {
+		return
+	}
+	fees, err := h.svc.GetFeeSchedule(c.Request.Context(), userID, id)
+	if err != nil {
+		api.RespondError(c, appErr(err))
+		return
+	}
+	api.RespondSuccess(c, fees)
+}
+
+// UpdateFeeSchedule godoc
+// @Summary      Update account fee schedule
+// @Description  Partial fee patch in bps, validated 0..1000. Requires JWT.
+// @Tags         copy-trade
+// @Accept       json
+// @Produce      json
+// @Security     BearerAuth
+// @Param        id       path  string                   true  "Account ID"
+// @Param        request  body  UpdateFeeScheduleRequest  true  "Fee patch"
+// @Success      200  {object}  api.Response{data=FeeSchedule}
+// @Router       /v1/copy/accounts/{id}/fees [patch]
+func (h *Handler) UpdateFeeSchedule(c *gin.Context) {
+	userID, ok := h.getUserID(c)
+	if !ok {
+		return
+	}
+	id, ok := pathUUID(c, "id")
+	if !ok {
+		return
+	}
+	var req UpdateFeeScheduleRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		api.RespondError(c, domain.NewError(domain.ErrCodeValidation, "invalid request body"))
+		return
+	}
+	fees, err := h.svc.UpdateFeeSchedule(c.Request.Context(), userID, id, req)
+	if err != nil {
+		api.RespondError(c, appErr(err))
+		return
+	}
+	api.RespondSuccess(c, fees)
 }
 
 // ListConfigs godoc

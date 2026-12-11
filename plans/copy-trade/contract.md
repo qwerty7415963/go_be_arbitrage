@@ -1,6 +1,6 @@
 # Copy Trade (Paper) — Contract v2.0 (Draft)
 
-> **Status:** Approved for implementation. **Cutover EXECUTED on test DB** (epoch 2, flag OFF = kill switch). v2 engine/FE/tests are still pending; dispatch is suspended (model provider). See §17.
+> **Status:** Approved for implementation. **Cutover EXECUTED on test DB** (epoch 2, flag OFF = kill switch). v2 core engine/FE/tests implemented 2026-12-11; remaining pre-flag items and review are in §17.
 > **Date:** 2026-12-10
 > **Canonical:** `go_be_arbitrage/plans/copy-trade/contract.md` (v2 supersedes v1.0.1 for the new model)
 > **Mirror:** `FE_arbitrage/plans/copy-trade/contract.md` (byte-identical)
@@ -445,11 +445,11 @@ Behavioral (no implementation peeking), including property-based:
    - Account `0e3c03dd-…` moved to epoch 2: `cash_balance = starting_balance = 10000`, `realized = 0`; 1 open BTC position closed via `reset_close` (`entry_fallback`, no fee/slippage); epoch-1 realized from `paper_fills` = `0.230100707961`, delta vs old positions = 0; `paper_account_resets` + `migration_state` written; both configs set to `entry_guard='strict'`.
    - Feature flag is **OFF** (kill switch) until the v2 engine is implemented and verified.
    - Schema: `000059_copy_trade_v2_expand` (up/down); cutover command: `go run ./cmd/server copy-cutover [-apply]`.
-2. **Implementation remaining:** v2 engine (guard/grouping/close/contributions/mark/risk/slots/manual/epoch runtime), FE v2, tests/review. Workers are suspended (model provider); this session is implementing directly.
-3. **Dispatch held** until implementation is ready for FE/test/review or the provider recovers.
+2. **Implementation status (2026-12-11):** v2 core implemented — schema 000059-000064 applied to test DB; guard/price model, D9 grouping (debounce/VWAP/group_seq/component fills), N5 proportional close + D6b contributions, N4 mark/stale, D8 risk limits/pause/defaults, D5 approve/reject audit, D10 epoch reset + keep flags + idempotency, N1 copy watch-slot reservation/release/admin report, grouped-signal component fills, account epoch history, fee schedule API, order budget, manual position close, and FE v2 risk/manual/advanced-config/history/close UI. Unit + integration + copy-trade E2E pass. Feature flag remains OFF (kill switch).
+3. **Remaining before flag ON:** notify-side watch-slot integration/over_capacity banner, epoch stats API + FE equity chart, warning notifications (80%/70% re-arm), and final review (lint pre-existing config issue noted).
 
 ## 18. Version
 
 - v1.0 — Draft, 2026-12-09.
 - v1.0.1 — 2026-12-09. Approved. Migration number corrected to `000058_copy_trade`.
-- v2.0 — 2026-12-10. Approved for implementation (D1–D10, N1–N11, B1–B5). Cutover executed on test DB (epoch 2, flag OFF); engine/FE/tests pending (§17).
+- v2.0 - 2026-12-10. Approved for implementation (D1-D10, N1-N11, B1-B5). Cutover executed on test DB (epoch 2, flag OFF); core engine/FE/tests implemented (section 17).

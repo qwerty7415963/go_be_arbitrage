@@ -25,9 +25,13 @@ type mockService struct {
 	updateAccountFn func(ctx context.Context, userID, id uuid.UUID, req UpdateAccountRequest) (*PaperAccountSummary, error)
 	resetAccountFn  func(ctx context.Context, userID, id uuid.UUID, req ResetAccountRequest) (*PaperAccountSummary, error)
 	positionsFn     func(ctx context.Context, userID, id uuid.UUID) ([]*PaperPosition, error)
+	closePosFn      func(ctx context.Context, userID, accountID, positionID uuid.UUID, req ClosePositionRequest) (*PaperPosition, error)
 	fillsFn         func(ctx context.Context, userID, id uuid.UUID, page, pageSize int) ([]*PaperFill, int, error)
+	historyFn       func(ctx context.Context, userID, id uuid.UUID) ([]*AccountEpochSummary, error)
 	getRiskFn       func(ctx context.Context, userID, id uuid.UUID) (*AccountRisk, error)
 	updateRiskFn    func(ctx context.Context, userID, id uuid.UUID, req UpdateRiskRequest) (*AccountRisk, error)
+	getFeesFn       func(ctx context.Context, userID, id uuid.UUID) (*FeeSchedule, error)
+	updateFeesFn    func(ctx context.Context, userID, id uuid.UUID, req UpdateFeeScheduleRequest) (*FeeSchedule, error)
 
 	listConfigsFn  func(ctx context.Context, userID uuid.UUID) ([]*CopyConfig, error)
 	createConfigFn func(ctx context.Context, userID uuid.UUID, req CreateConfigRequest) (*CopyConfig, error)
@@ -81,11 +85,23 @@ func (m *mockService) AccountPositions(ctx context.Context, userID, id uuid.UUID
 	}
 	return []*PaperPosition{}, nil
 }
+func (m *mockService) ClosePosition(ctx context.Context, userID, accountID, positionID uuid.UUID, req ClosePositionRequest) (*PaperPosition, error) {
+	if m.closePosFn != nil {
+		return m.closePosFn(ctx, userID, accountID, positionID, req)
+	}
+	return &PaperPosition{}, nil
+}
 func (m *mockService) AccountFills(ctx context.Context, userID, id uuid.UUID, page, pageSize int) ([]*PaperFill, int, error) {
 	if m.fillsFn != nil {
 		return m.fillsFn(ctx, userID, id, page, pageSize)
 	}
 	return []*PaperFill{}, 0, nil
+}
+func (m *mockService) AccountHistory(ctx context.Context, userID, id uuid.UUID) ([]*AccountEpochSummary, error) {
+	if m.historyFn != nil {
+		return m.historyFn(ctx, userID, id)
+	}
+	return []*AccountEpochSummary{}, nil
 }
 func (m *mockService) GetAccountRisk(ctx context.Context, userID, id uuid.UUID) (*AccountRisk, error) {
 	if m.getRiskFn != nil {
@@ -98,6 +114,18 @@ func (m *mockService) UpdateAccountRisk(ctx context.Context, userID, id uuid.UUI
 		return m.updateRiskFn(ctx, userID, id, req)
 	}
 	return &AccountRisk{}, nil
+}
+func (m *mockService) GetFeeSchedule(ctx context.Context, userID, id uuid.UUID) (*FeeSchedule, error) {
+	if m.getFeesFn != nil {
+		return m.getFeesFn(ctx, userID, id)
+	}
+	return &FeeSchedule{TakerBps: 5, MakerBps: 2}, nil
+}
+func (m *mockService) UpdateFeeSchedule(ctx context.Context, userID, id uuid.UUID, req UpdateFeeScheduleRequest) (*FeeSchedule, error) {
+	if m.updateFeesFn != nil {
+		return m.updateFeesFn(ctx, userID, id, req)
+	}
+	return &FeeSchedule{TakerBps: 5, MakerBps: 2}, nil
 }
 func (m *mockService) ListConfigs(ctx context.Context, userID uuid.UUID) ([]*CopyConfig, error) {
 	if m.listConfigsFn != nil {

@@ -1692,6 +1692,108 @@ const docTemplate = `{
                 }
             }
         },
+        "/v1/copy/accounts/{id}/fees": {
+            "get": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "description": "Copy taker/maker fee in bps (defaults 5/2). Requires JWT.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "copy-trade"
+                ],
+                "summary": "Get account fee schedule",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Account ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/api.Response"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/copytrade.FeeSchedule"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    }
+                }
+            },
+            "patch": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "description": "Partial fee patch in bps, validated 0..1000. Requires JWT.",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "copy-trade"
+                ],
+                "summary": "Update account fee schedule",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Account ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "description": "Fee patch",
+                        "name": "request",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/copytrade.UpdateFeeScheduleRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/api.Response"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/copytrade.FeeSchedule"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    }
+                }
+            }
+        },
         "/v1/copy/accounts/{id}/fills": {
             "get": {
                 "security": [
@@ -1728,6 +1830,52 @@ const docTemplate = `{
                         "description": "Page size",
                         "name": "page_size",
                         "in": "query"
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/api.Response"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "type": "object"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    }
+                }
+            }
+        },
+        "/v1/copy/accounts/{id}/history": {
+            "get": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "description": "Reset epochs plus the current epoch with ledger totals. Requires JWT.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "copy-trade"
+                ],
+                "summary": "Account epoch history",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Account ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
                     }
                 ],
                 "responses": {
@@ -1798,6 +1946,70 @@ const docTemplate = `{
                 }
             }
         },
+        "/v1/copy/accounts/{id}/positions/{positionId}/close": {
+            "post": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "description": "Closes or reduces an OPEN position at the adverse mark with taker fee. Requires JWT.",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "copy-trade"
+                ],
+                "summary": "Manually close a paper position",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Account ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "Position ID",
+                        "name": "positionId",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "description": "Optional size (full close when absent)",
+                        "name": "request",
+                        "in": "body",
+                        "schema": {
+                            "$ref": "#/definitions/copytrade.ClosePositionRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/api.Response"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/copytrade.PaperPosition"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    }
+                }
+            }
+        },
         "/v1/copy/accounts/{id}/reset": {
             "post": {
                 "security": [
@@ -1805,7 +2017,10 @@ const docTemplate = `{
                         "BearerAuth": []
                     }
                 ],
-                "description": "Restores the starting balance and archives open positions/fills. Requires JWT.",
+                "description": "Closes open positions at mark into the old epoch, advances the epoch and resets capital. Optional body: idempotency_key, keep_configs, keep_history, starting_equity, confirm_name. Requires JWT.",
+                "consumes": [
+                    "application/json"
+                ],
                 "produces": [
                     "application/json"
                 ],
@@ -1820,6 +2035,14 @@ const docTemplate = `{
                         "name": "id",
                         "in": "path",
                         "required": true
+                    },
+                    {
+                        "description": "Reset options",
+                        "name": "request",
+                        "in": "body",
+                        "schema": {
+                            "$ref": "#/definitions/copytrade.ResetAccountRequest"
+                        }
                     }
                 ],
                 "responses": {
@@ -14379,6 +14602,14 @@ const docTemplate = `{
                 }
             }
         },
+        "copytrade.ClosePositionRequest": {
+            "type": "object",
+            "properties": {
+                "size": {
+                    "type": "number"
+                }
+            }
+        },
         "copytrade.CopyConfig": {
             "type": "object",
             "properties": {
@@ -14465,6 +14696,12 @@ const docTemplate = `{
                 "executed_at": {
                     "type": "string"
                 },
+                "fills": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/copytrade.SignalFill"
+                    }
+                },
                 "id": {
                     "type": "string"
                 },
@@ -14546,6 +14783,17 @@ const docTemplate = `{
                 },
                 "wallet_address": {
                     "type": "string"
+                }
+            }
+        },
+        "copytrade.FeeSchedule": {
+            "type": "object",
+            "properties": {
+                "maker_bps": {
+                    "type": "integer"
+                },
+                "taker_bps": {
+                    "type": "integer"
                 }
             }
         },
@@ -14690,6 +14938,49 @@ const docTemplate = `{
                 }
             }
         },
+        "copytrade.ResetAccountRequest": {
+            "type": "object",
+            "properties": {
+                "confirm_name": {
+                    "type": "string"
+                },
+                "idempotency_key": {
+                    "type": "string"
+                },
+                "keep_configs": {
+                    "type": "boolean"
+                },
+                "keep_history": {
+                    "type": "boolean"
+                },
+                "starting_equity": {
+                    "type": "number"
+                }
+            }
+        },
+        "copytrade.SignalFill": {
+            "type": "object",
+            "properties": {
+                "coin": {
+                    "type": "string"
+                },
+                "created_at": {
+                    "type": "string"
+                },
+                "price": {
+                    "type": "number"
+                },
+                "side": {
+                    "type": "string"
+                },
+                "size": {
+                    "type": "number"
+                },
+                "tid": {
+                    "type": "integer"
+                }
+            }
+        },
         "copytrade.UpdateAccountRequest": {
             "type": "object",
             "properties": {
@@ -14745,6 +15036,17 @@ const docTemplate = `{
                 },
                 "trigger_mode": {
                     "type": "string"
+                }
+            }
+        },
+        "copytrade.UpdateFeeScheduleRequest": {
+            "type": "object",
+            "properties": {
+                "maker_bps": {
+                    "type": "integer"
+                },
+                "taker_bps": {
+                    "type": "integer"
                 }
             }
         },

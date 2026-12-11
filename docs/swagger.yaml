@@ -324,6 +324,11 @@ definitions:
       token:
         type: string
     type: object
+  copytrade.ClosePositionRequest:
+    properties:
+      size:
+        type: number
+    type: object
   copytrade.CopyConfig:
     properties:
       created_at:
@@ -381,6 +386,10 @@ definitions:
         type: string
       executed_at:
         type: string
+      fills:
+        items:
+          $ref: '#/definitions/copytrade.SignalFill'
+        type: array
       id:
         type: string
       price:
@@ -435,6 +444,13 @@ definitions:
         type: string
       wallet_address:
         type: string
+    type: object
+  copytrade.FeeSchedule:
+    properties:
+      maker_bps:
+        type: integer
+      taker_bps:
+        type: integer
     type: object
   copytrade.PaperAccountDetail:
     properties:
@@ -529,6 +545,34 @@ definitions:
       unrealized_pnl:
         type: number
     type: object
+  copytrade.ResetAccountRequest:
+    properties:
+      confirm_name:
+        type: string
+      idempotency_key:
+        type: string
+      keep_configs:
+        type: boolean
+      keep_history:
+        type: boolean
+      starting_equity:
+        type: number
+    type: object
+  copytrade.SignalFill:
+    properties:
+      coin:
+        type: string
+      created_at:
+        type: string
+      price:
+        type: number
+      side:
+        type: string
+      size:
+        type: number
+      tid:
+        type: integer
+    type: object
   copytrade.UpdateAccountRequest:
     properties:
       hedge_mode:
@@ -566,6 +610,13 @@ definitions:
         type: number
       trigger_mode:
         type: string
+    type: object
+  copytrade.UpdateFeeScheduleRequest:
+    properties:
+      maker_bps:
+        type: integer
+      taker_bps:
+        type: integer
     type: object
   copytrade.UpdateRiskRequest:
     properties:
@@ -4682,6 +4733,65 @@ paths:
       summary: Update a paper account
       tags:
       - copy-trade
+  /v1/copy/accounts/{id}/fees:
+    get:
+      description: Copy taker/maker fee in bps (defaults 5/2). Requires JWT.
+      parameters:
+      - description: Account ID
+        in: path
+        name: id
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            allOf:
+            - $ref: '#/definitions/api.Response'
+            - properties:
+                data:
+                  $ref: '#/definitions/copytrade.FeeSchedule'
+              type: object
+      security:
+      - BearerAuth: []
+      summary: Get account fee schedule
+      tags:
+      - copy-trade
+    patch:
+      consumes:
+      - application/json
+      description: Partial fee patch in bps, validated 0..1000. Requires JWT.
+      parameters:
+      - description: Account ID
+        in: path
+        name: id
+        required: true
+        type: string
+      - description: Fee patch
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/copytrade.UpdateFeeScheduleRequest'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            allOf:
+            - $ref: '#/definitions/api.Response'
+            - properties:
+                data:
+                  $ref: '#/definitions/copytrade.FeeSchedule'
+              type: object
+      security:
+      - BearerAuth: []
+      summary: Update account fee schedule
+      tags:
+      - copy-trade
   /v1/copy/accounts/{id}/fills:
     get:
       description: Paginated paper fills for one account, newest first. Requires JWT.
@@ -4718,6 +4828,33 @@ paths:
       summary: List account fills
       tags:
       - copy-trade
+  /v1/copy/accounts/{id}/history:
+    get:
+      description: Reset epochs plus the current epoch with ledger totals. Requires
+        JWT.
+      parameters:
+      - description: Account ID
+        in: path
+        name: id
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            allOf:
+            - $ref: '#/definitions/api.Response'
+            - properties:
+                data:
+                  type: object
+              type: object
+      security:
+      - BearerAuth: []
+      summary: Account epoch history
+      tags:
+      - copy-trade
   /v1/copy/accounts/{id}/positions:
     get:
       description: Open and closed paper positions for one account. Requires JWT.
@@ -4744,16 +4881,63 @@ paths:
       summary: List account positions
       tags:
       - copy-trade
-  /v1/copy/accounts/{id}/reset:
+  /v1/copy/accounts/{id}/positions/{positionId}/close:
     post:
-      description: Restores the starting balance and archives open positions/fills.
-        Requires JWT.
+      consumes:
+      - application/json
+      description: Closes or reduces an OPEN position at the adverse mark with taker
+        fee. Requires JWT.
       parameters:
       - description: Account ID
         in: path
         name: id
         required: true
         type: string
+      - description: Position ID
+        in: path
+        name: positionId
+        required: true
+        type: string
+      - description: Optional size (full close when absent)
+        in: body
+        name: request
+        schema:
+          $ref: '#/definitions/copytrade.ClosePositionRequest'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            allOf:
+            - $ref: '#/definitions/api.Response'
+            - properties:
+                data:
+                  $ref: '#/definitions/copytrade.PaperPosition'
+              type: object
+      security:
+      - BearerAuth: []
+      summary: Manually close a paper position
+      tags:
+      - copy-trade
+  /v1/copy/accounts/{id}/reset:
+    post:
+      consumes:
+      - application/json
+      description: 'Closes open positions at mark into the old epoch, advances the
+        epoch and resets capital. Optional body: idempotency_key, keep_configs, keep_history,
+        starting_equity, confirm_name. Requires JWT.'
+      parameters:
+      - description: Account ID
+        in: path
+        name: id
+        required: true
+        type: string
+      - description: Reset options
+        in: body
+        name: request
+        schema:
+          $ref: '#/definitions/copytrade.ResetAccountRequest'
       produces:
       - application/json
       responses:
