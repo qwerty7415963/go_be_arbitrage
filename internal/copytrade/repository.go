@@ -40,6 +40,18 @@ type accountRecord struct {
 	UpdatedAt       time.Time
 	ResetAt         *time.Time
 	CurrentEpoch    int
+
+	RiskEnabled        bool
+	MaxExposurePct     *float64
+	MaxCoinNotionalPct *float64
+	MaxOpenPositions   *int
+	DailyLossPct       *float64
+	DrawdownPct        *float64
+	PausedBy           *string
+	PausedAt           *time.Time
+	DayStartEquity     *float64
+	DayKey             *string
+	PeakEquity         *float64
 }
 
 type configRecord struct {
@@ -72,7 +84,9 @@ type signalRecord struct {
 	UserID uuid.UUID
 }
 
-const accountColumns = `id, user_id, name, starting_balance, cash_balance, leverage, hedge_mode, status, created_at, updated_at, reset_at, current_epoch`
+const accountColumns = `id, user_id, name, starting_balance, cash_balance, leverage, hedge_mode, status, created_at, updated_at, reset_at, current_epoch,
+	risk_enabled, max_exposure_pct, max_coin_notional_pct, max_open_positions, daily_loss_pct, drawdown_pct,
+	paused_by, paused_at, day_start_equity, day_key, peak_equity`
 const configColumns = `c.id, c.user_id, c.paper_account_id, c.venue_id, v.code, c.wallet_address, c.trigger_mode, c.sizing_mode, c.sizing_value, c.max_notional_usd, c.max_notional_per_signal, c.max_notional_per_position, c.leverage_override, c.enabled, c.entry_guard, c.existing_positions_mode, c.group_window_ms, c.over_capacity, c.winding_down, c.source_state, c.created_at, c.updated_at`
 
 type rowScanner interface {
@@ -81,7 +95,9 @@ type rowScanner interface {
 
 func scanAccount(row rowScanner) (*accountRecord, error) {
 	var a accountRecord
-	if err := row.Scan(&a.ID, &a.UserID, &a.Name, &a.StartingBalance, &a.CashBalance, &a.Leverage, &a.HedgeMode, &a.Status, &a.CreatedAt, &a.UpdatedAt, &a.ResetAt, &a.CurrentEpoch); err != nil {
+	if err := row.Scan(&a.ID, &a.UserID, &a.Name, &a.StartingBalance, &a.CashBalance, &a.Leverage, &a.HedgeMode, &a.Status, &a.CreatedAt, &a.UpdatedAt, &a.ResetAt, &a.CurrentEpoch,
+		&a.RiskEnabled, &a.MaxExposurePct, &a.MaxCoinNotionalPct, &a.MaxOpenPositions, &a.DailyLossPct, &a.DrawdownPct,
+		&a.PausedBy, &a.PausedAt, &a.DayStartEquity, &a.DayKey, &a.PeakEquity); err != nil {
 		return nil, err
 	}
 	return &a, nil
@@ -194,6 +210,89 @@ func (r *Repository) UpdateAccount(ctx context.Context, userID, accountID uuid.U
 			if _, gerr := r.GetAccount(ctx, userID, accountID); gerr != nil {
 				return nil, gerr
 			}
+			return nil, domain.NewError(domain.ErrCodeNotFound, "account not found")
+		}
+		return nil, err
+	}
+	return a, nil
+}
+
+// UpdateAccountRisk applies a partial risk-limit patch. A zero numeric limit
+// clears the limit; paused_by="" resumes the account.
+func (r *Repository) UpdateAccountRisk(ctx context.Context, userID, accountID uuid.UUID, req UpdateRiskRequest) (*accountRecord, error) {
+	if _, err := r.GetAccount(ctx, userID, accountID); err != nil {
+		return nil, err
+	}
+	sets := []string{}
+	args := []any{accountID, userID}
+	addLimit := func(column string, v *float64) {
+		if v == nil {
+			return
+		}
+		sets = append(sets, fmt.Sprintf("%s=$%d", column, len(args)+1))
+		if *v == 0 {
+			args = append(args, nil)
+			return
+		}
+		args = append(args, *v)
+	}
+	if req.Enabled != nil {
+		sets = append(sets, fmt.Sprintf("risk_enabled=$%d", len(args)+1))
+		args = append(args, *req.Enabled)
+	}
+	addLimit("max_exposure_pct", req.MaxExposurePct)
+	addLimit("max_coin_notional_pct", req.MaxCoinNotionalPct)
+	addLimit("daily_loss_pct", req.DailyLossPct)
+	addLimit("drawdown_pct", req.DrawdownPct)
+	if req.MaxOpenPositions != nil {
+		sets = append(sets, fmt.Sprintf("max_open_positions=$%d", len(args)+1))
+		if *req.MaxOpenPositions == 0 {
+			args = append(args, nil)
+		} else {
+			args = append(args, *req.MaxOpenPositions)
+		}
+	}
+	if req.PausedBy != nil {
+		idx := len(args) + 1
+		sets = append(sets, fmt.Sprintf("paused_by=$%d", idx))
+		if *req.PausedBy == "" {
+			args = append(args, nil)
+			sets = append(sets, "paused_at=NULL")
+		} else {
+			args = append(args, *req.PausedBy)
+			sets = append(sets, fmt.Sprintf("paused_at=CASE WHEN paused_by IS DISTINCT FROM $%d THEN NOW() ELSE paused_at END", idx))
+		}
+	}
+	if len(sets) == 0 {
+		return r.GetAccount(ctx, userID, accountID)
+	}
+	sets = append(sets, "updated_at=NOW()")
+	row := r.pool.QueryRow(ctx, `
+		UPDATE paper_accounts SET `+strings.Join(sets, ", ")+`
+		WHERE id=$1 AND user_id=$2
+		RETURNING `+accountColumns, args...)
+	a, err := scanAccount(row)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, domain.NewError(domain.ErrCodeNotFound, "account not found")
+		}
+		return nil, err
+	}
+	return a, nil
+}
+
+// SetDefaultRisk enables contract D8 defaults for an account created while the
+// feature flag is on. Existing/cutover accounts keep null limits.
+func (r *Repository) SetDefaultRisk(ctx context.Context, userID, accountID uuid.UUID) (*accountRecord, error) {
+	row := r.pool.QueryRow(ctx, `
+		UPDATE paper_accounts
+		SET risk_enabled=TRUE, max_exposure_pct=200, max_coin_notional_pct=25,
+		    max_open_positions=10, daily_loss_pct=5, drawdown_pct=20, updated_at=NOW()
+		WHERE id=$1 AND user_id=$2
+		RETURNING `+accountColumns, accountID, userID)
+	a, err := scanAccount(row)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, domain.NewError(domain.ErrCodeNotFound, "account not found")
 		}
 		return nil, err
@@ -493,16 +592,149 @@ func (r *Repository) EnabledConfigsForWallet(ctx context.Context, venueID uuid.U
 func (r *Repository) CreateSignalIfAbsent(ctx context.Context, cfg *configRecord, in FillIntent, dir string) (*CopySignal, bool, error) {
 	row := r.pool.QueryRow(ctx, `
 		INSERT INTO copy_signals (config_id, account_id, source_tid, source_oid, coin, side, size, price, dir, status,
-			trader_start_position, trader_fill_size)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,'PENDING',$10,$11)
+			epoch, trader_vwap, trader_start_position, trader_fill_size)
+		VALUES ($1,$2,$3,NULL,$4,$5,$6,$7,$8,'PENDING',
+			(SELECT current_epoch FROM paper_accounts WHERE id=$2),$7,$9,$6)
 		ON CONFLICT (config_id, source_tid, coin) DO NOTHING
 		RETURNING id, config_id, account_id, source_tid, coin, side, size, price, dir, status, reason, created_at, executed_at`,
-		cfg.ID, cfg.PaperAccountID, in.Tid, nil, strings.ToUpper(strings.TrimSpace(in.Coin)), strings.ToUpper(strings.TrimSpace(in.Side)), in.Size, in.Price, dir, in.StartPosition, in.Size)
+		cfg.ID, cfg.PaperAccountID, in.Tid, strings.ToUpper(strings.TrimSpace(in.Coin)), strings.ToUpper(strings.TrimSpace(in.Side)), in.Size, in.Price, dir, in.StartPosition)
 	sig, err := scanSignal(row)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, false, nil
 		}
+		return nil, false, err
+	}
+	return sig, true, nil
+}
+
+// CreateGroupedSignal persists one signal built from all fills of a D9 group.
+// Fills already stored for this config are ignored (per-fill idempotency);
+// when every fill is a duplicate no signal is created. Group sequence is
+// allocated under a config row lock so late fills always append a new signal.
+func (r *Repository) CreateGroupedSignal(ctx context.Context, cfg *configRecord, wallet, coin, side, dir string, oid int64, fills []FillIntent) (*CopySignal, bool, error) {
+	if cfg == nil || oid <= 0 || len(fills) == 0 {
+		return nil, false, nil
+	}
+	coin = strings.ToUpper(strings.TrimSpace(coin))
+	side = strings.ToUpper(strings.TrimSpace(side))
+	dir, ok := NormalizeDir(dir)
+	if !ok || coin == "" || side == "" {
+		return nil, false, nil
+	}
+
+	tids := make([]int64, 0, len(fills))
+	seen := make(map[int64]bool, len(fills))
+	for _, f := range fills {
+		if f.Tid <= 0 || seen[f.Tid] {
+			continue
+		}
+		seen[f.Tid] = true
+		tids = append(tids, f.Tid)
+	}
+	if len(tids) == 0 {
+		return nil, false, nil
+	}
+
+	tx, err := r.pool.Begin(ctx)
+	if err != nil {
+		return nil, false, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	var locked uuid.UUID
+	if err := tx.QueryRow(ctx, `SELECT id FROM copy_configs WHERE id=$1 FOR UPDATE`, cfg.ID).Scan(&locked); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, false, domain.NewError(domain.ErrCodeNotFound, "config not found")
+		}
+		return nil, false, err
+	}
+
+	existing := map[int64]bool{}
+	rows, err := tx.Query(ctx, `SELECT tid FROM copy_signal_fills WHERE config_id=$1 AND tid = ANY($2)`, cfg.ID, tids)
+	if err != nil {
+		return nil, false, err
+	}
+	for rows.Next() {
+		var tid int64
+		if err := rows.Scan(&tid); err != nil {
+			rows.Close()
+			return nil, false, err
+		}
+		existing[tid] = true
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, false, err
+	}
+
+	newFills := make([]FillIntent, 0, len(fills))
+	added := make(map[int64]bool, len(fills))
+	var totalSize, totalNotional float64
+	var startPosition float64
+	first := true
+	for _, f := range fills {
+		if f.Tid <= 0 || existing[f.Tid] || added[f.Tid] {
+			continue
+		}
+		added[f.Tid] = true
+		if first {
+			startPosition = f.StartPosition
+			first = false
+		}
+		newFills = append(newFills, f)
+		totalSize += f.Size
+		totalNotional += f.Size * f.Price
+	}
+	if len(newFills) == 0 || totalSize <= 0 || totalNotional <= 0 {
+		return nil, false, nil
+	}
+	vwap := totalNotional / totalSize
+
+	var epoch, groupSeq int
+	if err := tx.QueryRow(ctx, `SELECT current_epoch FROM paper_accounts WHERE id=$1`, cfg.PaperAccountID).Scan(&epoch); err != nil {
+		return nil, false, err
+	}
+	if err := tx.QueryRow(ctx, `
+		SELECT COALESCE(MAX(group_seq), -1) + 1
+		FROM copy_signals WHERE config_id=$1 AND source_oid=$2`, cfg.ID, oid).Scan(&groupSeq); err != nil {
+		return nil, false, err
+	}
+
+	var sig *CopySignal
+	for _, f := range newFills {
+		row := tx.QueryRow(ctx, `
+			INSERT INTO copy_signals (config_id, account_id, source_tid, source_oid, coin, side, size, price, dir,
+				status, epoch, group_seq, trader_vwap, trader_start_position, trader_fill_size)
+			VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,'PENDING',$10,$11,$12,$13,$14)
+			ON CONFLICT (config_id, source_tid, coin) DO NOTHING
+			RETURNING id, config_id, account_id, source_tid, coin, side, size, price, dir, status, reason, created_at, executed_at`,
+			cfg.ID, cfg.PaperAccountID, f.Tid, oid, coin, side, totalSize, vwap, dir,
+			epoch, groupSeq, vwap, startPosition, totalSize)
+		var scanErr error
+		sig, scanErr = scanSignal(row)
+		if scanErr == nil {
+			break
+		}
+		if !errors.Is(scanErr, pgx.ErrNoRows) {
+			return nil, false, scanErr
+		}
+		sig = nil
+	}
+	if sig == nil {
+		return nil, false, nil
+	}
+	for _, f := range newFills {
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO copy_signal_fills (signal_id, config_id, tid, coin, side, size, price)
+			VALUES ($1,$2,$3,$4,$5,$6,$7)
+			ON CONFLICT (config_id, tid) DO NOTHING`,
+			sig.ID, cfg.ID, f.Tid, coin, side, f.Size, f.Price); err != nil {
+			return nil, false, err
+		}
+	}
+	_ = wallet // Group identity is fully carried by config/coin/side/oid.
+	if err := tx.Commit(ctx); err != nil {
 		return nil, false, err
 	}
 	return sig, true, nil
@@ -902,7 +1134,7 @@ func applyOpen(ctx context.Context, tx pgx.Tx, accountID uuid.UUID, sig *CopySig
 	_, err := tx.Exec(ctx, `
 		INSERT INTO paper_positions (account_id, coin, side, size, entry_price, leverage, margin, notional, liquidation_price, status, opened_at)
 		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,'OPEN',NOW())
-		ON CONFLICT (account_id, coin, side) DO UPDATE SET
+		ON CONFLICT (account_id, epoch, coin, side) WHERE status='OPEN' DO UPDATE SET
 		    size=EXCLUDED.size, entry_price=EXCLUDED.entry_price, leverage=EXCLUDED.leverage,
 		    margin=EXCLUDED.margin, notional=EXCLUDED.notional, liquidation_price=EXCLUDED.liquidation_price,
 		    status='OPEN', opened_at=NOW(), closed_at=NULL, realized_pnl=0`,

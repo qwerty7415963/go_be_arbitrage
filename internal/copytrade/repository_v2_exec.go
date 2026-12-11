@@ -136,11 +136,16 @@ func executeSignalV2(ctx context.Context, r *Repository, tx pgx.Tx, sig *CopySig
 	if err != nil {
 		return nil, err
 	}
+	now := time.Now().UTC()
 	markMap := map[string]float64{}
+	staleOpenMark := false
 	for _, p := range positions {
-		if mp, ok := resolveMark(ctx, marks, p.Coin); ok {
-			markMap[p.Coin] = mp.Price
+		mp, ok := resolveMark(ctx, marks, p.Coin)
+		if !ok || MarkStale(mp, now, MarkStaleAfter) {
+			staleOpenMark = true
+			continue
 		}
+		markMap[p.Coin] = mp.Price
 	}
 	equity := Equity(acct.CashBalance, positions, markMap)
 
@@ -158,7 +163,7 @@ func executeSignalV2(ctx context.Context, r *Repository, tx pgx.Tx, sig *CopySig
 			}
 		}
 		mp, ok := resolveMark(ctx, marks, sig.Coin)
-		if !ok || MarkStale(mp, time.Now().UTC(), MarkStaleAfter) {
+		if !ok || MarkStale(mp, now, MarkStaleAfter) || staleOpenMark {
 			return r.finishSignal(ctx, tx, sig.ID, SignalSkipped, ReasonRiskMarkStale, false)
 		}
 		if pass, code, _ := CheckEntryGuard(cfg.EntryGuard, targetSide, sig.Price, mp.Price); !pass {
@@ -175,6 +180,13 @@ func executeSignalV2(ctx context.Context, r *Repository, tx pgx.Tx, sig *CopySig
 			return r.finishSignal(ctx, tx, sig.ID, SignalSkipped, ReasonInvalidSignal, false)
 		}
 		notional := qty * fill
+		riskEval := evaluateOpenRisk(acct, equity, positions, markMap, sig.Coin, targetSide, notional, now)
+		if err := persistRiskEvaluation(ctx, tx, acct.ID, acct, riskEval); err != nil {
+			return nil, err
+		}
+		if riskEval.Reason != "" {
+			return r.finishSignal(ctx, tx, sig.ID, SignalSkipped, riskEval.Reason, false)
+		}
 		var posNotional float64
 		for _, p := range positions {
 			if p.Coin == sig.Coin && p.Side == targetSide {

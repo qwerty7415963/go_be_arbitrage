@@ -25,6 +25,8 @@ type ServiceAPI interface {
 	ResetAccount(ctx context.Context, userID, accountID uuid.UUID) (*PaperAccountSummary, error)
 	AccountPositions(ctx context.Context, userID, accountID uuid.UUID) ([]*PaperPosition, error)
 	AccountFills(ctx context.Context, userID, accountID uuid.UUID, page, pageSize int) ([]*PaperFill, int, error)
+	GetAccountRisk(ctx context.Context, userID, accountID uuid.UUID) (*AccountRisk, error)
+	UpdateAccountRisk(ctx context.Context, userID, accountID uuid.UUID, req UpdateRiskRequest) (*AccountRisk, error)
 
 	ListConfigs(ctx context.Context, userID uuid.UUID) ([]*CopyConfig, error)
 	CreateConfig(ctx context.Context, userID uuid.UUID, req CreateConfigRequest) (*CopyConfig, error)
@@ -81,6 +83,8 @@ func (h *Handler) RegisterRoutes(router *gin.RouterGroup, jwtMiddleware ...gin.H
 	protected.POST("/accounts/:id/reset", h.ResetAccount)
 	protected.GET("/accounts/:id/positions", h.AccountPositions)
 	protected.GET("/accounts/:id/fills", h.AccountFills)
+	protected.GET("/accounts/:id/risk", h.GetAccountRisk)
+	protected.PATCH("/accounts/:id/risk", h.UpdateAccountRisk)
 
 	protected.GET("/configs", h.ListConfigs)
 	protected.POST("/configs", h.CreateConfig)
@@ -343,6 +347,65 @@ func (h *Handler) AccountFills(c *gin.Context) {
 		return
 	}
 	api.RespondList(c, gin.H{"fills": fills}, listMeta(page, pageSize, total))
+}
+
+// GetAccountRisk godoc
+// @Summary      Get account risk limits
+// @Description  D8 limits plus pause/day/peak state. Requires JWT.
+// @Tags         copy-trade
+// @Produce      json
+// @Security     BearerAuth
+// @Param        id  path  string  true  "Account ID"
+// @Success      200  {object}  api.Response{data=AccountRisk}
+// @Router       /v1/copy/accounts/{id}/risk [get]
+func (h *Handler) GetAccountRisk(c *gin.Context) {
+	userID, ok := h.getUserID(c)
+	if !ok {
+		return
+	}
+	id, ok := pathUUID(c, "id")
+	if !ok {
+		return
+	}
+	risk, err := h.svc.GetAccountRisk(c.Request.Context(), userID, id)
+	if err != nil {
+		api.RespondError(c, appErr(err))
+		return
+	}
+	api.RespondSuccess(c, risk)
+}
+
+// UpdateAccountRisk godoc
+// @Summary      Update account risk limits
+// @Description  Partial D8 patch; 0 clears a limit, paused_by="" resumes. Requires JWT.
+// @Tags         copy-trade
+// @Accept       json
+// @Produce      json
+// @Security     BearerAuth
+// @Param        id       path  string             true  "Account ID"
+// @Param        request  body  UpdateRiskRequest  true  "Risk patch"
+// @Success      200  {object}  api.Response{data=AccountRisk}
+// @Router       /v1/copy/accounts/{id}/risk [patch]
+func (h *Handler) UpdateAccountRisk(c *gin.Context) {
+	userID, ok := h.getUserID(c)
+	if !ok {
+		return
+	}
+	id, ok := pathUUID(c, "id")
+	if !ok {
+		return
+	}
+	var req UpdateRiskRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		api.RespondError(c, domain.NewError(domain.ErrCodeValidation, "invalid request body"))
+		return
+	}
+	risk, err := h.svc.UpdateAccountRisk(c.Request.Context(), userID, id, req)
+	if err != nil {
+		api.RespondError(c, appErr(err))
+		return
+	}
+	api.RespondSuccess(c, risk)
 }
 
 // ListConfigs godoc

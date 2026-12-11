@@ -26,6 +26,8 @@ type mockService struct {
 	resetAccountFn  func(ctx context.Context, userID, id uuid.UUID) (*PaperAccountSummary, error)
 	positionsFn     func(ctx context.Context, userID, id uuid.UUID) ([]*PaperPosition, error)
 	fillsFn         func(ctx context.Context, userID, id uuid.UUID, page, pageSize int) ([]*PaperFill, int, error)
+	getRiskFn       func(ctx context.Context, userID, id uuid.UUID) (*AccountRisk, error)
+	updateRiskFn    func(ctx context.Context, userID, id uuid.UUID, req UpdateRiskRequest) (*AccountRisk, error)
 
 	listConfigsFn  func(ctx context.Context, userID uuid.UUID) ([]*CopyConfig, error)
 	createConfigFn func(ctx context.Context, userID uuid.UUID, req CreateConfigRequest) (*CopyConfig, error)
@@ -81,6 +83,18 @@ func (m *mockService) AccountFills(ctx context.Context, userID, id uuid.UUID, pa
 		return m.fillsFn(ctx, userID, id, page, pageSize)
 	}
 	return []*PaperFill{}, 0, nil
+}
+func (m *mockService) GetAccountRisk(ctx context.Context, userID, id uuid.UUID) (*AccountRisk, error) {
+	if m.getRiskFn != nil {
+		return m.getRiskFn(ctx, userID, id)
+	}
+	return &AccountRisk{}, nil
+}
+func (m *mockService) UpdateAccountRisk(ctx context.Context, userID, id uuid.UUID, req UpdateRiskRequest) (*AccountRisk, error) {
+	if m.updateRiskFn != nil {
+		return m.updateRiskFn(ctx, userID, id, req)
+	}
+	return &AccountRisk{}, nil
 }
 func (m *mockService) ListConfigs(ctx context.Context, userID uuid.UUID) ([]*CopyConfig, error) {
 	if m.listConfigsFn != nil {

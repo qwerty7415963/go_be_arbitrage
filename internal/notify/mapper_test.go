@@ -44,13 +44,16 @@ func TestMapper_OrderCanceled(t *testing.T) {
 }
 
 func TestMapper_PositionOpened(t *testing.T) {
-	ev := trader.WalletEvent{Type: trader.EvtFillCreated, Wallet: "0xabc", Data: trader.FillDTO{Coin: "ETH", Side: "BUY", Dir: "Open Long", Size: 2, Price: 50, Tid: 10}}
+	ev := trader.WalletEvent{Type: trader.EvtFillCreated, Wallet: "0xabc", Data: trader.FillDTO{Coin: "ETH", Side: "BUY", Dir: "Open Long", Size: 2, Price: 50, Tid: 10, Oid: 77}}
 	it, ok := MapWalletEvent(ev)
 	if !ok || it.Kind != "position_opened" {
 		t.Fatalf("got %+v", it)
 	}
 	if it.DedupKey != "user:00000000-0000-0000-0000-000000000000:fill:10" {
 		t.Fatalf("dedup %s", it.DedupKey)
+	}
+	if got := toInt64(it.Data["oid"]); got != 77 {
+		t.Fatalf("oid=%v want 77", it.Data["oid"])
 	}
 }
 

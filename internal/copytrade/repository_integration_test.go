@@ -142,6 +142,102 @@ func TestRepo_CreateSignalIfAbsent_Dedup(t *testing.T) {
 	}
 }
 
+func TestRepo_CreateGroupedSignal_VWAPAndGroupSeq(t *testing.T) {
+	pool := testPool(t)
+	s := seedBase(t, pool)
+	repo := NewRepository(pool)
+	acct := s.account(t, repo)
+	cfg := s.config(t, repo, acct, TriggerManual)
+
+	ctx := context.Background()
+	fills := []FillIntent{
+		{Wallet: s.wallet, Coin: "BTC", Side: "BUY", Dir: "open", Size: 1, Price: 100, Tid: 101, Oid: 9001, StartPosition: 10},
+		{Wallet: s.wallet, Coin: "BTC", Side: "BUY", Dir: "open", Size: 3, Price: 110, Tid: 102, Oid: 9001, StartPosition: 10},
+	}
+	sig, created, err := repo.CreateGroupedSignal(ctx, cfg, s.wallet, "BTC", "BUY", DirOpen, 9001, fills)
+	if err != nil || !created || sig == nil {
+		t.Fatalf("group create: created=%v err=%v", created, err)
+	}
+	if math.Abs(sig.Size-4) > 1e-9 || math.Abs(sig.Price-107.5) > 1e-9 {
+		t.Fatalf("group size/price=%v/%v want 4/107.5", sig.Size, sig.Price)
+	}
+
+	var groupSeq int
+	var sourceOid int64
+	var vwap, startPos float64
+	if err := pool.QueryRow(ctx, `
+		SELECT group_seq, source_oid, trader_vwap, trader_start_position
+		FROM copy_signals WHERE id=$1`, sig.ID).Scan(&groupSeq, &sourceOid, &vwap, &startPos); err != nil {
+		t.Fatalf("group fields: %v", err)
+	}
+	if groupSeq != 0 || sourceOid != 9001 || math.Abs(vwap-107.5) > 1e-9 || math.Abs(startPos-10) > 1e-9 {
+		t.Fatalf("group fields seq=%d oid=%d vwap=%v start=%v", groupSeq, sourceOid, vwap, startPos)
+	}
+	var components int
+	if err := pool.QueryRow(ctx, `SELECT COUNT(*)::int FROM copy_signal_fills WHERE signal_id=$1`, sig.ID).Scan(&components); err != nil {
+		t.Fatalf("component count: %v", err)
+	}
+	if components != 2 {
+		t.Fatalf("components=%d want 2", components)
+	}
+
+	late := []FillIntent{{Wallet: s.wallet, Coin: "BTC", Side: "BUY", Dir: "open", Size: 2, Price: 120, Tid: 103, Oid: 9001, StartPosition: 10}}
+	sig2, created, err := repo.CreateGroupedSignal(ctx, cfg, s.wallet, "BTC", "BUY", DirOpen, 9001, late)
+	if err != nil || !created || sig2 == nil {
+		t.Fatalf("late group create: created=%v err=%v", created, err)
+	}
+	var lateSeq int
+	if err := pool.QueryRow(ctx, `SELECT group_seq FROM copy_signals WHERE id=$1`, sig2.ID).Scan(&lateSeq); err != nil {
+		t.Fatalf("late seq: %v", err)
+	}
+	if lateSeq != 1 {
+		t.Fatalf("late group_seq=%d want 1", lateSeq)
+	}
+
+	if _, created, err := repo.CreateGroupedSignal(ctx, cfg, s.wallet, "BTC", "BUY", DirOpen, 9001, late); err != nil || created {
+		t.Fatalf("duplicate group must be ignored: created=%v err=%v", created, err)
+	}
+}
+
+func TestService_OnFillIntent_GroupsOrderFills(t *testing.T) {
+	pool := testPool(t)
+	s := seedBase(t, pool)
+	repo := NewRepository(pool)
+	acct := s.account(t, repo)
+	cfg := s.config(t, repo, acct, TriggerManual)
+
+	svc := NewService(repo, true, "test-secret", time.Minute)
+	svc.Start(context.Background())
+	ctx := context.Background()
+	for _, in := range []FillIntent{
+		{Wallet: s.wallet, Coin: "ETH", Side: "BUY", Dir: "open", Size: 1, Price: 100, Tid: 201, Oid: 9002},
+		{Wallet: s.wallet, Coin: "ETH", Side: "BUY", Dir: "open", Size: 1, Price: 102, Tid: 202, Oid: 9002},
+	} {
+		svc.OnFillIntent(ctx, s.venueID, in)
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		var n int
+		if err := pool.QueryRow(ctx, `SELECT COUNT(*)::int FROM copy_signals WHERE config_id=$1`, cfg.ID).Scan(&n); err != nil {
+			t.Fatalf("count signals: %v", err)
+		}
+		if n == 1 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("signals=%d want 1 after grouping window", n)
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	var size, price float64
+	if err := pool.QueryRow(ctx, `SELECT size, price FROM copy_signals WHERE config_id=$1`, cfg.ID).Scan(&size, &price); err != nil {
+		t.Fatalf("grouped signal: %v", err)
+	}
+	if math.Abs(size-2) > 1e-9 || math.Abs(price-101) > 1e-9 {
+		t.Fatalf("grouped size/price=%v/%v want 2/101", size, price)
+	}
+}
+
 func TestRepo_ExecuteSignal_ConcurrentDoubleCopy(t *testing.T) {
 	pool := testPool(t)
 	s := seedBase(t, pool)
@@ -193,6 +289,57 @@ func TestRepo_ExecuteSignal_ConcurrentDoubleCopy(t *testing.T) {
 	// One open of 100 notional at 0.05% => 0.05 fee. Cash = 1000 - 0.05.
 	if diff := cash - (1000 - 100*DefaultFeeRate); diff > 1e-6 || diff < -1e-6 {
 		t.Fatalf("cash=%v want ~999.95", cash)
+	}
+}
+
+func TestRepo_ExecuteSignalV2_RiskExposureSkips(t *testing.T) {
+	pool := testPool(t)
+	s := seedBase(t, pool)
+	repo := NewRepository(pool)
+	ctx := context.Background()
+	acct := s.account(t, repo)
+	cfg := s.config(t, repo, acct, TriggerAuto)
+	if _, err := pool.Exec(ctx, `UPDATE paper_accounts SET current_epoch=2 WHERE id=$1`, acct.ID); err != nil {
+		t.Fatal(err)
+	}
+	enabled := true
+	exposure := 1.0
+	if _, err := repo.UpdateAccountRisk(ctx, s.userID, acct.ID, UpdateRiskRequest{
+		Enabled: &enabled, MaxExposurePct: &exposure,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	store := NewMarkStore(nil, uuid.Nil, fakeMids{m: map[string]string{"BTC": "89900"}})
+	if err := store.Refresh(ctx); err != nil {
+		t.Fatal(err)
+	}
+	in := FillIntent{Wallet: s.wallet, Coin: "BTC", Side: "BUY", Dir: "Open Long",
+		Size: 0.002, Price: 90000, Tid: time.Now().UnixNano(), StartPosition: 0}
+	sig, created, err := repo.CreateSignalIfAbsent(ctx, cfg, in, DirOpen)
+	if err != nil || !created {
+		t.Fatalf("signal: %v created=%v", err, created)
+	}
+	got, err := repo.ExecuteSignal(ctx, sig.ID, 0.0005, 0.005, store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Status != SignalSkipped || got.Reason == nil || *got.Reason != ReasonRiskExposure {
+		t.Fatalf("status=%s reason=%v want SKIPPED/%s", got.Status, got.Reason, ReasonRiskExposure)
+	}
+	var positions int
+	if err := pool.QueryRow(ctx, `SELECT COUNT(*)::int FROM paper_positions WHERE account_id=$1 AND status='OPEN'`, acct.ID).Scan(&positions); err != nil {
+		t.Fatal(err)
+	}
+	if positions != 0 {
+		t.Fatalf("positions=%d want 0", positions)
+	}
+	var dayStart, peak float64
+	if err := pool.QueryRow(ctx, `SELECT day_start_equity, peak_equity FROM paper_accounts WHERE id=$1`, acct.ID).Scan(&dayStart, &peak); err != nil {
+		t.Fatal(err)
+	}
+	if dayStart != 1000 || peak != 1000 {
+		t.Fatalf("risk state day=%v peak=%v want 1000/1000", dayStart, peak)
 	}
 }
 
@@ -323,6 +470,13 @@ func TestMigration_CopyTrade_UpDownRoundTrip(t *testing.T) {
 		t.Fatalf("begin: %v", err)
 	}
 	defer tx.Rollback(ctx)
+	// Later v2 tables depend on the v1 tables; remove them inside this
+	// transaction so the v1 round-trip remains testable.
+	if _, err := tx.Exec(ctx, `
+		DROP TABLE IF EXISTS copy_signal_fills, position_contributions, paper_account_resets,
+			copy_watch_slots, mark_snapshot, fee_schedule, migration_state CASCADE`); err != nil {
+		t.Fatalf("drop v2 tables: %v", err)
+	}
 	if _, err := tx.Exec(ctx, string(down)); err != nil {
 		t.Fatalf("down: %v", err)
 	}

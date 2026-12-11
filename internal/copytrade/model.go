@@ -74,22 +74,53 @@ const (
 	ReasonRiskMarkStale      = "RISK_MARK_STALE"
 	ReasonRiskMaxNotional    = "MAX_NOTIONAL_PER_SIGNAL"
 	ReasonRiskMaxPositionNtl = "MAX_NOTIONAL_PER_POSITION"
+	ReasonRiskPaused         = "RISK_PAUSED"
+	ReasonRiskDailyLoss      = "RISK_DAILY_LOSS"
+	ReasonRiskDrawdown       = "RISK_DRAWDOWN"
 )
 
 // PaperAccountSummary is the account overview row (contract §8).
 type PaperAccountSummary struct {
-	ID            uuid.UUID  `json:"id"`
-	Name          string     `json:"name"`
-	Equity        float64    `json:"equity"`
-	CashBalance   float64    `json:"cash_balance"`
-	UnrealizedPnL float64    `json:"unrealized_pnl"`
-	RealizedPnL   float64    `json:"realized_pnl"`
-	Leverage      float64    `json:"leverage"`
-	HedgeMode     bool       `json:"hedge_mode"`
-	Status        string     `json:"status"`
-	OpenPositions int        `json:"open_positions"`
-	CreatedAt     time.Time  `json:"created_at"`
-	ResetAt       *time.Time `json:"reset_at"`
+	ID            uuid.UUID   `json:"id"`
+	Name          string      `json:"name"`
+	Equity        float64     `json:"equity"`
+	CashBalance   float64     `json:"cash_balance"`
+	UnrealizedPnL float64     `json:"unrealized_pnl"`
+	RealizedPnL   float64     `json:"realized_pnl"`
+	Leverage      float64     `json:"leverage"`
+	HedgeMode     bool        `json:"hedge_mode"`
+	Status        string      `json:"status"`
+	OpenPositions int         `json:"open_positions"`
+	CreatedAt     time.Time   `json:"created_at"`
+	ResetAt       *time.Time  `json:"reset_at"`
+	Risk          AccountRisk `json:"risk"`
+}
+
+// AccountRisk is the D8 account-level limit and pause state.
+type AccountRisk struct {
+	Enabled            bool       `json:"enabled"`
+	MaxExposurePct     *float64   `json:"max_exposure_pct"`
+	MaxCoinNotionalPct *float64   `json:"max_coin_notional_pct"`
+	MaxOpenPositions   *int       `json:"max_open_positions"`
+	DailyLossPct       *float64   `json:"daily_loss_pct"`
+	DrawdownPct        *float64   `json:"drawdown_pct"`
+	PausedBy           *string    `json:"paused_by"`
+	PausedAt           *time.Time `json:"paused_at"`
+	DayStartEquity     *float64   `json:"day_start_equity"`
+	DayKey             *string    `json:"day_key"`
+	PeakEquity         *float64   `json:"peak_equity"`
+}
+
+// UpdateRiskRequest is PATCH /v1/copy/accounts/:id/risk. A zero limit clears
+// the limit (null); paused_by="" resumes the account.
+type UpdateRiskRequest struct {
+	Enabled            *bool    `json:"enabled"`
+	MaxExposurePct     *float64 `json:"max_exposure_pct"`
+	MaxCoinNotionalPct *float64 `json:"max_coin_notional_pct"`
+	MaxOpenPositions   *int     `json:"max_open_positions"`
+	DailyLossPct       *float64 `json:"daily_loss_pct"`
+	DrawdownPct        *float64 `json:"drawdown_pct"`
+	PausedBy           *string  `json:"paused_by"`
 }
 
 // PaperAccountDetail embeds the summary plus the open/closed positions.
@@ -324,6 +355,31 @@ func (r CreateConfigRequest) Validate() error {
 
 func validGroupWindow(ms int) bool {
 	return ms == 0 || ms == 250 || ms == 500 || ms == 1000
+}
+
+func (r UpdateRiskRequest) Validate() error {
+	limits := map[string]*float64{
+		"max_exposure_pct":      r.MaxExposurePct,
+		"max_coin_notional_pct": r.MaxCoinNotionalPct,
+		"daily_loss_pct":        r.DailyLossPct,
+		"drawdown_pct":          r.DrawdownPct,
+	}
+	for name, v := range limits {
+		if v != nil && *v < 0 {
+			return domain.NewError(domain.ErrCodeValidation, name+" must be >= 0")
+		}
+	}
+	if r.MaxOpenPositions != nil && *r.MaxOpenPositions < 0 {
+		return domain.NewError(domain.ErrCodeValidation, "max_open_positions must be >= 0")
+	}
+	if r.PausedBy != nil {
+		switch *r.PausedBy {
+		case "", "manual", "daily_loss", "drawdown":
+		default:
+			return domain.NewError(domain.ErrCodeValidation, "invalid paused_by")
+		}
+	}
+	return nil
 }
 
 func (r UpdateConfigRequest) Validate() error {

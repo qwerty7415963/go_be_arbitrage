@@ -187,6 +187,8 @@ var expectedSecured = []string{
 	"POST /v1/copy/accounts/{id}/reset",
 	"GET /v1/copy/accounts/{id}/positions",
 	"GET /v1/copy/accounts/{id}/fills",
+	"GET /v1/copy/accounts/{id}/risk",
+	"PATCH /v1/copy/accounts/{id}/risk",
 	"GET /v1/copy/configs",
 	"POST /v1/copy/configs",
 	"PATCH /v1/copy/configs/{id}",

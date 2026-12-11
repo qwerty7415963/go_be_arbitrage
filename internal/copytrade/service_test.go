@@ -144,6 +144,22 @@ func TestExecuteByCallback_FeatureDisabled(t *testing.T) {
 	}
 }
 
+func TestGroupFlushDeadline(t *testing.T) {
+	first := time.Date(2026, 12, 11, 10, 0, 0, 0, time.UTC)
+	if got, want := groupFlushDeadline(first, first, 250*time.Millisecond), first.Add(250*time.Millisecond); !got.Equal(want) {
+		t.Fatalf("first fill: got %v want %v", got, want)
+	}
+	if got, want := groupFlushDeadline(first, first.Add(200*time.Millisecond), 250*time.Millisecond), first.Add(450*time.Millisecond); !got.Equal(want) {
+		t.Fatalf("tail debounce: got %v want %v", got, want)
+	}
+	if got, want := groupFlushDeadline(first, first.Add(900*time.Millisecond), 250*time.Millisecond), first.Add(time.Second); !got.Equal(want) {
+		t.Fatalf("max wait: got %v want %v", got, want)
+	}
+	if got, want := groupFlushDeadline(first, first.Add(2*time.Second), 250*time.Millisecond), first.Add(2*time.Second); !got.Equal(want) {
+		t.Fatalf("late fill: got %v want %v", got, want)
+	}
+}
+
 func TestNormalizePaging(t *testing.T) {
 	cases := []struct{ inP, inS, p, s int }{
 		{0, 0, 1, 20},

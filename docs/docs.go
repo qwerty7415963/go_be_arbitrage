@@ -1807,6 +1807,108 @@ const docTemplate = `{
                 }
             }
         },
+        "/v1/copy/accounts/{id}/risk": {
+            "get": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "description": "D8 limits plus pause/day/peak state. Requires JWT.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "copy-trade"
+                ],
+                "summary": "Get account risk limits",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Account ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/api.Response"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/copytrade.AccountRisk"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    }
+                }
+            },
+            "patch": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "description": "Partial D8 patch; 0 clears a limit, paused_by=\"\" resumes. Requires JWT.",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "copy-trade"
+                ],
+                "summary": "Update account risk limits",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Account ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "description": "Risk patch",
+                        "name": "request",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/copytrade.UpdateRiskRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/api.Response"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/copytrade.AccountRisk"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    }
+                }
+            }
+        },
         "/v1/copy/configs": {
             "get": {
                 "security": [
@@ -14099,6 +14201,44 @@ const docTemplate = `{
                 }
             }
         },
+        "copytrade.AccountRisk": {
+            "type": "object",
+            "properties": {
+                "daily_loss_pct": {
+                    "type": "number"
+                },
+                "day_key": {
+                    "type": "string"
+                },
+                "day_start_equity": {
+                    "type": "number"
+                },
+                "drawdown_pct": {
+                    "type": "number"
+                },
+                "enabled": {
+                    "type": "boolean"
+                },
+                "max_coin_notional_pct": {
+                    "type": "number"
+                },
+                "max_exposure_pct": {
+                    "type": "number"
+                },
+                "max_open_positions": {
+                    "type": "integer"
+                },
+                "paused_at": {
+                    "type": "string"
+                },
+                "paused_by": {
+                    "type": "string"
+                },
+                "peak_equity": {
+                    "type": "number"
+                }
+            }
+        },
         "copytrade.CallbackRequest": {
             "type": "object",
             "properties": {
@@ -14319,6 +14459,9 @@ const docTemplate = `{
                 "reset_at": {
                     "type": "string"
                 },
+                "risk": {
+                    "$ref": "#/definitions/copytrade.AccountRisk"
+                },
                 "status": {
                     "type": "string"
                 },
@@ -14359,6 +14502,9 @@ const docTemplate = `{
                 },
                 "reset_at": {
                     "type": "string"
+                },
+                "risk": {
+                    "$ref": "#/definitions/copytrade.AccountRisk"
                 },
                 "status": {
                     "type": "string"
@@ -14469,6 +14615,32 @@ const docTemplate = `{
                     "type": "number"
                 },
                 "trigger_mode": {
+                    "type": "string"
+                }
+            }
+        },
+        "copytrade.UpdateRiskRequest": {
+            "type": "object",
+            "properties": {
+                "daily_loss_pct": {
+                    "type": "number"
+                },
+                "drawdown_pct": {
+                    "type": "number"
+                },
+                "enabled": {
+                    "type": "boolean"
+                },
+                "max_coin_notional_pct": {
+                    "type": "number"
+                },
+                "max_exposure_pct": {
+                    "type": "number"
+                },
+                "max_open_positions": {
+                    "type": "integer"
+                },
+                "paused_by": {
                     "type": "string"
                 }
             }

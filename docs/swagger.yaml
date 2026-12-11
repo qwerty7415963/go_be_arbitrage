@@ -292,6 +292,31 @@ definitions:
     - message
     - signature
     type: object
+  copytrade.AccountRisk:
+    properties:
+      daily_loss_pct:
+        type: number
+      day_key:
+        type: string
+      day_start_equity:
+        type: number
+      drawdown_pct:
+        type: number
+      enabled:
+        type: boolean
+      max_coin_notional_pct:
+        type: number
+      max_exposure_pct:
+        type: number
+      max_open_positions:
+        type: integer
+      paused_at:
+        type: string
+      paused_by:
+        type: string
+      peak_equity:
+        type: number
+    type: object
   copytrade.CallbackRequest:
     properties:
       signal_id:
@@ -437,6 +462,8 @@ definitions:
         type: number
       reset_at:
         type: string
+      risk:
+        $ref: '#/definitions/copytrade.AccountRisk'
       status:
         type: string
       unrealized_pnl:
@@ -464,6 +491,8 @@ definitions:
         type: number
       reset_at:
         type: string
+      risk:
+        $ref: '#/definitions/copytrade.AccountRisk'
       status:
         type: string
       unrealized_pnl:
@@ -536,6 +565,23 @@ definitions:
       sizing_value:
         type: number
       trigger_mode:
+        type: string
+    type: object
+  copytrade.UpdateRiskRequest:
+    properties:
+      daily_loss_pct:
+        type: number
+      drawdown_pct:
+        type: number
+      enabled:
+        type: boolean
+      max_coin_notional_pct:
+        type: number
+      max_exposure_pct:
+        type: number
+      max_open_positions:
+        type: integer
+      paused_by:
         type: string
     type: object
   execution.CreateExecutionRequest:
@@ -4686,6 +4732,66 @@ paths:
       security:
       - BearerAuth: []
       summary: Reset a paper account
+      tags:
+      - copy-trade
+  /v1/copy/accounts/{id}/risk:
+    get:
+      description: D8 limits plus pause/day/peak state. Requires JWT.
+      parameters:
+      - description: Account ID
+        in: path
+        name: id
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            allOf:
+            - $ref: '#/definitions/api.Response'
+            - properties:
+                data:
+                  $ref: '#/definitions/copytrade.AccountRisk'
+              type: object
+      security:
+      - BearerAuth: []
+      summary: Get account risk limits
+      tags:
+      - copy-trade
+    patch:
+      consumes:
+      - application/json
+      description: Partial D8 patch; 0 clears a limit, paused_by="" resumes. Requires
+        JWT.
+      parameters:
+      - description: Account ID
+        in: path
+        name: id
+        required: true
+        type: string
+      - description: Risk patch
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/copytrade.UpdateRiskRequest'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            allOf:
+            - $ref: '#/definitions/api.Response'
+            - properties:
+                data:
+                  $ref: '#/definitions/copytrade.AccountRisk'
+              type: object
+      security:
+      - BearerAuth: []
+      summary: Update account risk limits
       tags:
       - copy-trade
   /v1/copy/configs:

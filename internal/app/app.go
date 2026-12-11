@@ -827,6 +827,7 @@ func (a *App) Run() error {
 		go a.markStore.Start(ctx)
 	}
 	if a.copyTradeService != nil {
+		a.copyTradeService.Start(ctx)
 		go runCopySignalExpiry(ctx, a.logger, a.copyTradeService)
 	}
 	quit := make(chan os.Signal, 1)

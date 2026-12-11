@@ -358,6 +358,7 @@ func mapFill(wallet string, ev trader.WalletEvent) (Intent, bool) {
 		"fee":            f.Fee,
 		"fees":           f.Fee,
 		"tid":            f.Tid,
+		"oid":            f.Oid,
 		"dir":            dir,
 		"start_position": f.StartPosition,
 		"time":           f.Time,

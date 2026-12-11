@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -32,6 +33,10 @@ type Service struct {
 	secret    []byte
 	marks     MarkPriceProvider
 	notifier  Notifier
+
+	groupMu  sync.Mutex
+	groups   map[groupKey]*pendingGroup
+	groupCtx context.Context
 }
 
 // NewService builds the copy-trade service. jwtSecret seeds the HMAC used to
@@ -46,9 +51,25 @@ func NewService(repo *Repository, enabled bool, jwtSecret string, signalTTL time
 		mmr:       DefaultMaintenanceMarginRatio,
 		signalTTL: signalTTL,
 		secret:    []byte("copy-trade:callback:v1:" + jwtSecret),
+		groups:    make(map[groupKey]*pendingGroup),
+		groupCtx:  context.Background(),
 	}
 	s.enabled.Store(enabled)
 	return s
+}
+
+// Start binds the grouping worker to the application lifecycle. Without it
+// grouped fills still flush using a background context.
+func (s *Service) Start(ctx context.Context) {
+	if s == nil {
+		return
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	s.groupMu.Lock()
+	s.groupCtx = ctx
+	s.groupMu.Unlock()
 }
 
 // Enabled reports whether the feature flag is on.
@@ -95,6 +116,25 @@ func (s *Service) marksFor(ctx context.Context, positions []*PaperPosition) map[
 // Accounts
 // ---------------------------------------------------------------------------
 
+func riskDTO(a *accountRecord) AccountRisk {
+	if a == nil {
+		return AccountRisk{}
+	}
+	return AccountRisk{
+		Enabled:            a.RiskEnabled,
+		MaxExposurePct:     a.MaxExposurePct,
+		MaxCoinNotionalPct: a.MaxCoinNotionalPct,
+		MaxOpenPositions:   a.MaxOpenPositions,
+		DailyLossPct:       a.DailyLossPct,
+		DrawdownPct:        a.DrawdownPct,
+		PausedBy:           a.PausedBy,
+		PausedAt:           a.PausedAt,
+		DayStartEquity:     a.DayStartEquity,
+		DayKey:             a.DayKey,
+		PeakEquity:         a.PeakEquity,
+	}
+}
+
 func (s *Service) accountSummary(ctx context.Context, a *accountRecord, positions []*PaperPosition) *PaperAccountSummary {
 	marks := s.marksFor(ctx, positions)
 	var realized float64
@@ -118,6 +158,7 @@ func (s *Service) accountSummary(ctx context.Context, a *accountRecord, position
 		OpenPositions: open,
 		CreatedAt:     a.CreatedAt,
 		ResetAt:       a.ResetAt,
+		Risk:          riskDTO(a),
 	}
 }
 
@@ -144,7 +185,33 @@ func (s *Service) CreateAccount(ctx context.Context, userID uuid.UUID, req Creat
 	if err != nil {
 		return nil, err
 	}
+	if s.Enabled() {
+		if withRisk, err := s.repo.SetDefaultRisk(ctx, userID, a.ID); err == nil {
+			a = withRisk
+		}
+	}
 	return s.accountSummary(ctx, a, nil), nil
+}
+
+func (s *Service) GetAccountRisk(ctx context.Context, userID, accountID uuid.UUID) (*AccountRisk, error) {
+	a, err := s.repo.GetAccount(ctx, userID, accountID)
+	if err != nil {
+		return nil, err
+	}
+	risk := riskDTO(a)
+	return &risk, nil
+}
+
+func (s *Service) UpdateAccountRisk(ctx context.Context, userID, accountID uuid.UUID, req UpdateRiskRequest) (*AccountRisk, error) {
+	if err := req.Validate(); err != nil {
+		return nil, err
+	}
+	a, err := s.repo.UpdateAccountRisk(ctx, userID, accountID, req)
+	if err != nil {
+		return nil, err
+	}
+	risk := riskDTO(a)
+	return &risk, nil
 }
 
 func (s *Service) ListAccounts(ctx context.Context, userID uuid.UUID, page, pageSize int) ([]*PaperAccountSummary, int, error) {
@@ -427,11 +494,166 @@ func (s *Service) HandleCallbackData(ctx context.Context, data string) error {
 // Ingest
 // ---------------------------------------------------------------------------
 
+const groupMaxWait = time.Second
+
+type groupKey struct {
+	configID uuid.UUID
+	wallet   string
+	coin     string
+	side     string
+	oid      int64
+}
+
+type pendingGroup struct {
+	key      groupKey
+	cfg      *configRecord
+	firstAt  time.Time
+	deadline time.Time
+	timer    *time.Timer
+	dirs     map[string][]FillIntent
+}
+
+// groupFlushDeadline applies the debounce tail with the 1000ms maximum wait.
+func groupFlushDeadline(first, now time.Time, tail time.Duration) time.Time {
+	deadline := now.Add(tail)
+	if max := first.Add(groupMaxWait); deadline.After(max) {
+		deadline = max
+	}
+	if deadline.Before(now) {
+		deadline = now
+	}
+	return deadline
+}
+
+func (s *Service) groupContext() context.Context {
+	s.groupMu.Lock()
+	defer s.groupMu.Unlock()
+	if s.groupCtx == nil {
+		return context.Background()
+	}
+	return s.groupCtx
+}
+
+// enqueueGroup buffers one fill in its D9 order group. The first fill arms the
+// debounce timer; each later fill may extend it up to groupMaxWait.
+func (s *Service) enqueueGroup(cfg *configRecord, wallet string, intent FillIntent, dir string) {
+	tail := time.Duration(cfg.GroupWindowMS) * time.Millisecond
+	if tail <= 0 {
+		return
+	}
+	now := time.Now()
+	key := groupKey{
+		configID: cfg.ID,
+		wallet:   wallet,
+		coin:     strings.ToUpper(strings.TrimSpace(intent.Coin)),
+		side:     strings.ToUpper(strings.TrimSpace(intent.Side)),
+		oid:      intent.Oid,
+	}
+	s.groupMu.Lock()
+	g := s.groups[key]
+	if g == nil {
+		g = &pendingGroup{
+			key:     key,
+			cfg:     cfg,
+			firstAt: now,
+			dirs:    make(map[string][]FillIntent),
+		}
+		s.groups[key] = g
+	}
+	g.dirs[dir] = append(g.dirs[dir], intent)
+	deadline := groupFlushDeadline(g.firstAt, now, tail)
+	if g.deadline.IsZero() || deadline.After(g.deadline) {
+		g.deadline = deadline
+		if g.timer != nil {
+			g.timer.Stop()
+		}
+		g.timer = time.AfterFunc(time.Until(deadline), func() {
+			s.flushGroup(key)
+		})
+	}
+	s.groupMu.Unlock()
+}
+
+func (s *Service) flushGroup(key groupKey) {
+	ctx := s.groupContext()
+	if ctx.Err() != nil {
+		s.groupMu.Lock()
+		delete(s.groups, key)
+		s.groupMu.Unlock()
+		return
+	}
+	now := time.Now()
+	s.groupMu.Lock()
+	g := s.groups[key]
+	if g == nil {
+		s.groupMu.Unlock()
+		return
+	}
+	if now.Before(g.deadline) {
+		g.timer = time.AfterFunc(time.Until(g.deadline), func() {
+			s.flushGroup(key)
+		})
+		s.groupMu.Unlock()
+		return
+	}
+	delete(s.groups, key)
+	s.groupMu.Unlock()
+
+	if !s.Enabled() || s.repo == nil {
+		return
+	}
+	// D9 dir protection: a reversal order emits close before open.
+	for _, dir := range []string{DirClose, DirOpen} {
+		fills := g.dirs[dir]
+		if len(fills) == 0 {
+			continue
+		}
+		s.persistGroup(ctx, g, dir, fills)
+	}
+}
+
+func (s *Service) persistGroup(ctx context.Context, g *pendingGroup, dir string, fills []FillIntent) {
+	sig, created, err := s.repo.CreateGroupedSignal(ctx, g.cfg, g.key.wallet,
+		g.key.coin, g.key.side, dir, g.key.oid, fills)
+	if err != nil {
+		slog.Warn("copytrade: create grouped signal failed", "config_id", g.cfg.ID, "err", err)
+		return
+	}
+	if !created {
+		return
+	}
+	if g.cfg.TriggerMode == TriggerAuto {
+		if _, err := s.repo.ExecuteSignal(ctx, sig.ID, s.feeRate, s.mmr, s.marks); err != nil {
+			slog.Warn("copytrade: auto execute failed", "signal_id", sig.ID, "err", err)
+		}
+		return
+	}
+	s.sendManualMessage(ctx, g.cfg, sig)
+}
+
+func (s *Service) emitSignal(ctx context.Context, cfg *configRecord, intent FillIntent, dir string) {
+	sig, created, err := s.repo.CreateSignalIfAbsent(ctx, cfg, intent, dir)
+	if err != nil {
+		slog.Warn("copytrade: create signal failed", "config_id", cfg.ID, "err", err)
+		return
+	}
+	if !created {
+		return
+	}
+	if cfg.TriggerMode == TriggerAuto {
+		if _, err := s.repo.ExecuteSignal(ctx, sig.ID, s.feeRate, s.mmr, s.marks); err != nil {
+			slog.Warn("copytrade: auto execute failed", "signal_id", sig.ID, "err", err)
+		}
+		return
+	}
+	s.sendManualMessage(ctx, cfg, sig)
+}
+
 // OnFillIntent is the notify fan-out hook. It resolves enabled configs for
-// (venue, wallet), creates exactly one signal per fill (dedup), and either
+// (venue, wallet), groups fills by order when configured, and either
 // auto-executes or sends the manual button.
 func (s *Service) OnFillIntent(ctx context.Context, venueID uuid.UUID, intent FillIntent) {
-	if !s.Enabled() || venueID == uuid.Nil {
+	if !s.Enabled() || venueID == uuid.Nil || s.repo == nil {
 		return
 	}
 	dir, ok := NormalizeDir(intent.Dir)
@@ -451,21 +673,11 @@ func (s *Service) OnFillIntent(ctx context.Context, venueID uuid.UUID, intent Fi
 		return
 	}
 	for _, cfg := range cfgs {
-		sig, created, err := s.repo.CreateSignalIfAbsent(ctx, cfg, intent, dir)
-		if err != nil {
-			slog.Warn("copytrade: create signal failed", "config_id", cfg.ID, "err", err)
+		if cfg.GroupWindowMS > 0 && intent.Oid > 0 && intent.Tid > 0 {
+			s.enqueueGroup(cfg, wallet, intent, dir)
 			continue
 		}
-		if !created {
-			continue
-		}
-		if cfg.TriggerMode == TriggerAuto {
-			if _, err := s.repo.ExecuteSignal(ctx, sig.ID, s.feeRate, s.mmr, s.marks); err != nil {
-				slog.Warn("copytrade: auto execute failed", "signal_id", sig.ID, "err", err)
-			}
-			continue
-		}
-		s.sendManualMessage(ctx, cfg, sig)
+		s.emitSignal(ctx, cfg, intent, dir)
 	}
 }
 
