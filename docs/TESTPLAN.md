@@ -2307,19 +2307,19 @@ Migration `000058_copy_trade` (contract labels it 000057 but that slot is alread
 
 | Case | Function | Input | Expected |
 |------|----------|-------|----------|
-| CT-U-01 | MapAction | open/close × BUY/SELL | open BUY?LONG, open SELL?SHORT, close SELL?reduce LONG, close BUY?reduce SHORT |
+| CT-U-01 | MapAction | open/close ï¿½ BUY/SELL | open BUY?LONG, open SELL?SHORT, close SELL?reduce LONG, close BUY?reduce SHORT |
 | CT-U-02 | NormalizeDir | "Open Long", "close", "deposit" | open, close, not-ok |
-| CT-U-03 | TargetNotional | FIXED / PCT_EQUITY / RATIO | sizing_value / pct×equity / ratio×traderNotional |
+| CT-U-03 | TargetNotional | FIXED / PCT_EQUITY / RATIO | sizing_value / pctï¿½equity / ratioï¿½traderNotional |
 | CT-U-04 | TargetNotional cap | max_notional_usd > 0 and 0 | min(target, cap); 0 = no cap |
 | CT-U-05 | Margin/Qty | notional/leverage; notional/price | correct; zero price ? 0 |
 | CT-U-06 | UnrealizedPnL | long/short mark up/down | signed correctly |
-| CT-U-07 | LiquidationPrice | LONG/SHORT, entry*(1±1/lev+mmr) | mirrored; lev 0 ? 0 |
-| CT-U-08 | Fee/RealizedPnL | notional×feeRate; reduce net of fee | correct |
+| CT-U-07 | LiquidationPrice | LONG/SHORT, entry*(1ï¿½1/lev+mmr) | mirrored; lev 0 ? 0 |
+| CT-U-08 | Fee/RealizedPnL | notionalï¿½feeRate; reduce net of fee | correct |
 | CT-U-09 | Equity/FreeMargin | cash + Supnl - Smargin | correct; closed excluded |
 | CT-U-10 | DecideHedge open | hedge off opposite / hedge on / same-side add | skip `opposite_position_open` / allow / add |
 | CT-U-11 | DecideHedge reduce | cap at size / partial / no position | capped / partial / skip `no_matching_position` |
 | CT-U-12 | CallbackData HMAC | sign?parse?verify; tamper | roundtrip; =64 bytes; tamper fails |
-| CT-U-13 | Validate | account/config request bounds | §9 rules enforced |
+| CT-U-13 | Validate | account/config request bounds | ï¿½9 rules enforced |
 
 ### 20.2 Handler
 
@@ -2353,3 +2353,24 @@ Migration `000058_copy_trade` (contract labels it 000057 but that slot is alread
 
 Followed fill ? auto copy position; Telegram callback executes manual copy;
 insufficient margin ? SKIPPED; reset restores balance.
+
+### 20.5 Copy-trade feature flag (admin API, 2026-12-10)
+
+| Case | Function | Scenario | Expected |
+|------|----------|----------|----------|
+| CT-FLAG-01 | appsettings.CopyTradeEnabled | no row / invalid value | default false, cache primed |
+| CT-FLAG-02 | appsettings.SetCopyTradeEnabled | admin PATCH copy_trade_enabled=true | persisted "true", cache updated |
+| CT-FLAG-03 | GET /v1/public/features | flag on/off | `{copy_trade_enabled: bool}` without auth |
+| CT-FLAG-04 | PATCH /v1/admin/settings | copy_trade_enabled | 200 AdminSettings with new value |
+| CT-FLAG-05 | copytrade.Handler | flag off then on without restart | 404 COMMON-909 then 200 |
+| CT-FLAG-06 | copytrade.Service.ExecuteByCallback | flag off | COMMON-909, no execution |
+
+### 20.6 Copy-trade follow/config fixes (2026-12-10)
+
+| Case | Function | Scenario | Expected |
+|------|----------|----------|----------|
+| CT-CFG-01 | Repository.CreateConfig | wallet not followed | COPY-001 (422) |
+| CT-CFG-02 | Repository.UpdateConfig | move to own second account | paper_account_id updated |
+| CT-CFG-03 | Repository.UpdateConfig | move to another user's account | AUTH-005 forbidden |
+| CT-CFG-04 | Repository.UpdateConfig | missing target account | COMMON-903 |
+| CT-CFG-05 | Service.UpdateConfig | PATCH paper_account_id | merged and persisted |

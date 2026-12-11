@@ -39,23 +39,34 @@ type ServiceAPI interface {
 
 // Handler exposes the copy-trade REST surface (contract §7).
 type Handler struct {
-	svc     ServiceAPI
-	enabled bool
+	svc ServiceAPI
 }
 
 func NewHandler(svc ServiceAPI) *Handler {
-	enabled := svc != nil && svc.Enabled()
-	return &Handler{svc: svc, enabled: enabled}
+	return &Handler{svc: svc}
+}
+
+// requireEnabled gates every copy-trade route on the runtime admin flag so the
+// feature can be toggled without a restart. A disabled feature keeps the
+// "route not mounted" contract by answering 404 with FEATURE_DISABLED.
+func (h *Handler) requireEnabled(c *gin.Context) {
+	if h == nil || h.svc == nil || !h.svc.Enabled() {
+		api.RespondError(c, domain.NewError(domain.ErrCodeFeatureDisabled, "copy trade is disabled"))
+		c.Abort()
+		return
+	}
+	c.Next()
 }
 
 // RegisterRoutes mounts /v1/copy. Everything is JWT-scoped except the
-// HMAC-signed Telegram callback (contract §7.3). Routes are not mounted when
-// COPY_TRADE_ENABLED is off (contract §16).
+// HMAC-signed Telegram callback (contract §7.3). The routes stay mounted and
+// are gated by the runtime admin flag (app_settings.copy_trade_enabled).
 func (h *Handler) RegisterRoutes(router *gin.RouterGroup, jwtMiddleware ...gin.HandlerFunc) {
-	if h == nil || !h.enabled {
+	if h == nil || h.svc == nil {
 		return
 	}
 	g := router.Group("/copy")
+	g.Use(h.requireEnabled)
 	// HMAC callback (no JWT).
 	g.POST("/telegram/callback", h.TelegramCallback)
 

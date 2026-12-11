@@ -102,6 +102,8 @@
   "COMMON-906": "Quá thời gian chờ",
   "COMMON-907": "Dữ liệu quá lớn",
   "COMMON-908": "Phương thức không được phép",
+  "COMMON-909": "Tính năng đang tắt",
+  "COPY-001": "Cần theo dõi trader trước khi tạo cấu hình sao chép",
   "INVALID_FILTER": "Bộ lọc không hợp lệ",
   "validation.required": "{field} là bắt buộc",
   "validation.email": "Định dạng email không hợp lệ",

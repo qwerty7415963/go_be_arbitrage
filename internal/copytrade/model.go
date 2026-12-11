@@ -60,6 +60,20 @@ const (
 	ReasonLiquidated           = "liquidated"
 	ReasonAccountArchived      = "account_archived"
 	ReasonConfigDisabled       = "config_disabled"
+
+	// v2 structured reasons
+	ReasonPriceWorse         = "PRICE_WORSE_THAN_TRADER"
+	ReasonNoPositionBaseline = "NO_POSITION_BASELINE"
+	ReasonDustBelowStep      = "DUST_BELOW_STEP"
+	ReasonConfigContribution = "CONFIG_CONTRIBUTION_EXCEEDED"
+	ReasonOrderBudget        = "ORDER_BUDGET_EXHAUSTED"
+	ReasonCancelByReset      = "CANCELLED_BY_RESET"
+	ReasonRiskExposure       = "RISK_EXPOSURE"
+	ReasonRiskCoinNotional   = "RISK_COIN_NOTIONAL"
+	ReasonRiskMaxPositions   = "RISK_MAX_POSITIONS"
+	ReasonRiskMarkStale      = "RISK_MARK_STALE"
+	ReasonRiskMaxNotional    = "MAX_NOTIONAL_PER_SIGNAL"
+	ReasonRiskMaxPositionNtl = "MAX_NOTIONAL_PER_POSITION"
 )
 
 // PaperAccountSummary is the account overview row (contract §8).
@@ -120,19 +134,34 @@ type PaperFill struct {
 
 // CopyConfig is one trader→account copy configuration (contract §8).
 type CopyConfig struct {
-	ID               uuid.UUID `json:"id"`
-	PaperAccountID   uuid.UUID `json:"paper_account_id"`
-	Venue            string    `json:"venue"`
-	WalletAddress    string    `json:"wallet_address"`
-	TriggerMode      string    `json:"trigger_mode"`
-	SizingMode       string    `json:"sizing_mode"`
-	SizingValue      float64   `json:"sizing_value"`
-	MaxNotionalUSD   float64   `json:"max_notional_usd"`
-	LeverageOverride *float64  `json:"leverage_override"`
-	Enabled          bool      `json:"enabled"`
-	CreatedAt        time.Time `json:"created_at"`
-	UpdatedAt        time.Time `json:"updated_at"`
+	ID                     uuid.UUID `json:"id"`
+	PaperAccountID         uuid.UUID `json:"paper_account_id"`
+	Venue                  string    `json:"venue"`
+	WalletAddress          string    `json:"wallet_address"`
+	TriggerMode            string    `json:"trigger_mode"`
+	SizingMode             string    `json:"sizing_mode"`
+	SizingValue            float64   `json:"sizing_value"`
+	MaxNotionalUSD         float64   `json:"max_notional_usd"`
+	MaxNotionalPerSignal   float64   `json:"max_notional_per_signal"`
+	MaxNotionalPerPosition float64   `json:"max_notional_per_position"`
+	LeverageOverride       *float64  `json:"leverage_override"`
+	Enabled                bool      `json:"enabled"`
+	EntryGuard             string    `json:"entry_guard"`
+	ExistingPositionsMode  string    `json:"existing_positions_mode"`
+	GroupWindowMS          int       `json:"group_window_ms"`
+	OverCapacity           bool      `json:"over_capacity"`
+	WindingDown            bool      `json:"winding_down"`
+	SourceState            *string   `json:"source_state"`
+	CreatedAt              time.Time `json:"created_at"`
+	UpdatedAt              time.Time `json:"updated_at"`
 }
+
+const (
+	GuardStrictValue = "strict"
+	GuardOffValue    = "off"
+
+	ExistingPositionsNewOnly = "new_only"
+)
 
 // CopySignal is one copy attempt and doubles as the activity feed (contract §8).
 type CopySignal struct {
@@ -169,35 +198,48 @@ type UpdateAccountRequest struct {
 
 // CreateConfigRequest is POST /v1/copy/configs.
 type CreateConfigRequest struct {
-	PaperAccountID   uuid.UUID `json:"paper_account_id"`
-	Venue            string    `json:"venue"`
-	WalletAddress    string    `json:"wallet_address"`
-	TriggerMode      string    `json:"trigger_mode"`
-	SizingMode       string    `json:"sizing_mode"`
-	SizingValue      float64   `json:"sizing_value"`
-	MaxNotionalUSD   *float64  `json:"max_notional_usd"`
-	LeverageOverride *float64  `json:"leverage_override"`
+	PaperAccountID         uuid.UUID `json:"paper_account_id"`
+	Venue                  string    `json:"venue"`
+	WalletAddress          string    `json:"wallet_address"`
+	TriggerMode            string    `json:"trigger_mode"`
+	SizingMode             string    `json:"sizing_mode"`
+	SizingValue            float64   `json:"sizing_value"`
+	MaxNotionalUSD         *float64  `json:"max_notional_usd"`
+	MaxNotionalPerSignal   *float64  `json:"max_notional_per_signal"`
+	MaxNotionalPerPosition *float64  `json:"max_notional_per_position"`
+	LeverageOverride       *float64  `json:"leverage_override"`
+	EntryGuard             string    `json:"entry_guard"`
+	ExistingPositionsMode  string    `json:"existing_positions_mode"`
+	GroupWindowMS          *int      `json:"group_window_ms"`
 }
 
 // UpdateConfigRequest is PATCH /v1/copy/configs/:id (all optional).
 type UpdateConfigRequest struct {
-	TriggerMode      *string  `json:"trigger_mode"`
-	SizingMode       *string  `json:"sizing_mode"`
-	SizingValue      *float64 `json:"sizing_value"`
-	MaxNotionalUSD   *float64 `json:"max_notional_usd"`
-	LeverageOverride *float64 `json:"leverage_override"`
-	Enabled          *bool    `json:"enabled"`
+	PaperAccountID         *uuid.UUID `json:"paper_account_id"`
+	TriggerMode            *string    `json:"trigger_mode"`
+	SizingMode             *string    `json:"sizing_mode"`
+	SizingValue            *float64   `json:"sizing_value"`
+	MaxNotionalUSD         *float64   `json:"max_notional_usd"`
+	MaxNotionalPerSignal   *float64   `json:"max_notional_per_signal"`
+	MaxNotionalPerPosition *float64   `json:"max_notional_per_position"`
+	LeverageOverride       *float64   `json:"leverage_override"`
+	Enabled                *bool      `json:"enabled"`
+	EntryGuard             *string    `json:"entry_guard"`
+	ExistingPositionsMode  *string    `json:"existing_positions_mode"`
+	GroupWindowMS          *int       `json:"group_window_ms"`
 }
 
 // FillIntent is a normalized notify fill intent (position_opened/closed).
 type FillIntent struct {
-	Wallet string
-	Coin   string
-	Side   string
-	Dir    string
-	Size   float64
-	Price  float64
-	Tid    int64
+	Wallet        string
+	Coin          string
+	Side          string
+	Dir           string
+	Size          float64
+	Price         float64
+	Tid           int64
+	Oid           int64
+	StartPosition float64
 }
 
 // CallbackRequest is POST /v1/copy/telegram/callback.
@@ -259,10 +301,29 @@ func (r CreateConfigRequest) Validate() error {
 	if r.MaxNotionalUSD != nil && *r.MaxNotionalUSD < 0 {
 		return domain.NewError(domain.ErrCodeValidation, "max_notional_usd must be >= 0")
 	}
+	if r.MaxNotionalPerSignal != nil && *r.MaxNotionalPerSignal < 0 {
+		return domain.NewError(domain.ErrCodeValidation, "max_notional_per_signal must be >= 0")
+	}
+	if r.MaxNotionalPerPosition != nil && *r.MaxNotionalPerPosition < 0 {
+		return domain.NewError(domain.ErrCodeValidation, "max_notional_per_position must be >= 0")
+	}
+	if r.EntryGuard != "" && r.EntryGuard != GuardStrictValue && r.EntryGuard != GuardOffValue {
+		return domain.NewError(domain.ErrCodeValidation, "entry_guard must be strict or off")
+	}
+	if r.ExistingPositionsMode != "" && r.ExistingPositionsMode != ExistingPositionsNewOnly {
+		return domain.NewError(domain.ErrCodeValidation, "existing_positions_mode must be new_only")
+	}
+	if r.GroupWindowMS != nil && !validGroupWindow(*r.GroupWindowMS) {
+		return domain.NewError(domain.ErrCodeValidation, "group_window_ms must be 0, 250, 500 or 1000")
+	}
 	if r.LeverageOverride != nil && (*r.LeverageOverride < 1 || *r.LeverageOverride > 50) {
 		return domain.NewError(domain.ErrCodeValidation, "leverage_override must be in [1, 50]")
 	}
 	return nil
+}
+
+func validGroupWindow(ms int) bool {
+	return ms == 0 || ms == 250 || ms == 500 || ms == 1000
 }
 
 func (r UpdateConfigRequest) Validate() error {
@@ -290,6 +351,21 @@ func (r UpdateConfigRequest) Validate() error {
 	}
 	if r.MaxNotionalUSD != nil && *r.MaxNotionalUSD < 0 {
 		return domain.NewError(domain.ErrCodeValidation, "max_notional_usd must be >= 0")
+	}
+	if r.MaxNotionalPerSignal != nil && *r.MaxNotionalPerSignal < 0 {
+		return domain.NewError(domain.ErrCodeValidation, "max_notional_per_signal must be >= 0")
+	}
+	if r.MaxNotionalPerPosition != nil && *r.MaxNotionalPerPosition < 0 {
+		return domain.NewError(domain.ErrCodeValidation, "max_notional_per_position must be >= 0")
+	}
+	if r.EntryGuard != nil && *r.EntryGuard != GuardStrictValue && *r.EntryGuard != GuardOffValue {
+		return domain.NewError(domain.ErrCodeValidation, "entry_guard must be strict or off")
+	}
+	if r.ExistingPositionsMode != nil && *r.ExistingPositionsMode != ExistingPositionsNewOnly {
+		return domain.NewError(domain.ErrCodeValidation, "existing_positions_mode must be new_only")
+	}
+	if r.GroupWindowMS != nil && !validGroupWindow(*r.GroupWindowMS) {
+		return domain.NewError(domain.ErrCodeValidation, "group_window_ms must be 0, 250, 500 or 1000")
 	}
 	if r.LeverageOverride != nil && (*r.LeverageOverride < 1 || *r.LeverageOverride > 50) {
 		return domain.NewError(domain.ErrCodeValidation, "leverage_override must be in [1, 50]")

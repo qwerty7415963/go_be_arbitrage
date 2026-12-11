@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"flag"
 	"fmt"
 	"os"
@@ -11,6 +12,7 @@ import (
 	"github.com/qwerty7415963/go_be_arbitrage/internal/app"
 	"github.com/qwerty7415963/go_be_arbitrage/internal/auth"
 	"github.com/qwerty7415963/go_be_arbitrage/internal/config"
+	"github.com/qwerty7415963/go_be_arbitrage/internal/copytrade"
 	"github.com/qwerty7415963/go_be_arbitrage/internal/database"
 	"github.com/qwerty7415963/go_be_arbitrage/internal/i18n"
 	"github.com/qwerty7415963/go_be_arbitrage/internal/trader"
@@ -59,6 +61,32 @@ func main() {
 			fmt.Fprintln(os.Stderr, "migrate:", err)
 			os.Exit(1)
 		}
+		return
+	}
+
+	// Subcommand: copy-cutover (D1 one-time data cutover; -apply to write)
+	if len(os.Args) > 1 && os.Args[1] == "copy-cutover" {
+		apply := false
+		for _, arg := range os.Args[2:] {
+			if arg == "-apply" || arg == "--apply" {
+				apply = true
+			}
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+		defer cancel()
+		db, err := database.New(ctx, cfg.Database)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "db:", err)
+			os.Exit(1)
+		}
+		defer db.Close()
+		report, err := copytrade.RunCutover(ctx, db.Pool(), apply)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "copy-cutover:", err)
+			os.Exit(1)
+		}
+		out, _ := json.MarshalIndent(report, "", "  ")
+		fmt.Println(string(out))
 		return
 	}
 

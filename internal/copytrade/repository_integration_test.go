@@ -5,6 +5,7 @@ package copytrade
 import (
 	"context"
 	"fmt"
+	"math"
 	"os"
 	"sync"
 	"testing"
@@ -270,6 +271,31 @@ func isAppErr(err error, target **domain.AppError) bool {
 	return ok
 }
 
+func TestRepo_UpdateConfig_MoveAccount(t *testing.T) {
+	pool := testPool(t)
+	s := seedBase(t, pool)
+	repo := NewRepository(pool)
+	ctx := context.Background()
+
+	first := s.account(t, repo)
+	second, err := repo.CreateAccount(ctx, s.userID, CreateAccountRequest{
+		Name: "second", StartingBalance: 500, Leverage: 2,
+	})
+	if err != nil {
+		t.Fatalf("create second account: %v", err)
+	}
+	cfg := s.config(t, repo, first, TriggerManual)
+
+	cfg.PaperAccountID = second.ID
+	updated, err := repo.UpdateConfig(ctx, s.userID, cfg.ID, cfg)
+	if err != nil {
+		t.Fatalf("update config: %v", err)
+	}
+	if updated.PaperAccountID != second.ID {
+		t.Fatalf("paper_account_id = %s, want %s", updated.PaperAccountID, second.ID)
+	}
+}
+
 func TestMigration_CopyTrade_UpDownRoundTrip(t *testing.T) {
 	pool := testPool(t)
 	defer pool.Close()
@@ -316,5 +342,108 @@ func TestMigration_CopyTrade_UpDownRoundTrip(t *testing.T) {
 		if exists == nil {
 			t.Fatalf("%s missing after up", tbl)
 		}
+	}
+}
+
+func TestRepo_ExecuteSignalV2_OpenStrict(t *testing.T) {
+	pool := testPool(t)
+	s := seedBase(t, pool)
+	repo := NewRepository(pool)
+	ctx := context.Background()
+	acct := s.account(t, repo)
+	cfg := s.config(t, repo, acct, TriggerAuto)
+	if _, err := pool.Exec(ctx, `UPDATE paper_accounts SET current_epoch=2 WHERE id=$1`, acct.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	store := NewMarkStore(nil, uuid.Nil, fakeMids{m: map[string]string{"BTC": "89900"}})
+	if err := store.Refresh(ctx); err != nil {
+		t.Fatal(err)
+	}
+	in := FillIntent{Wallet: s.wallet, Coin: "BTC", Side: "BUY", Dir: "Open Long",
+		Size: 0.002, Price: 90000, Tid: time.Now().UnixNano(), StartPosition: 0}
+	sig, created, err := repo.CreateSignalIfAbsent(ctx, cfg, in, DirOpen)
+	if err != nil || !created {
+		t.Fatalf("signal: %v created=%v", err, created)
+	}
+	got, err := repo.ExecuteSignal(ctx, sig.ID, 0.0005, 0.005, store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Status != SignalExecuted {
+		t.Fatalf("status=%s reason=%v", got.Status, got.Reason)
+	}
+
+	var size, entry float64
+	var src uuid.UUID
+	if err := pool.QueryRow(ctx, `
+		SELECT size, entry_price, source_config_id FROM paper_positions
+		WHERE account_id=$1 AND epoch=2 AND status='OPEN'`, acct.ID).Scan(&size, &entry, &src); err != nil {
+		t.Fatal(err)
+	}
+	wantQty := 100.0 / 90000.0
+	if math.Abs(size-wantQty) > 1e-9 || entry != 90000 || src != cfg.ID {
+		t.Fatalf("position size=%v entry=%v src=%v", size, entry, src)
+	}
+
+	var traderPrice, mark float64
+	var pv float64
+	var source string
+	if err := pool.QueryRow(ctx, `
+		SELECT trader_price, mark, price_vs_trader_bps, price_source FROM paper_fills
+		WHERE account_id=$1 AND epoch=2 AND kind='trade' ORDER BY created_at DESC LIMIT 1`, acct.ID).
+		Scan(&traderPrice, &mark, &pv, &source); err != nil {
+		t.Fatal(err)
+	}
+	if traderPrice != 90000 || mark != 89900 || math.Abs(pv) > 1e-9 || source == "" {
+		t.Fatalf("fill trader=%v mark=%v pv=%v source=%s", traderPrice, mark, pv, source)
+	}
+
+	// Close half of the trader position: copy must close the same fraction.
+	if err := store.Refresh(ctx); err != nil {
+		t.Fatal(err)
+	}
+	store.fetcher = fakeMids{m: map[string]string{"BTC": "90900"}}
+	if err := store.Refresh(ctx); err != nil {
+		t.Fatal(err)
+	}
+	closeIn := FillIntent{Wallet: s.wallet, Coin: "BTC", Side: "SELL", Dir: "Close Long",
+		Size: 0.001, Price: 91000, Tid: time.Now().UnixNano(), StartPosition: 0.002}
+	closeSig, created, err := repo.CreateSignalIfAbsent(ctx, cfg, closeIn, DirClose)
+	if err != nil || !created {
+		t.Fatalf("close signal: %v created=%v", err, created)
+	}
+	got, err = repo.ExecuteSignal(ctx, closeSig.ID, 0.0005, 0.005, store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Status != SignalExecuted {
+		t.Fatalf("close status=%s reason=%v", got.Status, got.Reason)
+	}
+	var remaining, contribRemaining float64
+	if err := pool.QueryRow(ctx, `
+		SELECT size FROM paper_positions
+		WHERE account_id=$1 AND epoch=2 AND coin='BTC' AND side='LONG' AND status='OPEN'`, acct.ID).Scan(&remaining); err != nil {
+		t.Fatal(err)
+	}
+	if err := pool.QueryRow(ctx, `
+		SELECT size FROM position_contributions
+		WHERE account_id=$1 AND epoch=2 AND config_id=$2 AND coin='BTC' AND side='LONG' AND closed_at IS NULL`,
+		acct.ID, cfg.ID).Scan(&contribRemaining); err != nil {
+		t.Fatal(err)
+	}
+	wantRemaining := wantQty * 0.5
+	if math.Abs(remaining-wantRemaining) > 1e-9 || math.Abs(contribRemaining-wantRemaining) > 1e-9 {
+		t.Fatalf("remaining position=%v contrib=%v want=%v", remaining, contribRemaining, wantRemaining)
+	}
+	var closePrice float64
+	if err := pool.QueryRow(ctx, `
+		SELECT price FROM paper_fills
+		WHERE account_id=$1 AND epoch=2 AND dir='close' ORDER BY created_at DESC LIMIT 1`, acct.ID).Scan(&closePrice); err != nil {
+		t.Fatal(err)
+	}
+	wantClose := 90900 * (1 - 5.0/1e4)
+	if math.Abs(closePrice-wantClose) > 1e-6 {
+		t.Fatalf("close price=%v want=%v", closePrice, wantClose)
 	}
 }

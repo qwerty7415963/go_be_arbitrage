@@ -308,6 +308,29 @@ func TestHandler_Disabled_NoRoutes(t *testing.T) {
 	}
 }
 
+func TestHandler_FeatureFlag_TogglesAtRuntime(t *testing.T) {
+	svc := &mockService{enabled: false}
+	h := NewHandler(svc)
+	r := newRouter(h)
+
+	w := do(t, r, "GET", "/v1/copy/accounts", "")
+	if w.Code != http.StatusNotFound {
+		t.Fatalf("disabled: got %d %s", w.Code, w.Body.String())
+	}
+
+	svc.enabled = true
+	w = do(t, r, "GET", "/v1/copy/accounts", "")
+	if w.Code != http.StatusOK {
+		t.Fatalf("enabled: got %d %s", w.Code, w.Body.String())
+	}
+
+	svc.enabled = false
+	w = do(t, r, "GET", "/v1/copy/accounts", "")
+	if w.Code != http.StatusNotFound {
+		t.Fatalf("disabled again: got %d %s", w.Code, w.Body.String())
+	}
+}
+
 func TestHandler_ListSignals_InvalidAccountID(t *testing.T) {
 	h := NewHandler(&mockService{enabled: true})
 	w := do(t, newRouter(h), "GET", "/v1/copy/signals?account_id=nope", "")

@@ -379,3 +379,40 @@ func TestSetAdminSettings_TelegramFields(t *testing.T) {
 		t.Fatalf("persisted: %+v", repo.vals)
 	}
 }
+
+func TestCopyTradeEnabled_DefaultAndSet(t *testing.T) {
+	repo := &mockRepo{vals: map[string]string{}}
+	svc := NewService(repo)
+	ctx := context.Background()
+	if svc.CopyTradeEnabled(ctx) {
+		t.Fatal("expected default false")
+	}
+	uid := uuid.New()
+	if err := svc.SetCopyTradeEnabled(ctx, true, uid); err != nil {
+		t.Fatal(err)
+	}
+	if !svc.CopyTradeEnabled(ctx) {
+		t.Fatal("expected true after set")
+	}
+	if repo.vals[SettingKeyCopyTradeEnabled] != "true" {
+		t.Fatalf("persisted: %+v", repo.vals)
+	}
+	if err := svc.SetCopyTradeEnabled(ctx, false, uid); err != nil {
+		t.Fatal(err)
+	}
+	if svc.CopyTradeEnabled(ctx) {
+		t.Fatal("expected false after unset")
+	}
+}
+
+func TestGetAdminSettings_CopyTradeFlag(t *testing.T) {
+	repo := &mockRepo{vals: map[string]string{SettingKeyCopyTradeEnabled: "true"}}
+	svc := NewService(repo)
+	settings, err := svc.GetAdminSettings(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !settings.CopyTradeEnabled {
+		t.Fatal("expected admin settings copy_trade_enabled true")
+	}
+}

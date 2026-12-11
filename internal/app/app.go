@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
+	"strconv"
 	"syscall"
 	"time"
 
@@ -86,6 +87,7 @@ type App struct {
 	notifyDispatcher   *notify.Dispatcher
 	notifyWorker       *notify.Worker
 	copyTradeService   *copytrade.Service
+	markStore          *copytrade.MarkStore
 }
 
 func New(cfg *config.Config) (*App, error) {
@@ -220,6 +222,9 @@ func New(cfg *config.Config) (*App, error) {
 		log.Warn("failed to seed app_settings", "error", err)
 	}
 	if err := appSettingsRepo.SeedIfNotExists(ctx, appsettings.SettingKeyTraderSyncBatchSize, "100"); err != nil {
+		log.Warn("failed to seed app_settings", "error", err)
+	}
+	if err := appSettingsRepo.SeedIfNotExists(ctx, appsettings.SettingKeyCopyTradeEnabled, "false"); err != nil {
 		log.Warn("failed to seed app_settings", "error", err)
 	}
 	appSettingsService := appsettings.NewService(appSettingsRepo, log)
@@ -407,18 +412,27 @@ func New(cfg *config.Config) (*App, error) {
 	}
 	notifyWorker = notify.NewWorker(notifyRepo, notifySender)
 
-	// Copy Trade (paper) — contract v1.0. The module always constructs; routes
-	// and ingest are gated by COPY_TRADE_ENABLED (default off, contract §16).
+	// Copy Trade (paper) — contract v1.0. The feature flag lives in
+	// app_settings (admin-controlled); the module always constructs and
+	// routes/ingest are gated at request time.
 	copyTradeRepo := copytrade.NewRepository(db.Pool())
-	copyTradeService := copytrade.NewService(copyTradeRepo, cfg.CopyTradeEnabled, cfg.Auth.JWTSecret, cfg.CopySignalTTL)
+	copyTradeService := copytrade.NewService(copyTradeRepo, appSettingsService.CopyTradeEnabled(ctx), cfg.Auth.JWTSecret, cfg.CopySignalTTL)
 	if notifySender != nil {
 		copyTradeService.WithNotifier(notifySender)
+	}
+	var copyMarkStore *copytrade.MarkStore
+	if hlLive != nil && hyperliquidVenueID != uuid.Nil {
+		copyMarkStore = copytrade.NewMarkStore(db.Pool(), hyperliquidVenueID, hlLive)
+		copyTradeService.WithMarkProvider(copyMarkStore)
 	}
 	copyTradeHandler := copytrade.NewHandler(copyTradeService)
 	if telegramBot != nil {
 		telegramBot.Callback = copyTradeService
 	}
-	if cfg.CopyTradeEnabled && notifyDispatcher != nil {
+	appSettingsService.WithOnUpdate(func(settings appsettings.AdminSettings) {
+		copyTradeService.SetEnabled(settings.CopyTradeEnabled)
+	})
+	if notifyDispatcher != nil {
 		venueForCopy := hyperliquidVenueID
 		notifyDispatcher.SetFillHandler(func(ctx context.Context, intent notify.Intent) {
 			fill, ok := copyFillFromIntent(intent)
@@ -475,7 +489,7 @@ func New(cfg *config.Config) (*App, error) {
 	searchHandler := search.NewHandler(searchService)
 
 	httpServer := httpserver.New(cfg, log)
-	httpServer.SetupPublicRoutes(healthHandler, instrumentHandler, marketHandler, orderbookHandler, unifiedHandler, authService, authHandler, web3Handler, fundingArbitrageHandler, opportunityHandler, traderHandler, traderGroupHandler, traderFollowHandler, telegramHandler, assetLogoHandler, searchHandler, notificationPrefHandler, copyTradeHandler)
+	httpServer.SetupPublicRoutes(healthHandler, instrumentHandler, marketHandler, orderbookHandler, unifiedHandler, authService, authHandler, web3Handler, fundingArbitrageHandler, opportunityHandler, traderHandler, traderGroupHandler, traderFollowHandler, telegramHandler, assetLogoHandler, searchHandler, notificationPrefHandler, appSettingsHandler, copyTradeHandler)
 	httpServer.SetupAdminRoutes(healthHandler, venueHandler, instrumentHandler, marketHandler, orderbookHandler, storageHandler, authService, strategyHandler, riskHandler, executionHandler, reconciliationHandler, traderHandler, appSettingsHandler, assetLogoHandler, realtimeHandler)
 
 	// W1 read policy: sync=1/search are DB-only; live=1 is the explicit
@@ -523,6 +537,7 @@ func New(cfg *config.Config) (*App, error) {
 		notifyDispatcher:   notifyDispatcher,
 		notifyWorker:       notifyWorker,
 		copyTradeService:   copyTradeService,
+		markStore:          copyMarkStore,
 		assetLogoStorage:   assetLogoStorage,
 		assetLogoCache:     assetLogoCache,
 		assetLogoResolver:  assetLogoResolver,
@@ -808,7 +823,10 @@ func (a *App) Run() error {
 			go a.notifyDispatcher.Start(ctx)
 		}
 	}
-	if a.copyTradeService != nil && a.copyTradeService.Enabled() {
+	if a.markStore != nil {
+		go a.markStore.Start(ctx)
+	}
+	if a.copyTradeService != nil {
 		go runCopySignalExpiry(ctx, a.logger, a.copyTradeService)
 	}
 	quit := make(chan os.Signal, 1)
@@ -872,6 +890,8 @@ func copyFillFromIntent(intent notify.Intent) (copytrade.FillIntent, bool) {
 	size := anyFloat(d["size"])
 	price := anyFloat(d["price"])
 	tid := anyInt64(d["tid"])
+	oid := anyInt64(d["oid"])
+	startPosition := anyFloatString(d["start_position"])
 	wallet := intent.Wallet
 	if wallet == "" {
 		wallet, _ = d["wallet"].(string)
@@ -880,14 +900,26 @@ func copyFillFromIntent(intent notify.Intent) (copytrade.FillIntent, bool) {
 		return copytrade.FillIntent{}, false
 	}
 	return copytrade.FillIntent{
-		Wallet: wallet,
-		Coin:   coin,
-		Side:   side,
-		Dir:    dir,
-		Size:   size,
-		Price:  price,
-		Tid:    tid,
+		Wallet:        wallet,
+		Coin:          coin,
+		Side:          side,
+		Dir:           dir,
+		Size:          size,
+		Price:         price,
+		Tid:           tid,
+		Oid:           oid,
+		StartPosition: startPosition,
 	}, true
+}
+
+func anyFloatString(v any) float64 {
+	if s, ok := v.(string); ok {
+		if f, err := strconv.ParseFloat(s, 64); err == nil {
+			return f
+		}
+		return 0
+	}
+	return anyFloat(v)
 }
 
 func anyFloat(v any) float64 {

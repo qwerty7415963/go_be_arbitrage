@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
@@ -24,7 +25,7 @@ type Notifier interface {
 // and transactional execution.
 type Service struct {
 	repo      *Repository
-	enabled   bool
+	enabled   atomic.Bool
 	feeRate   float64
 	mmr       float64
 	signalTTL time.Duration
@@ -39,18 +40,27 @@ func NewService(repo *Repository, enabled bool, jwtSecret string, signalTTL time
 	if signalTTL <= 0 {
 		signalTTL = 60 * time.Second
 	}
-	return &Service{
+	s := &Service{
 		repo:      repo,
-		enabled:   enabled,
 		feeRate:   DefaultFeeRate,
 		mmr:       DefaultMaintenanceMarginRatio,
 		signalTTL: signalTTL,
 		secret:    []byte("copy-trade:callback:v1:" + jwtSecret),
 	}
+	s.enabled.Store(enabled)
+	return s
 }
 
 // Enabled reports whether the feature flag is on.
-func (s *Service) Enabled() bool { return s != nil && s.enabled }
+func (s *Service) Enabled() bool { return s != nil && s.enabled.Load() }
+
+// SetEnabled updates the runtime feature flag (admin-controlled).
+func (s *Service) SetEnabled(enabled bool) {
+	if s == nil {
+		return
+	}
+	s.enabled.Store(enabled)
+}
 
 // WithNotifier attaches the Telegram sender.
 func (s *Service) WithNotifier(n Notifier) *Service {
@@ -222,18 +232,26 @@ func (s *Service) AccountFills(ctx context.Context, userID, accountID uuid.UUID,
 
 func (s *Service) configDTO(c *configRecord) *CopyConfig {
 	return &CopyConfig{
-		ID:               c.ID,
-		PaperAccountID:   c.PaperAccountID,
-		Venue:            c.Venue,
-		WalletAddress:    c.WalletAddress,
-		TriggerMode:      c.TriggerMode,
-		SizingMode:       c.SizingMode,
-		SizingValue:      c.SizingValue,
-		MaxNotionalUSD:   c.MaxNotionalUSD,
-		LeverageOverride: c.LeverageOverride,
-		Enabled:          c.Enabled,
-		CreatedAt:        c.CreatedAt,
-		UpdatedAt:        c.UpdatedAt,
+		ID:                     c.ID,
+		PaperAccountID:         c.PaperAccountID,
+		Venue:                  c.Venue,
+		WalletAddress:          c.WalletAddress,
+		TriggerMode:            c.TriggerMode,
+		SizingMode:             c.SizingMode,
+		SizingValue:            c.SizingValue,
+		MaxNotionalUSD:         c.MaxNotionalUSD,
+		MaxNotionalPerSignal:   c.MaxNotionalPerSignal,
+		MaxNotionalPerPosition: c.MaxNotionalPerPosition,
+		LeverageOverride:       c.LeverageOverride,
+		Enabled:                c.Enabled,
+		EntryGuard:             c.EntryGuard,
+		ExistingPositionsMode:  c.ExistingPositionsMode,
+		GroupWindowMS:          c.GroupWindowMS,
+		OverCapacity:           c.OverCapacity,
+		WindingDown:            c.WindingDown,
+		SourceState:            c.SourceState,
+		CreatedAt:              c.CreatedAt,
+		UpdatedAt:              c.UpdatedAt,
 	}
 }
 
@@ -269,6 +287,9 @@ func (s *Service) UpdateConfig(ctx context.Context, userID, configID uuid.UUID, 
 		return nil, err
 	}
 	merged := *cur
+	if req.PaperAccountID != nil {
+		merged.PaperAccountID = *req.PaperAccountID
+	}
 	if req.TriggerMode != nil {
 		merged.TriggerMode = *req.TriggerMode
 	}
@@ -280,6 +301,21 @@ func (s *Service) UpdateConfig(ctx context.Context, userID, configID uuid.UUID, 
 	}
 	if req.MaxNotionalUSD != nil {
 		merged.MaxNotionalUSD = *req.MaxNotionalUSD
+	}
+	if req.MaxNotionalPerSignal != nil {
+		merged.MaxNotionalPerSignal = *req.MaxNotionalPerSignal
+	}
+	if req.MaxNotionalPerPosition != nil {
+		merged.MaxNotionalPerPosition = *req.MaxNotionalPerPosition
+	}
+	if req.EntryGuard != nil {
+		merged.EntryGuard = *req.EntryGuard
+	}
+	if req.ExistingPositionsMode != nil {
+		merged.ExistingPositionsMode = *req.ExistingPositionsMode
+	}
+	if req.GroupWindowMS != nil {
+		merged.GroupWindowMS = *req.GroupWindowMS
 	}
 	if req.LeverageOverride != nil {
 		merged.LeverageOverride = req.LeverageOverride
@@ -329,6 +365,9 @@ func (s *Service) ExecuteSignal(ctx context.Context, userID, signalID uuid.UUID)
 
 // ExecuteByCallback is the HMAC-authenticated Telegram path.
 func (s *Service) ExecuteByCallback(ctx context.Context, signalID uuid.UUID, token string) (*CopySignal, error) {
+	if !s.Enabled() {
+		return nil, domain.NewError(domain.ErrCodeFeatureDisabled, "copy trade is disabled")
+	}
 	if !s.verifyToken(signalID, token) {
 		return nil, domain.NewError(domain.ErrCodeAuthForbidden, "invalid callback token")
 	}
@@ -392,7 +431,7 @@ func (s *Service) HandleCallbackData(ctx context.Context, data string) error {
 // (venue, wallet), creates exactly one signal per fill (dedup), and either
 // auto-executes or sends the manual button.
 func (s *Service) OnFillIntent(ctx context.Context, venueID uuid.UUID, intent FillIntent) {
-	if s == nil || !s.enabled || venueID == uuid.Nil {
+	if !s.Enabled() || venueID == uuid.Nil {
 		return
 	}
 	dir, ok := NormalizeDir(intent.Dir)

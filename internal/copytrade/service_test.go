@@ -121,6 +121,29 @@ func TestUpdateConfigRequest_Validate(t *testing.T) {
 	}
 }
 
+func TestExecuteByCallback_FeatureDisabled(t *testing.T) {
+	s := NewService(nil, false, "test-secret", time.Minute)
+	if s.Enabled() {
+		t.Fatal("expected disabled")
+	}
+	_, err := s.ExecuteByCallback(context.Background(), uuid.New(), "token")
+	if err == nil {
+		t.Fatal("expected feature-disabled error")
+	}
+	appErr, ok := err.(*domain.AppError)
+	if !ok || appErr.Code != domain.ErrCodeFeatureDisabled {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	s.SetEnabled(true)
+	if !s.Enabled() {
+		t.Fatal("expected enabled after SetEnabled")
+	}
+	if _, err := s.ExecuteByCallback(context.Background(), uuid.New(), "bad-token"); err == nil {
+		t.Fatal("expected token validation error after enable")
+	}
+}
+
 func TestNormalizePaging(t *testing.T) {
 	cases := []struct{ inP, inS, p, s int }{
 		{0, 0, 1, 20},

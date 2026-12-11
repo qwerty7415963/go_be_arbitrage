@@ -343,3 +343,52 @@ func TestHandler_UpdateSettings_DigestInvalid(t *testing.T) {
 		t.Fatalf("expected 400, got %d: %s", w.Code, w.Body.String())
 	}
 }
+
+func TestHandler_GetPublicFeatures(t *testing.T) {
+	repo := &mockRepo{vals: map[string]string{SettingKeyCopyTradeEnabled: "true"}}
+	svc := NewService(repo)
+	h := NewHandler(svc)
+
+	router := gin.New()
+	router.GET("/v1/public/features", h.GetPublicFeatures)
+
+	req, _ := http.NewRequest("GET", "/v1/public/features", nil)
+	w := httptest.NewRecorder()
+	router.ServeHTTP(w, req)
+
+	if w.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", w.Code, w.Body.String())
+	}
+	var resp map[string]interface{}
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	data := resp["data"].(map[string]interface{})
+	if data["copy_trade_enabled"] != true {
+		t.Fatalf("unexpected data: %v", data)
+	}
+}
+
+func TestHandler_UpdateAdminSettings_CopyTradeFlag(t *testing.T) {
+	repo := &mockRepo{vals: map[string]string{}}
+	svc := NewService(repo)
+	h := NewHandler(svc)
+
+	router := gin.New()
+	router.Use(gin.Recovery())
+	router.Use(func(c *gin.Context) { c.Set("user_id", "00000000-0000-0000-0000-000000000001"); c.Next() })
+	router.PATCH("/v1/admin/settings", h.UpdateAdminSettings)
+
+	b, _ := json.Marshal(map[string]bool{"copy_trade_enabled": true})
+	req, _ := http.NewRequest("PATCH", "/v1/admin/settings", bytes.NewBuffer(b))
+	req.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+	router.ServeHTTP(w, req)
+
+	if w.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", w.Code, w.Body.String())
+	}
+	if repo.vals[SettingKeyCopyTradeEnabled] != "true" {
+		t.Fatalf("persisted: %+v", repo.vals)
+	}
+}

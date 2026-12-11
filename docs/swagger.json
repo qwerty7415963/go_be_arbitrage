@@ -4894,6 +4894,38 @@
                 }
             }
         },
+        "/v1/public/features": {
+            "get": {
+                "description": "Public feature flags for clients (no auth).",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "public"
+                ],
+                "summary": "Get public feature flags",
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/api.Response"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/appsettings.FeatureFlags"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    }
+                }
+            }
+        },
         "/v1/public/venues": {
             "get": {
                 "description": "Get all active venues that support perpetual trading",
@@ -8191,7 +8223,8 @@
                                         "data": {
                                             "type": "object",
                                             "additionalProperties": {
-                                                "type": "integer"
+                                                "type": "integer",
+                                                "format": "int64"
                                             }
                                         }
                                     }
@@ -8315,7 +8348,8 @@
                                         "data": {
                                             "type": "object",
                                             "additionalProperties": {
-                                                "type": "integer"
+                                                "type": "integer",
+                                                "format": "int64"
                                             }
                                         }
                                     }
@@ -8699,7 +8733,8 @@
                                         "data": {
                                             "type": "object",
                                             "additionalProperties": {
-                                                "type": "integer"
+                                                "type": "integer",
+                                                "format": "int64"
                                             }
                                         }
                                     }
@@ -8825,7 +8860,8 @@
                                         "data": {
                                             "type": "object",
                                             "additionalProperties": {
-                                                "type": "integer"
+                                                "type": "integer",
+                                                "format": "int64"
                                             }
                                         }
                                     }
@@ -10029,7 +10065,8 @@
                                         "data": {
                                             "type": "object",
                                             "additionalProperties": {
-                                                "type": "integer"
+                                                "type": "integer",
+                                                "format": "int64"
                                             }
                                         }
                                     }
@@ -10160,7 +10197,8 @@
                                         "data": {
                                             "type": "object",
                                             "additionalProperties": {
-                                                "type": "integer"
+                                                "type": "integer",
+                                                "format": "int64"
                                             }
                                         }
                                     }
@@ -10291,7 +10329,8 @@
                                         "data": {
                                             "type": "object",
                                             "additionalProperties": {
-                                                "type": "integer"
+                                                "type": "integer",
+                                                "format": "int64"
                                             }
                                         }
                                     }
@@ -13699,6 +13738,9 @@
         "appsettings.AdminSettings": {
             "type": "object",
             "properties": {
+                "copy_trade_enabled": {
+                    "type": "boolean"
+                },
                 "max_wallets_per_user": {
                     "type": "integer"
                 },
@@ -13734,6 +13776,14 @@
                 }
             }
         },
+        "appsettings.FeatureFlags": {
+            "type": "object",
+            "properties": {
+                "copy_trade_enabled": {
+                    "type": "boolean"
+                }
+            }
+        },
         "appsettings.PerpDexSettings": {
             "type": "object",
             "properties": {
@@ -13765,6 +13815,9 @@
         "appsettings.updateAdminSettingsRequest": {
             "type": "object",
             "properties": {
+                "copy_trade_enabled": {
+                    "type": "boolean"
+                },
                 "max_wallets_per_user": {
                     "type": "integer"
                 },
@@ -14064,14 +14117,32 @@
                 "enabled": {
                     "type": "boolean"
                 },
+                "entry_guard": {
+                    "type": "string"
+                },
+                "existing_positions_mode": {
+                    "type": "string"
+                },
+                "group_window_ms": {
+                    "type": "integer"
+                },
                 "id": {
                     "type": "string"
                 },
                 "leverage_override": {
                     "type": "number"
                 },
+                "max_notional_per_position": {
+                    "type": "number"
+                },
+                "max_notional_per_signal": {
+                    "type": "number"
+                },
                 "max_notional_usd": {
                     "type": "number"
+                },
+                "over_capacity": {
+                    "type": "boolean"
                 },
                 "paper_account_id": {
                     "type": "string"
@@ -14081,6 +14152,9 @@
                 },
                 "sizing_value": {
                     "type": "number"
+                },
+                "source_state": {
+                    "type": "string"
                 },
                 "trigger_mode": {
                     "type": "string"
@@ -14093,6 +14167,9 @@
                 },
                 "wallet_address": {
                     "type": "string"
+                },
+                "winding_down": {
+                    "type": "boolean"
                 }
             }
         },
@@ -14160,7 +14237,22 @@
         "copytrade.CreateConfigRequest": {
             "type": "object",
             "properties": {
+                "entry_guard": {
+                    "type": "string"
+                },
+                "existing_positions_mode": {
+                    "type": "string"
+                },
+                "group_window_ms": {
+                    "type": "integer"
+                },
                 "leverage_override": {
+                    "type": "number"
+                },
+                "max_notional_per_position": {
+                    "type": "number"
+                },
+                "max_notional_per_signal": {
                     "type": "number"
                 },
                 "max_notional_usd": {
@@ -14344,11 +14436,29 @@
                 "enabled": {
                     "type": "boolean"
                 },
+                "entry_guard": {
+                    "type": "string"
+                },
+                "existing_positions_mode": {
+                    "type": "string"
+                },
+                "group_window_ms": {
+                    "type": "integer"
+                },
                 "leverage_override": {
+                    "type": "number"
+                },
+                "max_notional_per_position": {
+                    "type": "number"
+                },
+                "max_notional_per_signal": {
                     "type": "number"
                 },
                 "max_notional_usd": {
                     "type": "number"
+                },
+                "paper_account_id": {
+                    "type": "string"
                 },
                 "sizing_mode": {
                     "type": "string"

@@ -61,7 +61,7 @@ func (s *Server) SetupRoutes(
 	searchHandler *search.Handler,
 	notificationPrefHandler *notificationpref.Handler,
 ) {
-	s.SetupPublicRoutes(healthHandler, instrumentHandler, marketHandler, orderbookHandler, unifiedHandler, authService, authHandler, web3Handler, fundingArbitrageHandler, opportunityHandler, traderHandler, traderGroupHandler, traderFollowHandler, telegramHandler, assetLogoHandler, searchHandler, notificationPrefHandler, nil)
+	s.SetupPublicRoutes(healthHandler, instrumentHandler, marketHandler, orderbookHandler, unifiedHandler, authService, authHandler, web3Handler, fundingArbitrageHandler, opportunityHandler, traderHandler, traderGroupHandler, traderFollowHandler, telegramHandler, assetLogoHandler, searchHandler, notificationPrefHandler, appSettingsHandler, nil)
 	s.SetupAdminRoutes(healthHandler, venueHandler, instrumentHandler, marketHandler, orderbookHandler, storageHandler, authService, strategyHandler, riskHandler, executionHandler, reconciliationHandler, traderHandler, appSettingsHandler, assetLogoHandler, nil)
 }
 
@@ -90,6 +90,7 @@ func (s *Server) SetupPublicRoutes(
 	assetLogoHandler *assetlogo.Handler,
 	searchHandler *search.Handler,
 	notificationPrefHandler *notificationpref.Handler,
+	appSettingsHandler *appsettings.Handler,
 	copyTradeHandler *copytrade.Handler,
 ) {
 	s.publicEngine.Use(middleware.RequestID())
@@ -135,6 +136,9 @@ func (s *Server) SetupPublicRoutes(
 		public := v1.Group("/public")
 		{
 			public.GET("/venues", fundingArbitrageHandler.ListPerpVenues)
+			if appSettingsHandler != nil {
+				public.GET("/features", appSettingsHandler.GetPublicFeatures)
+			}
 		}
 
 		// Funding Arbitrage

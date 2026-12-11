@@ -30,10 +30,16 @@ type PerpDexSettings struct {
 	Dexes []string `json:"dexes"`
 }
 
+// FeatureFlags is the public feature-flag view consumed by clients.
+type FeatureFlags struct {
+	CopyTradeEnabled bool `json:"copy_trade_enabled"`
+}
+
 // AdminSettings is the typed view of all admin-configurable settings.
 type AdminSettings struct {
 	MaxWalletsPerUser                  int      `json:"max_wallets_per_user"`
 	PerpDexes                          []string `json:"perp_dexes"`
+	CopyTradeEnabled                   bool     `json:"copy_trade_enabled"`
 	OverviewSnapshotIntervalSeconds    int      `json:"overview_snapshot_interval_seconds"`
 	TraderSyncHotIntervalSeconds       int      `json:"trader_sync_hot_interval_seconds"`
 	TraderPortfolioIntervalSeconds     int      `json:"trader_portfolio_interval_seconds"`
@@ -52,6 +58,10 @@ const (
 
 	SettingKeyPerpDexes = "perp_dexes"
 	MaxPerpDexes        = 1000
+
+	// Copy trade feature flag (admin-controlled; no env).
+	SettingKeyCopyTradeEnabled = "copy_trade_enabled"
+	DefaultCopyTradeEnabled    = false
 
 	SettingKeyOverviewSnapshotInterval = "overview_snapshot_interval_seconds"
 	DefaultOverviewSnapshotInterval    = 900

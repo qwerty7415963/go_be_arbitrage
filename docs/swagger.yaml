@@ -55,6 +55,8 @@ definitions:
     type: object
   appsettings.AdminSettings:
     properties:
+      copy_trade_enabled:
+        type: boolean
       max_wallets_per_user:
         type: integer
       overview_snapshot_interval_seconds:
@@ -78,6 +80,11 @@ definitions:
       trader_sync_hot_interval_seconds:
         type: integer
     type: object
+  appsettings.FeatureFlags:
+    properties:
+      copy_trade_enabled:
+        type: boolean
+    type: object
   appsettings.PerpDexSettings:
     properties:
       dexes:
@@ -98,6 +105,8 @@ definitions:
     type: object
   appsettings.updateAdminSettingsRequest:
     properties:
+      copy_trade_enabled:
+        type: boolean
       max_wallets_per_user:
         type: integer
       overview_snapshot_interval_seconds:
@@ -296,18 +305,32 @@ definitions:
         type: string
       enabled:
         type: boolean
+      entry_guard:
+        type: string
+      existing_positions_mode:
+        type: string
+      group_window_ms:
+        type: integer
       id:
         type: string
       leverage_override:
         type: number
+      max_notional_per_position:
+        type: number
+      max_notional_per_signal:
+        type: number
       max_notional_usd:
         type: number
+      over_capacity:
+        type: boolean
       paper_account_id:
         type: string
       sizing_mode:
         type: string
       sizing_value:
         type: number
+      source_state:
+        type: string
       trigger_mode:
         type: string
       updated_at:
@@ -316,6 +339,8 @@ definitions:
         type: string
       wallet_address:
         type: string
+      winding_down:
+        type: boolean
     type: object
   copytrade.CopySignal:
     properties:
@@ -359,7 +384,17 @@ definitions:
     type: object
   copytrade.CreateConfigRequest:
     properties:
+      entry_guard:
+        type: string
+      existing_positions_mode:
+        type: string
+      group_window_ms:
+        type: integer
       leverage_override:
+        type: number
+      max_notional_per_position:
+        type: number
+      max_notional_per_signal:
         type: number
       max_notional_usd:
         type: number
@@ -480,10 +515,22 @@ definitions:
     properties:
       enabled:
         type: boolean
+      entry_guard:
+        type: string
+      existing_positions_mode:
+        type: string
+      group_window_ms:
+        type: integer
       leverage_override:
+        type: number
+      max_notional_per_position:
+        type: number
+      max_notional_per_signal:
         type: number
       max_notional_usd:
         type: number
+      paper_account_id:
+        type: string
       sizing_mode:
         type: string
       sizing_value:
@@ -6390,6 +6437,24 @@ paths:
       summary: Ping test
       tags:
       - system
+  /v1/public/features:
+    get:
+      description: Public feature flags for clients (no auth).
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            allOf:
+            - $ref: '#/definitions/api.Response'
+            - properties:
+                data:
+                  $ref: '#/definitions/appsettings.FeatureFlags'
+              type: object
+      summary: Get public feature flags
+      tags:
+      - public
   /v1/public/venues:
     get:
       description: Get all active venues that support perpetual trading
@@ -8138,6 +8203,7 @@ paths:
             - properties:
                 data:
                   additionalProperties:
+                    format: int64
                     type: integer
                   type: object
               type: object
@@ -8276,6 +8342,7 @@ paths:
             - properties:
                 data:
                   additionalProperties:
+                    format: int64
                     type: integer
                   type: object
               type: object
@@ -8346,6 +8413,7 @@ paths:
             - properties:
                 data:
                   additionalProperties:
+                    format: int64
                     type: integer
                   type: object
               type: object
@@ -8463,6 +8531,7 @@ paths:
             - properties:
                 data:
                   additionalProperties:
+                    format: int64
                     type: integer
                   type: object
               type: object
@@ -9085,6 +9154,7 @@ paths:
             - properties:
                 data:
                   additionalProperties:
+                    format: int64
                     type: integer
                   type: object
               type: object
@@ -9232,6 +9302,7 @@ paths:
             - properties:
                 data:
                   additionalProperties:
+                    format: int64
                     type: integer
                   type: object
               type: object
@@ -9304,6 +9375,7 @@ paths:
             - properties:
                 data:
                   additionalProperties:
+                    format: int64
                     type: integer
                   type: object
               type: object

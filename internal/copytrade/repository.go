@@ -39,23 +39,32 @@ type accountRecord struct {
 	CreatedAt       time.Time
 	UpdatedAt       time.Time
 	ResetAt         *time.Time
+	CurrentEpoch    int
 }
 
 type configRecord struct {
-	ID               uuid.UUID
-	UserID           uuid.UUID
-	PaperAccountID   uuid.UUID
-	VenueID          uuid.UUID
-	Venue            string
-	WalletAddress    string
-	TriggerMode      string
-	SizingMode       string
-	SizingValue      float64
-	MaxNotionalUSD   float64
-	LeverageOverride *float64
-	Enabled          bool
-	CreatedAt        time.Time
-	UpdatedAt        time.Time
+	ID                     uuid.UUID
+	UserID                 uuid.UUID
+	PaperAccountID         uuid.UUID
+	VenueID                uuid.UUID
+	Venue                  string
+	WalletAddress          string
+	TriggerMode            string
+	SizingMode             string
+	SizingValue            float64
+	MaxNotionalUSD         float64
+	MaxNotionalPerSignal   float64
+	MaxNotionalPerPosition float64
+	LeverageOverride       *float64
+	Enabled                bool
+	EntryGuard             string
+	ExistingPositionsMode  string
+	GroupWindowMS          int
+	OverCapacity           bool
+	WindingDown            bool
+	SourceState            *string
+	CreatedAt              time.Time
+	UpdatedAt              time.Time
 }
 
 type signalRecord struct {
@@ -63,8 +72,8 @@ type signalRecord struct {
 	UserID uuid.UUID
 }
 
-const accountColumns = `id, user_id, name, starting_balance, cash_balance, leverage, hedge_mode, status, created_at, updated_at, reset_at`
-const configColumns = `c.id, c.user_id, c.paper_account_id, c.venue_id, v.code, c.wallet_address, c.trigger_mode, c.sizing_mode, c.sizing_value, c.max_notional_usd, c.leverage_override, c.enabled, c.created_at, c.updated_at`
+const accountColumns = `id, user_id, name, starting_balance, cash_balance, leverage, hedge_mode, status, created_at, updated_at, reset_at, current_epoch`
+const configColumns = `c.id, c.user_id, c.paper_account_id, c.venue_id, v.code, c.wallet_address, c.trigger_mode, c.sizing_mode, c.sizing_value, c.max_notional_usd, c.max_notional_per_signal, c.max_notional_per_position, c.leverage_override, c.enabled, c.entry_guard, c.existing_positions_mode, c.group_window_ms, c.over_capacity, c.winding_down, c.source_state, c.created_at, c.updated_at`
 
 type rowScanner interface {
 	Scan(dest ...any) error
@@ -72,7 +81,7 @@ type rowScanner interface {
 
 func scanAccount(row rowScanner) (*accountRecord, error) {
 	var a accountRecord
-	if err := row.Scan(&a.ID, &a.UserID, &a.Name, &a.StartingBalance, &a.CashBalance, &a.Leverage, &a.HedgeMode, &a.Status, &a.CreatedAt, &a.UpdatedAt, &a.ResetAt); err != nil {
+	if err := row.Scan(&a.ID, &a.UserID, &a.Name, &a.StartingBalance, &a.CashBalance, &a.Leverage, &a.HedgeMode, &a.Status, &a.CreatedAt, &a.UpdatedAt, &a.ResetAt, &a.CurrentEpoch); err != nil {
 		return nil, err
 	}
 	return &a, nil
@@ -80,7 +89,10 @@ func scanAccount(row rowScanner) (*accountRecord, error) {
 
 func scanConfig(row rowScanner) (*configRecord, error) {
 	var c configRecord
-	if err := row.Scan(&c.ID, &c.UserID, &c.PaperAccountID, &c.VenueID, &c.Venue, &c.WalletAddress, &c.TriggerMode, &c.SizingMode, &c.SizingValue, &c.MaxNotionalUSD, &c.LeverageOverride, &c.Enabled, &c.CreatedAt, &c.UpdatedAt); err != nil {
+	if err := row.Scan(&c.ID, &c.UserID, &c.PaperAccountID, &c.VenueID, &c.Venue, &c.WalletAddress, &c.TriggerMode, &c.SizingMode, &c.SizingValue, &c.MaxNotionalUSD,
+		&c.MaxNotionalPerSignal, &c.MaxNotionalPerPosition, &c.LeverageOverride, &c.Enabled,
+		&c.EntryGuard, &c.ExistingPositionsMode, &c.GroupWindowMS, &c.OverCapacity, &c.WindingDown, &c.SourceState,
+		&c.CreatedAt, &c.UpdatedAt); err != nil {
 		return nil, err
 	}
 	return &c, nil
@@ -309,17 +321,40 @@ func (r *Repository) CreateConfig(ctx context.Context, userID uuid.UUID, req Cre
 		return nil, err
 	}
 	if !followed {
-		return nil, domain.NewError(domain.ErrCodeValidation, "wallet_address must be followed")
+		return nil, domain.NewError(domain.ErrCodeCopyWalletNotFollowed, "wallet_address must be followed")
 	}
 	maxNotional := 0.0
 	if req.MaxNotionalUSD != nil {
 		maxNotional = *req.MaxNotionalUSD
 	}
+	maxSignal := maxNotional
+	if req.MaxNotionalPerSignal != nil {
+		maxSignal = *req.MaxNotionalPerSignal
+	}
+	maxPosition := 0.0
+	if req.MaxNotionalPerPosition != nil {
+		maxPosition = *req.MaxNotionalPerPosition
+	}
+	entryGuard := req.EntryGuard
+	if entryGuard == "" {
+		entryGuard = GuardStrictValue
+	}
+	existingMode := req.ExistingPositionsMode
+	if existingMode == "" {
+		existingMode = ExistingPositionsNewOnly
+	}
+	groupWindow := 250
+	if req.GroupWindowMS != nil {
+		groupWindow = *req.GroupWindowMS
+	}
 	row := r.pool.QueryRow(ctx, `
-		INSERT INTO copy_configs (user_id, paper_account_id, venue_id, wallet_address, trigger_mode, sizing_mode, sizing_value, max_notional_usd, leverage_override, enabled)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,TRUE)
+		INSERT INTO copy_configs (user_id, paper_account_id, venue_id, wallet_address, trigger_mode, sizing_mode, sizing_value,
+			max_notional_usd, max_notional_per_signal, max_notional_per_position, leverage_override, enabled,
+			entry_guard, existing_positions_mode, group_window_ms)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,TRUE,$12,$13,$14)
 		ON CONFLICT (user_id, venue_id, wallet_address) DO NOTHING
-		RETURNING id`, userID, req.PaperAccountID, venueID, req.WalletAddress, req.TriggerMode, req.SizingMode, req.SizingValue, maxNotional, req.LeverageOverride)
+		RETURNING id`, userID, req.PaperAccountID, venueID, req.WalletAddress, req.TriggerMode, req.SizingMode, req.SizingValue,
+		maxNotional, maxSignal, maxPosition, req.LeverageOverride, entryGuard, existingMode, groupWindow)
 	var id uuid.UUID
 	if err := row.Scan(&id); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -379,12 +414,28 @@ func (r *Repository) ListConfigs(ctx context.Context, userID uuid.UUID) ([]*conf
 
 // UpdateConfig persists a fully-merged, pre-validated config.
 func (r *Repository) UpdateConfig(ctx context.Context, userID, configID uuid.UUID, merged *configRecord) (*configRecord, error) {
+	if _, err := r.GetConfig(ctx, userID, configID); err != nil {
+		return nil, err
+	}
+	var owner uuid.UUID
+	if err := r.pool.QueryRow(ctx, `SELECT user_id FROM paper_accounts WHERE id=$1`, merged.PaperAccountID).Scan(&owner); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, domain.NewError(domain.ErrCodeNotFound, "account not found")
+		}
+		return nil, err
+	}
+	if owner != userID {
+		return nil, domain.NewError(domain.ErrCodeAuthForbidden, "not your account")
+	}
 	row := r.pool.QueryRow(ctx, `
-		UPDATE copy_configs SET trigger_mode=$3, sizing_mode=$4, sizing_value=$5,
-		       max_notional_usd=$6, leverage_override=$7, enabled=$8, updated_at=NOW()
+		UPDATE copy_configs SET paper_account_id=$3, trigger_mode=$4, sizing_mode=$5, sizing_value=$6,
+		       max_notional_usd=$7, max_notional_per_signal=$8, max_notional_per_position=$9,
+		       leverage_override=$10, enabled=$11, entry_guard=$12, existing_positions_mode=$13,
+		       group_window_ms=$14, updated_at=NOW()
 		WHERE id=$1 AND user_id=$2
-		RETURNING id`, configID, userID, merged.TriggerMode, merged.SizingMode, merged.SizingValue,
-		merged.MaxNotionalUSD, merged.LeverageOverride, merged.Enabled)
+		RETURNING id`, configID, userID, merged.PaperAccountID, merged.TriggerMode, merged.SizingMode, merged.SizingValue,
+		merged.MaxNotionalUSD, merged.MaxNotionalPerSignal, merged.MaxNotionalPerPosition,
+		merged.LeverageOverride, merged.Enabled, merged.EntryGuard, merged.ExistingPositionsMode, merged.GroupWindowMS)
 	var id uuid.UUID
 	if err := row.Scan(&id); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -441,11 +492,12 @@ func (r *Repository) EnabledConfigsForWallet(ctx context.Context, venueID uuid.U
 
 func (r *Repository) CreateSignalIfAbsent(ctx context.Context, cfg *configRecord, in FillIntent, dir string) (*CopySignal, bool, error) {
 	row := r.pool.QueryRow(ctx, `
-		INSERT INTO copy_signals (config_id, account_id, source_tid, coin, side, size, price, dir, status)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'PENDING')
+		INSERT INTO copy_signals (config_id, account_id, source_tid, source_oid, coin, side, size, price, dir, status,
+			trader_start_position, trader_fill_size)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,'PENDING',$10,$11)
 		ON CONFLICT (config_id, source_tid, coin) DO NOTHING
 		RETURNING id, config_id, account_id, source_tid, coin, side, size, price, dir, status, reason, created_at, executed_at`,
-		cfg.ID, cfg.PaperAccountID, in.Tid, strings.ToUpper(strings.TrimSpace(in.Coin)), strings.ToUpper(strings.TrimSpace(in.Side)), in.Size, in.Price, dir)
+		cfg.ID, cfg.PaperAccountID, in.Tid, nil, strings.ToUpper(strings.TrimSpace(in.Coin)), strings.ToUpper(strings.TrimSpace(in.Side)), in.Size, in.Price, dir, in.StartPosition, in.Size)
 	sig, err := scanSignal(row)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -655,6 +707,9 @@ func (r *Repository) ExecuteSignal(ctx context.Context, signalID uuid.UUID, feeR
 	}
 	if acct.Status != AccountStatusActive {
 		return r.finishSignal(ctx, tx, sig.ID, SignalSkipped, ReasonAccountArchived, false)
+	}
+	if acct.CurrentEpoch >= 2 {
+		return executeSignalV2(ctx, r, tx, sig, cfg, acct, marks, mmr)
 	}
 
 	// 3. Lock open positions.

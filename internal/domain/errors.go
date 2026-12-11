@@ -146,6 +146,9 @@ const (
 	// TELEGRAM -- Telegram wallet cap (v1.5)
 	ErrCodeTelegramWalletCap ErrorCode = "TELEGRAM-001"
 
+	// COPY -- Copy trading (paper)
+	ErrCodeCopyWalletNotFollowed ErrorCode = "COPY-001"
+
 	// COMMON — Cross-cutting (901-999)
 	ErrCodeInternal         ErrorCode = "COMMON-901"
 	ErrCodeValidation       ErrorCode = "COMMON-902"
@@ -155,6 +158,7 @@ const (
 	ErrCodeTimeout          ErrorCode = "COMMON-906"
 	ErrCodeTooLarge         ErrorCode = "COMMON-907"
 	ErrCodeMethodNotAllowed ErrorCode = "COMMON-908"
+	ErrCodeFeatureDisabled  ErrorCode = "COMMON-909"
 	ErrCodeInternalServer   ErrorCode = "COMMON-999"
 
 	// Scanner — trader search filter violations (spec v1.1: INVALID_FILTER).
@@ -334,7 +338,8 @@ var errorStatusMap = map[ErrorCode]int{
 	ErrCodeCompareTooFew:  http.StatusBadRequest,
 	ErrCodeCompareTooMany: http.StatusBadRequest,
 
-	ErrCodeTelegramWalletCap: http.StatusConflict,
+	ErrCodeTelegramWalletCap:     http.StatusConflict,
+	ErrCodeCopyWalletNotFollowed: http.StatusUnprocessableEntity,
 
 	ErrCodeInternal:         http.StatusInternalServerError,
 	ErrCodeValidation:       http.StatusBadRequest,
@@ -344,6 +349,7 @@ var errorStatusMap = map[ErrorCode]int{
 	ErrCodeTimeout:          http.StatusGatewayTimeout,
 	ErrCodeTooLarge:         http.StatusRequestEntityTooLarge,
 	ErrCodeMethodNotAllowed: http.StatusMethodNotAllowed,
+	ErrCodeFeatureDisabled:  http.StatusNotFound,
 	ErrCodeInternalServer:   http.StatusInternalServerError,
 
 	ErrCodeInvalidFilter: http.StatusBadRequest,

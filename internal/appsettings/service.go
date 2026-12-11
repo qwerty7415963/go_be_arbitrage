@@ -39,6 +39,10 @@ type Service struct {
 	overviewCacheAt  time.Time
 	overviewCacheTTL time.Duration
 
+	copyTradeCacheVal bool
+	copyTradeCacheAt  time.Time
+	copyTradeCacheTTL time.Duration
+
 	// onUpdate callbacks run after a successful admin settings update so
 	// runtime consumers can apply changes without a restart.
 	onUpdate []func(AdminSettings)
@@ -74,6 +78,9 @@ func NewService(repo RepositoryInterface, loggers ...*logger.Logger) *Service {
 		perpCacheVal:     []string{"xyz"},
 		overviewCacheTTL: 5 * time.Minute,
 		overviewCacheVal: DefaultOverviewSnapshotInterval,
+
+		copyTradeCacheTTL: 30 * time.Second,
+		copyTradeCacheVal: DefaultCopyTradeEnabled,
 	}
 	if len(loggers) > 0 {
 		s.log = loggers[0]
@@ -310,6 +317,55 @@ func (s *Service) SetPerpDexes(ctx context.Context, dexes []string, userID uuid.
 	return nil
 }
 
+// CopyTradeEnabled reports whether the copy-trade feature is enabled. The
+// value is cached briefly so per-request gating middleware does not hit the DB
+// on every call.
+func (s *Service) CopyTradeEnabled(ctx context.Context) bool {
+	s.mu.Lock()
+	if !s.copyTradeCacheAt.IsZero() && time.Since(s.copyTradeCacheAt) < s.copyTradeCacheTTL {
+		v := s.copyTradeCacheVal
+		s.mu.Unlock()
+		return v
+	}
+	s.mu.Unlock()
+
+	raw, err := s.repo.Get(ctx, SettingKeyCopyTradeEnabled)
+	if err != nil {
+		s.logWarn("appsettings: failed to read copy_trade_enabled, falling back to default", "error", err)
+		s.storeCopyTradeEnabled(DefaultCopyTradeEnabled)
+		return DefaultCopyTradeEnabled
+	}
+	v, err := strconv.ParseBool(strings.TrimSpace(raw))
+	if err != nil {
+		s.logWarn("appsettings: invalid copy_trade_enabled value, falling back to default", "value", raw)
+		s.storeCopyTradeEnabled(DefaultCopyTradeEnabled)
+		return DefaultCopyTradeEnabled
+	}
+	s.storeCopyTradeEnabled(v)
+	return v
+}
+
+func (s *Service) storeCopyTradeEnabled(value bool) {
+	s.mu.Lock()
+	s.copyTradeCacheVal = value
+	s.copyTradeCacheAt = time.Now()
+	s.mu.Unlock()
+}
+
+// SetCopyTradeEnabled persists the flag and primes the local cache.
+func (s *Service) SetCopyTradeEnabled(ctx context.Context, value bool, userID uuid.UUID) error {
+	if err := s.repo.Set(ctx, SettingKeyCopyTradeEnabled, strconv.FormatBool(value), &userID); err != nil {
+		return fmt.Errorf("persist setting: %w", err)
+	}
+	s.storeCopyTradeEnabled(value)
+	return nil
+}
+
+// GetFeatureFlags returns the public feature-flag view.
+func (s *Service) GetFeatureFlags(ctx context.Context) FeatureFlags {
+	return FeatureFlags{CopyTradeEnabled: s.CopyTradeEnabled(ctx)}
+}
+
 // OverviewSnapshotInterval returns the configured interval.
 func (s *Service) OverviewSnapshotInterval(ctx context.Context) (time.Duration, error) {
 	s.mu.Lock()
@@ -422,6 +478,7 @@ func (s *Service) SetTraderSyncBatchSize(ctx context.Context, size int, userID u
 func (s *Service) GetAdminSettings(ctx context.Context) (AdminSettings, error) {
 	maxWallets, _ := s.MaxWalletsPerUser(ctx)
 	dexes, _ := s.GetPerpDexes(ctx)
+	copyTrade := s.CopyTradeEnabled(ctx)
 	interval, _ := s.OverviewSnapshotInterval(ctx)
 	hot, _ := s.TraderSyncHotInterval(ctx)
 	portfolio, _ := s.TraderPortfolioInterval(ctx)
@@ -433,6 +490,7 @@ func (s *Service) GetAdminSettings(ctx context.Context) (AdminSettings, error) {
 	return AdminSettings{
 		MaxWalletsPerUser:                  maxWallets,
 		PerpDexes:                          dexes,
+		CopyTradeEnabled:                   copyTrade,
 		OverviewSnapshotIntervalSeconds:    int(interval.Seconds()),
 		TraderSyncHotIntervalSeconds:       int(hot.Seconds()),
 		TraderPortfolioIntervalSeconds:     int(portfolio.Seconds()),
@@ -453,6 +511,11 @@ func (s *Service) SetAdminSettings(ctx context.Context, req updateAdminSettingsR
 	}
 	if req.PerpDexes != nil {
 		if err := s.SetPerpDexes(ctx, *req.PerpDexes, userID); err != nil {
+			return err
+		}
+	}
+	if req.CopyTradeEnabled != nil {
+		if err := s.SetCopyTradeEnabled(ctx, *req.CopyTradeEnabled, userID); err != nil {
 			return err
 		}
 	}

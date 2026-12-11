@@ -31,6 +31,7 @@ type updatePerpDexesRequest struct {
 type updateAdminSettingsRequest struct {
 	MaxWalletsPerUser                  *int      `json:"max_wallets_per_user"`
 	PerpDexes                          *[]string `json:"perp_dexes"`
+	CopyTradeEnabled                   *bool     `json:"copy_trade_enabled"`
 	OverviewSnapshotIntervalSeconds    *int      `json:"overview_snapshot_interval_seconds"`
 	TraderSyncHotIntervalSeconds       *int      `json:"trader_sync_hot_interval_seconds"`
 	TraderPortfolioIntervalSeconds     *int      `json:"trader_portfolio_interval_seconds"`
@@ -172,6 +173,17 @@ func (h *Handler) UpdatePerpDexes(c *gin.Context) {
 		Success: true,
 		Data:    PerpDexSettings{Dexes: req.Dexes},
 	})
+}
+
+// GetPublicFeatures godoc
+// @Summary      Get public feature flags
+// @Description  Public feature flags for clients (no auth).
+// @Tags         public
+// @Produce      json
+// @Success      200  {object}  api.Response{data=FeatureFlags}
+// @Router       /v1/public/features [get]
+func (h *Handler) GetPublicFeatures(c *gin.Context) {
+	api.RespondSuccess(c, h.service.GetFeatureFlags(c.Request.Context()))
 }
 
 // GetAdminSettings godoc

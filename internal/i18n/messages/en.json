@@ -102,6 +102,8 @@
   "COMMON-906": "Timeout",
   "COMMON-907": "Payload too large",
   "COMMON-908": "Method not allowed",
+  "COMMON-909": "Feature is disabled",
+  "COPY-001": "Follow this trader before creating a copy config",
   "INVALID_FILTER": "Invalid filter",
   "validation.required": "{field} is required",
   "validation.email": "invalid email format",
