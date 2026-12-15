@@ -1,6 +1,7 @@
 package copytrade
 
 import (
+	"fmt"
 	"math"
 	"strings"
 	"time"
@@ -193,8 +194,9 @@ type PaperFill struct {
 	Notional     float64   `json:"notional"`
 	Fee          float64   `json:"fee"`
 	RealizedPnL  float64   `json:"realized_pnl"`
-	SourceWallet string    `json:"source_wallet"`
-	SourceTid    int64     `json:"source_tid"`
+	SourceWallet *string   `json:"source_wallet"`
+	SourceTid    *int64    `json:"source_tid"`
+	Kind         string    `json:"kind"`
 	CreatedAt    time.Time `json:"created_at"`
 }
 
@@ -437,19 +439,26 @@ func (r ResetAccountRequest) Validate() error {
 }
 
 func (r UpdateRiskRequest) Validate() error {
-	limits := map[string]*float64{
-		"max_exposure_pct":      r.MaxExposurePct,
-		"max_coin_notional_pct": r.MaxCoinNotionalPct,
-		"daily_loss_pct":        r.DailyLossPct,
-		"drawdown_pct":          r.DrawdownPct,
+	limits := map[string]struct {
+		value *float64
+		max   float64
+	}{
+		"max_exposure_pct":      {r.MaxExposurePct, 1000},
+		"max_coin_notional_pct": {r.MaxCoinNotionalPct, 1000},
+		"daily_loss_pct":        {r.DailyLossPct, 100},
+		"drawdown_pct":          {r.DrawdownPct, 100},
 	}
-	for name, v := range limits {
-		if v != nil && *v < 0 {
-			return domain.NewError(domain.ErrCodeValidation, name+" must be >= 0")
+	for name, limit := range limits {
+		if limit.value == nil {
+			continue
+		}
+		if *limit.value < 0 || *limit.value > limit.max {
+			return domain.NewError(domain.ErrCodeValidation,
+				fmt.Sprintf("%s must be between 0 and %g", name, limit.max))
 		}
 	}
-	if r.MaxOpenPositions != nil && *r.MaxOpenPositions < 0 {
-		return domain.NewError(domain.ErrCodeValidation, "max_open_positions must be >= 0")
+	if r.MaxOpenPositions != nil && (*r.MaxOpenPositions < 0 || *r.MaxOpenPositions > 1000) {
+		return domain.NewError(domain.ErrCodeValidation, "max_open_positions must be between 0 and 1000")
 	}
 	if r.PausedBy != nil {
 		switch *r.PausedBy {

@@ -341,44 +341,6 @@ func (r *Repository) SetDefaultRisk(ctx context.Context, userID, accountID uuid.
 	return a, nil
 }
 
-// ResetAccount clears open positions, zeroes realized PnL and restores the
-// starting balance. Closed positions and fills remain as historical archive.
-func (r *Repository) ResetAccount(ctx context.Context, userID, accountID uuid.UUID) (*accountRecord, error) {
-	tx, err := r.pool.Begin(ctx)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-
-	a, err := scanAccount(tx.QueryRow(ctx, `SELECT `+accountColumns+` FROM paper_accounts WHERE id=$1 FOR UPDATE`, accountID))
-	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return nil, domain.NewError(domain.ErrCodeNotFound, "account not found")
-		}
-		return nil, err
-	}
-	if a.UserID != userID {
-		return nil, domain.NewError(domain.ErrCodeAuthForbidden, "not your account")
-	}
-	if _, err := tx.Exec(ctx, `DELETE FROM paper_positions WHERE account_id=$1 AND status='OPEN'`, accountID); err != nil {
-		return nil, err
-	}
-	if _, err := tx.Exec(ctx, `UPDATE paper_positions SET realized_pnl=0 WHERE account_id=$1`, accountID); err != nil {
-		return nil, err
-	}
-	updated, err := scanAccount(tx.QueryRow(ctx, `
-		UPDATE paper_accounts SET cash_balance=starting_balance, reset_at=NOW(), updated_at=NOW()
-		WHERE id=$1
-		RETURNING `+accountColumns, accountID))
-	if err != nil {
-		return nil, err
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return nil, err
-	}
-	return updated, nil
-}
-
 // ResetAccountV2 implements D10: close open positions into the old epoch at
 // mark (reset_close, no fee/slippage), advance the epoch, preserve history by
 // default, and write the reset ledger row idempotently.
@@ -761,7 +723,7 @@ func (r *Repository) AccountPositions(ctx context.Context, accountID uuid.UUID) 
 func (r *Repository) AccountFills(ctx context.Context, accountID uuid.UUID, page, pageSize int) ([]*PaperFill, int, error) {
 	offset := (page - 1) * pageSize
 	rows, err := r.pool.Query(ctx, `
-		SELECT id, coin, side, dir, size, price, notional, fee, realized_pnl, source_wallet, source_tid, created_at
+		SELECT id, coin, side, dir, size, price, notional, fee, realized_pnl, source_wallet, source_tid, kind, created_at
 		FROM paper_fills
 		WHERE account_id=$1 AND epoch=(SELECT current_epoch FROM paper_accounts WHERE id=$1)
 		ORDER BY created_at DESC, id ASC
@@ -774,7 +736,7 @@ func (r *Repository) AccountFills(ctx context.Context, accountID uuid.UUID, page
 	for rows.Next() {
 		f := &PaperFill{}
 		if err := rows.Scan(&f.ID, &f.Coin, &f.Side, &f.Dir, &f.Size, &f.Price, &f.Notional, &f.Fee,
-			&f.RealizedPnL, &f.SourceWallet, &f.SourceTid, &f.CreatedAt); err != nil {
+			&f.RealizedPnL, &f.SourceWallet, &f.SourceTid, &f.Kind, &f.CreatedAt); err != nil {
 			return nil, 0, err
 		}
 		out = append(out, f)

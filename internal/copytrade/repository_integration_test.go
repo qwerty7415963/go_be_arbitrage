@@ -473,6 +473,27 @@ func TestRepo_ClosePaperPosition_ManualClose(t *testing.T) {
 	if openContribs != 0 {
 		t.Fatalf("open contributions=%d want 0", openContribs)
 	}
+	fills, total, err := repo.AccountFills(ctx, acct.ID, 1, 20)
+	if err != nil {
+		t.Fatalf("account fills after manual close: %v", err)
+	}
+	if total != 2 || len(fills) != 2 {
+		t.Fatalf("account fills total=%d len=%d want 2 (open + close)", total, len(fills))
+	}
+	closeFill := fills[0]
+	if closeFill.Dir != "close" {
+		t.Fatalf("first fill dir=%q want close", closeFill.Dir)
+	}
+	if closeFill.SourceWallet != nil || closeFill.SourceTid != nil {
+		t.Fatalf("manual-close fill sources=%v/%v want nil/nil", closeFill.SourceWallet, closeFill.SourceTid)
+	}
+	if closeFill.Kind != "trade" {
+		t.Fatalf("manual-close fill kind=%q want trade", closeFill.Kind)
+	}
+	openFill := fills[1]
+	if openFill.Dir != "open" || openFill.SourceWallet == nil || openFill.SourceTid == nil || openFill.Kind != "trade" {
+		t.Fatalf("open fill=%+v want dir=open with source wallet/tid and kind=trade", openFill)
+	}
 }
 
 func TestRepo_ExecuteSignalV2_RiskExposureSkips(t *testing.T) {
@@ -617,10 +638,11 @@ func TestRepo_ResetAccountV2_EpochAndLedger(t *testing.T) {
 	}
 }
 
-func TestRepo_ResetAccount_Archives(t *testing.T) {
+func TestService_ResetAccount_FirstEpochUsesV2(t *testing.T) {
 	pool := testPool(t)
 	s := seedBase(t, pool)
 	repo := NewRepository(pool)
+	svc := NewService(repo, true, "test-secret", time.Minute)
 	acct := s.account(t, repo)
 	cfg := s.config(t, repo, acct, TriggerAuto)
 
@@ -633,15 +655,41 @@ func TestRepo_ResetAccount_Archives(t *testing.T) {
 		t.Fatalf("execute: %v", err)
 	}
 
-	reset, err := repo.ResetAccount(context.Background(), s.userID, acct.ID)
+	reset, err := svc.ResetAccount(context.Background(), s.userID, acct.ID, ResetAccountRequest{
+		IdempotencyKey: uuid.NewString(),
+	})
 	if err != nil {
 		t.Fatalf("reset: %v", err)
+	}
+	if reset == nil || reset.ResetAt == nil {
+		t.Fatal("reset_at not set")
 	}
 	if reset.CashBalance != 1000 {
 		t.Fatalf("cash after reset=%v want 1000", reset.CashBalance)
 	}
-	if reset.ResetAt == nil {
-		t.Fatal("reset_at not set")
+
+	var epoch int
+	if err := pool.QueryRow(context.Background(), `SELECT current_epoch FROM paper_accounts WHERE id=$1`, acct.ID).Scan(&epoch); err != nil {
+		t.Fatalf("epoch: %v", err)
+	}
+	if epoch != 2 {
+		t.Fatalf("current_epoch=%d want 2", epoch)
+	}
+	var resets int
+	if err := pool.QueryRow(context.Background(), `
+		SELECT COUNT(*)::int FROM paper_account_resets
+		WHERE account_id=$1 AND epoch_from=1 AND epoch_to=2`, acct.ID).Scan(&resets); err != nil {
+		t.Fatalf("resets: %v", err)
+	}
+	if resets != 1 {
+		t.Fatalf("reset rows=%d want 1", resets)
+	}
+	history, err := repo.AccountHistory(context.Background(), acct.ID)
+	if err != nil {
+		t.Fatalf("history: %v", err)
+	}
+	if len(history) != 2 || history[0].Epoch != 1 || history[0].IsCurrent || history[1].Epoch != 2 || !history[1].IsCurrent {
+		t.Fatalf("history=%+v want epoch 1 ended + epoch 2 current", history)
 	}
 	positions, err := repo.AccountPositions(context.Background(), acct.ID)
 	if err != nil {
@@ -651,13 +699,6 @@ func TestRepo_ResetAccount_Archives(t *testing.T) {
 		if p.Status == PositionOpen {
 			t.Fatal("open position survived reset")
 		}
-	}
-	fills, _, err := repo.AccountFills(context.Background(), acct.ID, 1, 20)
-	if err != nil {
-		t.Fatalf("fills: %v", err)
-	}
-	if len(fills) == 0 {
-		t.Fatal("fills should be archived, not deleted")
 	}
 }
 

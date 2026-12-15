@@ -64,3 +64,32 @@ func TestUpdateConfigRequestV2Validation(t *testing.T) {
 		t.Fatal("tolerance must be rejected")
 	}
 }
+
+func TestUpdateRiskRequest_ValidationBounds(t *testing.T) {
+	valid := UpdateRiskRequest{
+		MaxExposurePct:     fptr(200),
+		MaxCoinNotionalPct: fptr(25),
+		MaxOpenPositions:   iptr(10),
+		DailyLossPct:       fptr(5),
+		DrawdownPct:        fptr(20),
+	}
+	if err := valid.Validate(); err != nil {
+		t.Fatalf("valid request: %v", err)
+	}
+	zero := UpdateRiskRequest{MaxExposurePct: fptr(0), MaxOpenPositions: iptr(0)}
+	if err := zero.Validate(); err != nil {
+		t.Fatalf("zero must disable the limit, not fail: %v", err)
+	}
+	rejected := []UpdateRiskRequest{
+		{MaxExposurePct: fptr(1000.1)},
+		{MaxCoinNotionalPct: fptr(-1)},
+		{DailyLossPct: fptr(101)},
+		{DrawdownPct: fptr(-0.1)},
+		{MaxOpenPositions: iptr(1001)},
+	}
+	for i, req := range rejected {
+		if err := req.Validate(); err == nil {
+			t.Fatalf("case %d must be rejected", i)
+		}
+	}
+}

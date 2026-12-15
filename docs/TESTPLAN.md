@@ -2345,7 +2345,7 @@ Migration `000058_copy_trade` (contract labels it 000057 but that slot is alread
 |------|----------|----------|----------|
 | CT-I-01 | CreateSignalIfAbsent | same (config_id, source_tid, coin) twice | second no-op (dedup) |
 | CT-I-02 | ExecuteSignal | 8 concurrent execute of one PENDING | exactly one paper_fill; status EXECUTED; cash moved once |
-| CT-I-03 | ResetAccount | after an open | cash=starting, `reset_at` set, open positions gone, fills retained |
+| CT-I-03 | Service.ResetAccount | epoch-1 account reset | V2: current_epoch=2, paper_account_resets 1->2, history epoch 1 ended + epoch 2 current, open positions closed |
 | CT-I-04 | CreateConfig | duplicate (user,venue,wallet) | conflict |
 | CT-I-05 | Migration 000058 | down then up in a rolled-back tx | 5 tables dropped then recreated |
 
@@ -2384,7 +2384,7 @@ insufficient margin ? SKIPPED; reset restores balance.
 | CT-V2-U-03 | PlanProportionalClose | ratio, full close, dust, missing baseline, step | proportional, full, DUST_BELOW_STEP, NO_POSITION_BASELINE, floor |
 | CT-V2-U-04 | groupFlushDeadline | tail, extension, max wait, late fill | debounce extends to 1000ms cap |
 | CT-V2-U-05 | evaluateOpenRisk | pause, daily loss/new day, drawdown, exposure/coin/positions, equal boundary | first failing reason; daily auto-resumes next UTC day; equal allowed |
-| CT-V2-U-06 | UpdateRiskRequest.Validate | negative limits / bad paused_by | validation error |
+| CT-V2-U-06 | UpdateRiskRequest.Validate | negative / above-cap limits / bad paused_by | validation error; 0 allowed (disables) |
 | CT-V2-I-01 | CreateGroupedSignal | two fills same oid | size=sum, price=VWAP, 2 component fills, group_seq 0 |
 | CT-V2-I-02 | CreateGroupedSignal | late fill / duplicate fill | group_seq 1; duplicate ignored |
 | CT-V2-I-03 | Service.OnFillIntent | two fills same oid within 250ms | one signal with grouped size/price |
@@ -2398,4 +2398,4 @@ insufficient margin ? SKIPPED; reset restores balance.
 | CT-V2-I-11 | SignalFills | grouped signal page | component fills attached to GET signals |
 | CT-V2-I-12 | FeeSchedule | GET/PATCH account fees | defaults 5/2; patch validated 0..1000; v2 feeRate uses row |
 | CT-V2-I-13 | AccountHistory | after reset | reset epoch + current epoch, equity_before retained, realized/fees/fills totals |
-| CT-V2-I-14 | ClosePaperPosition | manual full close | position CLOSED, trade fill, contributions closed, cash moved once |
+| CT-V2-I-14 | ClosePaperPosition | manual full close | position CLOSED, trade fill, contributions closed, cash moved once; AccountFills 200 with NULL sources + kind=trade |

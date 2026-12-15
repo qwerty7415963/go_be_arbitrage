@@ -284,12 +284,7 @@ func (s *Service) ResetAccount(ctx context.Context, userID, accountID uuid.UUID,
 	if req.KeepHistory != nil && !*req.KeepHistory && strings.TrimSpace(req.ConfirmName) != current.Name {
 		return nil, domain.NewError(domain.ErrCodeValidation, "confirm_name must match the account name")
 	}
-	var a *accountRecord
-	if current.CurrentEpoch >= 2 {
-		a, err = s.repo.ResetAccountV2(ctx, userID, accountID, req, s.marks)
-	} else {
-		a, err = s.repo.ResetAccount(ctx, userID, accountID)
-	}
+	a, err := s.repo.ResetAccountV2(ctx, userID, accountID, req, s.marks)
 	if err != nil {
 		return nil, err
 	}
