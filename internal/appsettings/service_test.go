@@ -3,10 +3,12 @@ package appsettings
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/qwerty7415963/go_be_arbitrage/internal/domain"
 )
 
 type mockRepo struct {
@@ -414,5 +416,219 @@ func TestGetAdminSettings_CopyTradeFlag(t *testing.T) {
 	}
 	if !settings.CopyTradeEnabled {
 		t.Fatal("expected admin settings copy_trade_enabled true")
+	}
+}
+
+func TestMaintenanceSettings_Defaults_MissingRow(t *testing.T) {
+	repo := &mockRepo{vals: map[string]string{}}
+	svc := NewService(repo)
+	ctx := context.Background()
+	if svc.MaintenanceEnabled(ctx) {
+		t.Fatal("expected default maintenance_mode false for missing row")
+	}
+	if got := svc.MaintenanceMessage(ctx); got != "" {
+		t.Fatalf("expected default maintenance_message empty, got %q", got)
+	}
+}
+
+func TestMaintenanceSettings_Defaults_ReadError(t *testing.T) {
+	repo := &mockRepo{err: errors.New("db down")}
+	svc := NewService(repo)
+	ctx := context.Background()
+	if svc.MaintenanceEnabled(ctx) {
+		t.Fatal("expected default maintenance_mode false on read error")
+	}
+	if got := svc.MaintenanceMessage(ctx); got != "" {
+		t.Fatalf("expected default maintenance_message empty on read error, got %q", got)
+	}
+	flags := svc.GetFeatureFlags(ctx)
+	if flags.MaintenanceMode || flags.MaintenanceMessage != "" {
+		t.Fatalf("expected default feature flags, got %+v", flags)
+	}
+}
+
+func TestSetMaintenanceEnabled_PersistsAndUpdatesCacheImmediately(t *testing.T) {
+	repo := &mockRepo{vals: map[string]string{}}
+	svc := NewService(repo)
+	ctx := context.Background()
+	uid := uuid.New()
+
+	if svc.MaintenanceEnabled(ctx) {
+		t.Fatal("expected default false")
+	}
+	if err := svc.SetMaintenanceEnabled(ctx, true, uid); err != nil {
+		t.Fatal(err)
+	}
+	if repo.vals[SettingKeyMaintenanceMode] != "true" {
+		t.Fatalf("persisted = %q", repo.vals[SettingKeyMaintenanceMode])
+	}
+	if !svc.MaintenanceEnabled(ctx) {
+		t.Fatal("expected true immediately after set")
+	}
+	if err := svc.SetMaintenanceEnabled(ctx, false, uid); err != nil {
+		t.Fatal(err)
+	}
+	if repo.vals[SettingKeyMaintenanceMode] != "false" {
+		t.Fatalf("persisted = %q", repo.vals[SettingKeyMaintenanceMode])
+	}
+	if svc.MaintenanceEnabled(ctx) {
+		t.Fatal("expected false immediately after unset")
+	}
+}
+
+func TestMaintenanceSettings_CacheWithinTTL(t *testing.T) {
+	repo := &mockRepo{vals: map[string]string{SettingKeyMaintenanceMode: "false", SettingKeyMaintenanceMessage: "first"}}
+	svc := NewService(repo)
+	ctx := context.Background()
+
+	if svc.MaintenanceEnabled(ctx) {
+		t.Fatal("expected false")
+	}
+	if got := svc.MaintenanceMessage(ctx); got != "first" {
+		t.Fatalf("got %q", got)
+	}
+	gets := repo.gets
+	repo.vals[SettingKeyMaintenanceMode] = "true"
+	repo.vals[SettingKeyMaintenanceMessage] = "second"
+	if svc.MaintenanceEnabled(ctx) {
+		t.Fatal("expected cached false")
+	}
+	if got := svc.MaintenanceMessage(ctx); got != "first" {
+		t.Fatalf("expected cached message, got %q", got)
+	}
+	if repo.gets != gets {
+		t.Fatalf("expected cache hit without DB reads, got %d extra", repo.gets-gets)
+	}
+}
+
+func TestSetMaintenanceMessage_TrimsAndValidatesRunes(t *testing.T) {
+	repo := &mockRepo{vals: map[string]string{}}
+	svc := NewService(repo)
+	ctx := context.Background()
+	uid := uuid.New()
+
+	if err := svc.SetMaintenanceMessage(ctx, "  Back at 10:00  ", uid); err != nil {
+		t.Fatal(err)
+	}
+	if repo.vals[SettingKeyMaintenanceMessage] != "Back at 10:00" {
+		t.Fatalf("persisted = %q", repo.vals[SettingKeyMaintenanceMessage])
+	}
+	if got := svc.MaintenanceMessage(ctx); got != "Back at 10:00" {
+		t.Fatalf("read back = %q", got)
+	}
+
+	exact500 := "  " + strings.Repeat("界", 500) + "  "
+	if err := svc.SetMaintenanceMessage(ctx, exact500, uid); err != nil {
+		t.Fatalf("500 runes must pass: %v", err)
+	}
+	if got := svc.MaintenanceMessage(ctx); got != strings.Repeat("界", 500) {
+		t.Fatalf("expected 500 runes trimmed, got %d runes", len([]rune(got)))
+	}
+
+	tooLong := strings.Repeat("界", 501)
+	err := svc.SetMaintenanceMessage(ctx, tooLong, uid)
+	if err == nil {
+		t.Fatal("501 runes must fail")
+	}
+	appErr, ok := err.(*domain.AppError)
+	if !ok || appErr.Code != domain.ErrCodeValidation {
+		t.Fatalf("expected validation error, got %v", err)
+	}
+	if appErr.Message != "maintenance_message must be at most 500 characters" {
+		t.Fatalf("message = %q", appErr.Message)
+	}
+	if got := svc.MaintenanceMessage(ctx); got != strings.Repeat("界", 500) {
+		t.Fatal("failed set must not change cached value")
+	}
+
+	if err := svc.SetMaintenanceMessage(ctx, "   ", uid); err != nil {
+		t.Fatalf("empty allowed: %v", err)
+	}
+	if got := svc.MaintenanceMessage(ctx); got != "" {
+		t.Fatalf("expected empty, got %q", got)
+	}
+}
+
+func TestSetAdminSettings_MaintenancePartialUpdate(t *testing.T) {
+	repo := &mockRepo{vals: map[string]string{}}
+	svc := NewService(repo)
+	ctx := context.Background()
+	uid := uuid.New()
+
+	mode := true
+	if err := svc.SetAdminSettings(ctx, updateAdminSettingsRequest{MaintenanceMode: &mode}, uid); err != nil {
+		t.Fatal(err)
+	}
+	if repo.vals[SettingKeyMaintenanceMode] != "true" {
+		t.Fatalf("mode persisted = %q", repo.vals[SettingKeyMaintenanceMode])
+	}
+	if _, exists := repo.vals[SettingKeyMaintenanceMessage]; exists {
+		t.Fatalf("message must stay untouched: %+v", repo.vals)
+	}
+	settings, err := svc.GetAdminSettings(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !settings.MaintenanceMode || settings.MaintenanceMessage != "" {
+		t.Fatalf("settings = %+v", settings)
+	}
+
+	msg := "  Planned upgrade  "
+	if err := svc.SetAdminSettings(ctx, updateAdminSettingsRequest{MaintenanceMessage: &msg}, uid); err != nil {
+		t.Fatal(err)
+	}
+	if repo.vals[SettingKeyMaintenanceMessage] != "Planned upgrade" {
+		t.Fatalf("message persisted = %q", repo.vals[SettingKeyMaintenanceMessage])
+	}
+	if repo.vals[SettingKeyMaintenanceMode] != "true" {
+		t.Fatalf("mode must stay untouched: %q", repo.vals[SettingKeyMaintenanceMode])
+	}
+	settings, err = svc.GetAdminSettings(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !settings.MaintenanceMode || settings.MaintenanceMessage != "Planned upgrade" {
+		t.Fatalf("settings = %+v", settings)
+	}
+
+	flags := svc.GetFeatureFlags(ctx)
+	if !flags.MaintenanceMode || flags.MaintenanceMessage != "Planned upgrade" {
+		t.Fatalf("flags = %+v", flags)
+	}
+}
+
+func TestSetAdminSettings_MaintenanceMessageTooLong(t *testing.T) {
+	repo := &mockRepo{vals: map[string]string{}}
+	svc := NewService(repo)
+	ctx := context.Background()
+	msg := strings.Repeat("a", 501)
+	err := svc.SetAdminSettings(ctx, updateAdminSettingsRequest{MaintenanceMessage: &msg}, uuid.New())
+	if err == nil {
+		t.Fatal("expected validation error")
+	}
+	appErr, ok := err.(*domain.AppError)
+	if !ok || appErr.Code != domain.ErrCodeValidation {
+		t.Fatalf("expected validation error, got %v", err)
+	}
+}
+
+func TestGetFeatureFlagsAndAdminSettings_IncludeMaintenanceFields(t *testing.T) {
+	repo := &mockRepo{vals: map[string]string{
+		SettingKeyMaintenanceMode:    "true",
+		SettingKeyMaintenanceMessage: "  Back soon  ",
+	}}
+	svc := NewService(repo)
+	ctx := context.Background()
+
+	flags := svc.GetFeatureFlags(ctx)
+	if !flags.MaintenanceMode || flags.MaintenanceMessage != "Back soon" {
+		t.Fatalf("flags = %+v", flags)
+	}
+	settings, err := svc.GetAdminSettings(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !settings.MaintenanceMode || settings.MaintenanceMessage != "Back soon" {
+		t.Fatalf("settings = %+v", settings)
 	}
 }

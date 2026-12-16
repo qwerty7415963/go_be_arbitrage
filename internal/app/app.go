@@ -227,6 +227,12 @@ func New(cfg *config.Config) (*App, error) {
 	if err := appSettingsRepo.SeedIfNotExists(ctx, appsettings.SettingKeyCopyTradeEnabled, "false"); err != nil {
 		log.Warn("failed to seed app_settings", "error", err)
 	}
+	if err := appSettingsRepo.SeedIfNotExists(ctx, appsettings.SettingKeyMaintenanceMode, "false"); err != nil {
+		log.Warn("failed to seed app_settings", "error", err)
+	}
+	if err := appSettingsRepo.SeedIfNotExists(ctx, appsettings.SettingKeyMaintenanceMessage, ""); err != nil {
+		log.Warn("failed to seed app_settings", "error", err)
+	}
 	appSettingsService := appsettings.NewService(appSettingsRepo, log)
 	appSettingsHandler := appsettings.NewHandler(appSettingsService)
 

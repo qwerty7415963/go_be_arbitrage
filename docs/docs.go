@@ -14197,6 +14197,12 @@ const docTemplate = `{
                 "copy_trade_enabled": {
                     "type": "boolean"
                 },
+                "maintenance_message": {
+                    "type": "string"
+                },
+                "maintenance_mode": {
+                    "type": "boolean"
+                },
                 "max_wallets_per_user": {
                     "type": "integer"
                 },
@@ -14237,6 +14243,12 @@ const docTemplate = `{
             "properties": {
                 "copy_trade_enabled": {
                     "type": "boolean"
+                },
+                "maintenance_message": {
+                    "type": "string"
+                },
+                "maintenance_mode": {
+                    "type": "boolean"
                 }
             }
         },
@@ -14272,6 +14284,12 @@ const docTemplate = `{
             "type": "object",
             "properties": {
                 "copy_trade_enabled": {
+                    "type": "boolean"
+                },
+                "maintenance_message": {
+                    "type": "string"
+                },
+                "maintenance_mode": {
                     "type": "boolean"
                 },
                 "max_wallets_per_user": {

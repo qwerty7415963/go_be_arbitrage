@@ -2399,3 +2399,29 @@ insufficient margin ? SKIPPED; reset restores balance.
 | CT-V2-I-12 | FeeSchedule | GET/PATCH account fees | defaults 5/2; patch validated 0..1000; v2 feeRate uses row |
 | CT-V2-I-13 | AccountHistory | after reset | reset epoch + current epoch, equity_before retained, realized/fees/fills totals |
 | CT-V2-I-14 | ClosePaperPosition | manual full close | position CLOSED, trade fill, contributions closed, cash moved once; AccountFills 200 with NULL sources + kind=trade |
+
+## Maintenance Mode (contract v1, 2026-12-16)
+
+### Unit (`internal/appsettings`)
+
+| ID | Target | Input | Expected |
+|----|--------|-------|----------|
+| MM-U-01 | `MaintenanceEnabled` / `MaintenanceMessage` defaults (missing row) | empty `app_settings` | `maintenance_mode=false`, `maintenance_message=""` |
+| MM-U-02 | `MaintenanceEnabled` / `MaintenanceMessage` defaults (read error) | repo returns error | defaults `false`/`""`; `GetFeatureFlags` does not fail |
+| MM-U-03 | `SetMaintenanceEnabled` persists and primes cache | set true then false | persisted `"true"`/`"false"`; getters return immediately without waiting TTL |
+| MM-U-04 | maintenance cache TTL | read then change DB within 5s | cached values returned, no extra DB reads |
+| MM-U-05 | `SetMaintenanceMessage` trim + rune validation | `"  Back at 10:00  "`, 500 runes (multi-byte) with whitespace, 501 runes, whitespace-only | trimmed persisted; 500 runes passes; 501 runes -> `COMMON-902` with `maintenance_message must be at most 500 characters`; empty allowed |
+| MM-U-06 | `SetAdminSettings` partial maintenance update | mode only, then message only | other field unchanged; both reflected in cache, `GetAdminSettings`, `GetFeatureFlags` |
+| MM-U-07 | `SetAdminSettings` invalid maintenance message | 501 runes | validation error `COMMON-902` |
+| MM-U-08 | `GetFeatureFlags` / `GetAdminSettings` include both fields | stored `maintenance_mode=true`, `maintenance_message="  Back soon  "` | both responses include `maintenance_mode=true`, `maintenance_message="Back soon"` |
+
+### Handler (`internal/appsettings`)
+
+| ID | Case | Expected |
+|----|------|----------|
+| MM-H-01 | GET `/v1/admin/settings` includes maintenance fields | 200 `{maintenance_mode: true, maintenance_message: "Back at 10:00"}` |
+| MM-H-02 | PATCH `/v1/admin/settings` with `maintenance_mode` + `maintenance_message` (user_id context) | 200 full `AdminSettings` with trimmed values; existing fields present; persisted to `app_settings` |
+| MM-H-03 | PATCH `/v1/admin/settings` partial maintenance update | 200, only supplied field changed, other maintenance field preserved |
+| MM-H-04 | PATCH `/v1/admin/settings` maintenance message 501 runes | 400 validation envelope with code `COMMON-902`; message not persisted |
+| MM-H-05 | GET `/v1/public/features` maintenance defaults (no rows, no auth) | 200 `{copy_trade_enabled:false, maintenance_mode:false, maintenance_message:""}` (both always present) |
+| MM-H-06 | GET `/v1/public/features` maintenance set | 200 `{maintenance_mode:true, maintenance_message:"Scheduled upgrade"}` |

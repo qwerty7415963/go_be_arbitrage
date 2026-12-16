@@ -57,6 +57,10 @@ definitions:
     properties:
       copy_trade_enabled:
         type: boolean
+      maintenance_message:
+        type: string
+      maintenance_mode:
+        type: boolean
       max_wallets_per_user:
         type: integer
       overview_snapshot_interval_seconds:
@@ -84,6 +88,10 @@ definitions:
     properties:
       copy_trade_enabled:
         type: boolean
+      maintenance_message:
+        type: string
+      maintenance_mode:
+        type: boolean
     type: object
   appsettings.PerpDexSettings:
     properties:
@@ -106,6 +114,10 @@ definitions:
   appsettings.updateAdminSettingsRequest:
     properties:
       copy_trade_enabled:
+        type: boolean
+      maintenance_message:
+        type: string
+      maintenance_mode:
         type: boolean
       max_wallets_per_user:
         type: integer

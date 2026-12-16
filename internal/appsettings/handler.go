@@ -40,6 +40,8 @@ type updateAdminSettingsRequest struct {
 	TelegramDigestWindowSeconds        *int      `json:"telegram_digest_window_seconds"`
 	TelegramHFTOrderThreshold          *int      `json:"telegram_hft_order_threshold"`
 	TelegramHFTHoldSeconds             *int      `json:"telegram_hft_hold_seconds"`
+	MaintenanceMode                    *bool     `json:"maintenance_mode"`
+	MaintenanceMessage                 *string   `json:"maintenance_message"`
 }
 
 // GetSettings godoc

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/gin-gonic/gin"
@@ -390,5 +391,205 @@ func TestHandler_UpdateAdminSettings_CopyTradeFlag(t *testing.T) {
 	}
 	if repo.vals[SettingKeyCopyTradeEnabled] != "true" {
 		t.Fatalf("persisted: %+v", repo.vals)
+	}
+}
+
+func setupAdminSettingsRouter(h *Handler) *gin.Engine {
+	gin.SetMode(gin.TestMode)
+	router := gin.New()
+	router.Use(gin.Recovery())
+	router.Use(func(c *gin.Context) { c.Set("user_id", "00000000-0000-0000-0000-000000000001"); c.Next() })
+	admin := router.Group("/v1/admin/settings")
+	admin.GET("", h.GetAdminSettings)
+	admin.PATCH("", h.UpdateAdminSettings)
+	return router
+}
+
+func TestHandler_GetAdminSettings_IncludesMaintenanceFields(t *testing.T) {
+	repo := &mockRepo{vals: map[string]string{
+		SettingKeyMaintenanceMode:    "true",
+		SettingKeyMaintenanceMessage: "Back at 10:00",
+	}}
+	svc := NewService(repo)
+	h := NewHandler(svc)
+	router := setupAdminSettingsRouter(h)
+
+	req, _ := http.NewRequest("GET", "/v1/admin/settings", nil)
+	w := httptest.NewRecorder()
+	router.ServeHTTP(w, req)
+
+	if w.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", w.Code, w.Body.String())
+	}
+	var resp map[string]interface{}
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	data := resp["data"].(map[string]interface{})
+	if data["maintenance_mode"] != true {
+		t.Fatalf("maintenance_mode = %v", data["maintenance_mode"])
+	}
+	if data["maintenance_message"] != "Back at 10:00" {
+		t.Fatalf("maintenance_message = %v", data["maintenance_message"])
+	}
+}
+
+func TestHandler_UpdateAdminSettings_Maintenance(t *testing.T) {
+	repo := &mockRepo{vals: map[string]string{}}
+	svc := NewService(repo)
+	h := NewHandler(svc)
+	router := setupAdminSettingsRouter(h)
+
+	body, _ := json.Marshal(map[string]interface{}{
+		"maintenance_mode":    true,
+		"maintenance_message": "  Back at 10:00  ",
+	})
+	req, _ := http.NewRequest("PATCH", "/v1/admin/settings", bytes.NewBuffer(body))
+	req.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+	router.ServeHTTP(w, req)
+
+	if w.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", w.Code, w.Body.String())
+	}
+	if repo.vals[SettingKeyMaintenanceMode] != "true" {
+		t.Fatalf("mode persisted = %q", repo.vals[SettingKeyMaintenanceMode])
+	}
+	if repo.vals[SettingKeyMaintenanceMessage] != "Back at 10:00" {
+		t.Fatalf("message persisted = %q", repo.vals[SettingKeyMaintenanceMessage])
+	}
+	var resp map[string]interface{}
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	data := resp["data"].(map[string]interface{})
+	if data["maintenance_mode"] != true || data["maintenance_message"] != "Back at 10:00" {
+		t.Fatalf("response data = %v", data)
+	}
+	for _, field := range []string{"copy_trade_enabled", "max_wallets_per_user", "perp_dexes"} {
+		if _, ok := data[field]; !ok {
+			t.Fatalf("response missing existing field %s: %v", field, data)
+		}
+	}
+}
+
+func TestHandler_UpdateAdminSettings_MaintenancePartial(t *testing.T) {
+	repo := &mockRepo{vals: map[string]string{
+		SettingKeyMaintenanceMode:    "false",
+		SettingKeyMaintenanceMessage: "Existing",
+	}}
+	svc := NewService(repo)
+	h := NewHandler(svc)
+	router := setupAdminSettingsRouter(h)
+
+	body, _ := json.Marshal(map[string]interface{}{"maintenance_mode": true})
+	req, _ := http.NewRequest("PATCH", "/v1/admin/settings", bytes.NewBuffer(body))
+	req.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+	router.ServeHTTP(w, req)
+
+	if w.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", w.Code, w.Body.String())
+	}
+	if repo.vals[SettingKeyMaintenanceMessage] != "Existing" {
+		t.Fatalf("message changed on partial update: %q", repo.vals[SettingKeyMaintenanceMessage])
+	}
+	var resp map[string]interface{}
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	data := resp["data"].(map[string]interface{})
+	if data["maintenance_mode"] != true || data["maintenance_message"] != "Existing" {
+		t.Fatalf("response data = %v", data)
+	}
+}
+
+func TestHandler_UpdateAdminSettings_MaintenanceMessageTooLong(t *testing.T) {
+	repo := &mockRepo{vals: map[string]string{}}
+	svc := NewService(repo)
+	h := NewHandler(svc)
+	router := setupAdminSettingsRouter(h)
+
+	body, _ := json.Marshal(map[string]interface{}{"maintenance_message": strings.Repeat("界", 501)})
+	req, _ := http.NewRequest("PATCH", "/v1/admin/settings", bytes.NewBuffer(body))
+	req.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+	router.ServeHTTP(w, req)
+
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400, got %d: %s", w.Code, w.Body.String())
+	}
+	var resp map[string]interface{}
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	errBody, ok := resp["error"].(map[string]interface{})
+	if !ok || errBody["code"] != "COMMON-902" {
+		t.Fatalf("expected COMMON-902, got %v", resp)
+	}
+	if _, exists := repo.vals[SettingKeyMaintenanceMessage]; exists {
+		t.Fatalf("invalid message must not be persisted: %+v", repo.vals)
+	}
+}
+
+func TestHandler_GetPublicFeatures_MaintenanceDefaults(t *testing.T) {
+	repo := &mockRepo{vals: map[string]string{}}
+	svc := NewService(repo)
+	h := NewHandler(svc)
+
+	router := gin.New()
+	router.GET("/v1/public/features", h.GetPublicFeatures)
+
+	req, _ := http.NewRequest("GET", "/v1/public/features", nil)
+	w := httptest.NewRecorder()
+	router.ServeHTTP(w, req)
+
+	if w.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", w.Code, w.Body.String())
+	}
+	var resp map[string]interface{}
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	data := resp["data"].(map[string]interface{})
+	if data["maintenance_mode"] != false {
+		t.Fatalf("maintenance_mode = %v", data["maintenance_mode"])
+	}
+	if msg, ok := data["maintenance_message"]; !ok || msg != "" {
+		t.Fatalf("maintenance_message = %v (present=%v)", msg, ok)
+	}
+	if data["copy_trade_enabled"] != false {
+		t.Fatalf("copy_trade_enabled = %v", data["copy_trade_enabled"])
+	}
+}
+
+func TestHandler_GetPublicFeatures_MaintenanceSet(t *testing.T) {
+	repo := &mockRepo{vals: map[string]string{
+		SettingKeyMaintenanceMode:    "true",
+		SettingKeyMaintenanceMessage: "Scheduled upgrade",
+	}}
+	svc := NewService(repo)
+	h := NewHandler(svc)
+
+	router := gin.New()
+	router.GET("/v1/public/features", h.GetPublicFeatures)
+
+	req, _ := http.NewRequest("GET", "/v1/public/features", nil)
+	w := httptest.NewRecorder()
+	router.ServeHTTP(w, req)
+
+	if w.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", w.Code, w.Body.String())
+	}
+	var resp map[string]interface{}
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	data := resp["data"].(map[string]interface{})
+	if data["maintenance_mode"] != true {
+		t.Fatalf("maintenance_mode = %v", data["maintenance_mode"])
+	}
+	if data["maintenance_message"] != "Scheduled upgrade" {
+		t.Fatalf("maintenance_message = %v", data["maintenance_message"])
 	}
 }

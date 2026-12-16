@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 	"github.com/qwerty7415963/go_be_arbitrage/internal/domain"
@@ -42,6 +43,14 @@ type Service struct {
 	copyTradeCacheVal bool
 	copyTradeCacheAt  time.Time
 	copyTradeCacheTTL time.Duration
+
+	maintenanceModeCacheVal bool
+	maintenanceModeCacheAt  time.Time
+	maintenanceModeCacheTTL time.Duration
+
+	maintenanceMessageCacheVal string
+	maintenanceMessageCacheAt  time.Time
+	maintenanceMessageCacheTTL time.Duration
 
 	// onUpdate callbacks run after a successful admin settings update so
 	// runtime consumers can apply changes without a restart.
@@ -81,6 +90,11 @@ func NewService(repo RepositoryInterface, loggers ...*logger.Logger) *Service {
 
 		copyTradeCacheTTL: 30 * time.Second,
 		copyTradeCacheVal: DefaultCopyTradeEnabled,
+
+		maintenanceModeCacheTTL:    5 * time.Second,
+		maintenanceModeCacheVal:    DefaultMaintenanceMode,
+		maintenanceMessageCacheTTL: 5 * time.Second,
+		maintenanceMessageCacheVal: DefaultMaintenanceMessage,
 	}
 	if len(loggers) > 0 {
 		s.log = loggers[0]
@@ -361,9 +375,101 @@ func (s *Service) SetCopyTradeEnabled(ctx context.Context, value bool, userID uu
 	return nil
 }
 
+// MaintenanceEnabled reports whether maintenance mode is enabled, falling
+// back to the default when the row is missing or unreadable. The value is
+// cached briefly to keep the public features endpoint cheap.
+func (s *Service) MaintenanceEnabled(ctx context.Context) bool {
+	s.mu.Lock()
+	if !s.maintenanceModeCacheAt.IsZero() && time.Since(s.maintenanceModeCacheAt) < s.maintenanceModeCacheTTL {
+		v := s.maintenanceModeCacheVal
+		s.mu.Unlock()
+		return v
+	}
+	s.mu.Unlock()
+
+	raw, err := s.repo.Get(ctx, SettingKeyMaintenanceMode)
+	if err != nil {
+		s.logWarn("appsettings: failed to read maintenance_mode, falling back to default", "error", err)
+		s.storeMaintenanceMode(DefaultMaintenanceMode)
+		return DefaultMaintenanceMode
+	}
+	v, err := strconv.ParseBool(strings.TrimSpace(raw))
+	if err != nil {
+		s.logWarn("appsettings: invalid maintenance_mode value, falling back to default", "value", raw)
+		s.storeMaintenanceMode(DefaultMaintenanceMode)
+		return DefaultMaintenanceMode
+	}
+	s.storeMaintenanceMode(v)
+	return v
+}
+
+func (s *Service) storeMaintenanceMode(value bool) {
+	s.mu.Lock()
+	s.maintenanceModeCacheVal = value
+	s.maintenanceModeCacheAt = time.Now()
+	s.mu.Unlock()
+}
+
+// SetMaintenanceEnabled persists the flag and primes the local cache so the
+// same process observes the new value immediately.
+func (s *Service) SetMaintenanceEnabled(ctx context.Context, value bool, userID uuid.UUID) error {
+	if err := s.repo.Set(ctx, SettingKeyMaintenanceMode, strconv.FormatBool(value), &userID); err != nil {
+		return fmt.Errorf("persist setting: %w", err)
+	}
+	s.storeMaintenanceMode(value)
+	return nil
+}
+
+// MaintenanceMessage returns the admin-configured maintenance message,
+// falling back to the default when the row is missing or unreadable.
+func (s *Service) MaintenanceMessage(ctx context.Context) string {
+	s.mu.Lock()
+	if !s.maintenanceMessageCacheAt.IsZero() && time.Since(s.maintenanceMessageCacheAt) < s.maintenanceMessageCacheTTL {
+		v := s.maintenanceMessageCacheVal
+		s.mu.Unlock()
+		return v
+	}
+	s.mu.Unlock()
+
+	raw, err := s.repo.Get(ctx, SettingKeyMaintenanceMessage)
+	if err != nil {
+		s.logWarn("appsettings: failed to read maintenance_message, falling back to default", "error", err)
+		s.storeMaintenanceMessage(DefaultMaintenanceMessage)
+		return DefaultMaintenanceMessage
+	}
+	v := strings.TrimSpace(raw)
+	s.storeMaintenanceMessage(v)
+	return v
+}
+
+func (s *Service) storeMaintenanceMessage(value string) {
+	s.mu.Lock()
+	s.maintenanceMessageCacheVal = value
+	s.maintenanceMessageCacheAt = time.Now()
+	s.mu.Unlock()
+}
+
+// SetMaintenanceMessage persists the trimmed message and primes the local
+// cache. Messages longer than 500 Unicode code points are rejected.
+func (s *Service) SetMaintenanceMessage(ctx context.Context, message string, userID uuid.UUID) error {
+	trimmed := strings.TrimSpace(message)
+	if utf8.RuneCountInString(trimmed) > MaxMaintenanceMessageRunes {
+		return domain.NewError(domain.ErrCodeValidation, "maintenance_message must be at most 500 characters")
+	}
+	if err := s.repo.Set(ctx, SettingKeyMaintenanceMessage, trimmed, &userID); err != nil {
+		return fmt.Errorf("persist setting: %w", err)
+	}
+	s.storeMaintenanceMessage(trimmed)
+	return nil
+}
+
 // GetFeatureFlags returns the public feature-flag view.
 func (s *Service) GetFeatureFlags(ctx context.Context) FeatureFlags {
-	return FeatureFlags{CopyTradeEnabled: s.CopyTradeEnabled(ctx)}
+	return FeatureFlags{
+		CopyTradeEnabled:   s.CopyTradeEnabled(ctx),
+		MaintenanceMode:    s.MaintenanceEnabled(ctx),
+		MaintenanceMessage: s.MaintenanceMessage(ctx),
+	}
 }
 
 // OverviewSnapshotInterval returns the configured interval.
@@ -487,6 +593,8 @@ func (s *Service) GetAdminSettings(ctx context.Context) (AdminSettings, error) {
 	telegramWindow, _ := s.TelegramDigestWindow(ctx)
 	telegramThreshold, _ := s.TelegramHFTOrderThreshold(ctx)
 	telegramHold, _ := s.TelegramHFTHold(ctx)
+	maintenanceMode := s.MaintenanceEnabled(ctx)
+	maintenanceMessage := s.MaintenanceMessage(ctx)
 	return AdminSettings{
 		MaxWalletsPerUser:                  maxWallets,
 		PerpDexes:                          dexes,
@@ -499,6 +607,8 @@ func (s *Service) GetAdminSettings(ctx context.Context) (AdminSettings, error) {
 		TelegramDigestWindowSeconds:        int(telegramWindow.Seconds()),
 		TelegramHFTOrderThreshold:          telegramThreshold,
 		TelegramHFTHoldSeconds:             int(telegramHold.Seconds()),
+		MaintenanceMode:                    maintenanceMode,
+		MaintenanceMessage:                 maintenanceMessage,
 	}, nil
 }
 
@@ -556,6 +666,16 @@ func (s *Service) SetAdminSettings(ctx context.Context, req updateAdminSettingsR
 	}
 	if req.TelegramHFTHoldSeconds != nil {
 		if err := s.SetTelegramHFTHold(ctx, *req.TelegramHFTHoldSeconds, userID); err != nil {
+			return err
+		}
+	}
+	if req.MaintenanceMode != nil {
+		if err := s.SetMaintenanceEnabled(ctx, *req.MaintenanceMode, userID); err != nil {
+			return err
+		}
+	}
+	if req.MaintenanceMessage != nil {
+		if err := s.SetMaintenanceMessage(ctx, *req.MaintenanceMessage, userID); err != nil {
 			return err
 		}
 	}

@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 	"github.com/qwerty7415963/go_be_arbitrage/internal/domain"
@@ -32,7 +33,9 @@ type PerpDexSettings struct {
 
 // FeatureFlags is the public feature-flag view consumed by clients.
 type FeatureFlags struct {
-	CopyTradeEnabled bool `json:"copy_trade_enabled"`
+	CopyTradeEnabled   bool   `json:"copy_trade_enabled"`
+	MaintenanceMode    bool   `json:"maintenance_mode"`
+	MaintenanceMessage string `json:"maintenance_message"`
 }
 
 // AdminSettings is the typed view of all admin-configurable settings.
@@ -48,6 +51,8 @@ type AdminSettings struct {
 	TelegramDigestWindowSeconds        int      `json:"telegram_digest_window_seconds"`
 	TelegramHFTOrderThreshold          int      `json:"telegram_hft_order_threshold"`
 	TelegramHFTHoldSeconds             int      `json:"telegram_hft_hold_seconds"`
+	MaintenanceMode                    bool     `json:"maintenance_mode"`
+	MaintenanceMessage                 string   `json:"maintenance_message"`
 }
 
 const (
@@ -62,6 +67,13 @@ const (
 	// Copy trade feature flag (admin-controlled; no env).
 	SettingKeyCopyTradeEnabled = "copy_trade_enabled"
 	DefaultCopyTradeEnabled    = false
+
+	// Maintenance mode (admin-controlled; no env).
+	SettingKeyMaintenanceMode    = "maintenance_mode"
+	DefaultMaintenanceMode       = false
+	SettingKeyMaintenanceMessage = "maintenance_message"
+	DefaultMaintenanceMessage    = ""
+	MaxMaintenanceMessageRunes   = 500
 
 	SettingKeyOverviewSnapshotInterval = "overview_snapshot_interval_seconds"
 	DefaultOverviewSnapshotInterval    = 900
@@ -146,6 +158,9 @@ func (a AdminSettings) Validate() error {
 	}
 	if a.TelegramHFTHoldSeconds < MinTelegramHFTHold || a.TelegramHFTHoldSeconds > MaxTelegramHFTHold {
 		return domain.NewError(domain.ErrCodeValidation, fmt.Sprintf("telegram_hft_hold_seconds must be between %d and %d", MinTelegramHFTHold, MaxTelegramHFTHold))
+	}
+	if utf8.RuneCountInString(strings.TrimSpace(a.MaintenanceMessage)) > MaxMaintenanceMessageRunes {
+		return domain.NewError(domain.ErrCodeValidation, "maintenance_message must be at most 500 characters")
 	}
 	return nil
 }
