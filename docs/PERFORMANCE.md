@@ -275,3 +275,75 @@ None. All endpoints returned 200; integration test passed.
 
 ---
 
+## HTTP performance suite (k6) — baseline 2026-12-21
+
+Runbook: `perf/README.md`. Environment: local Windows dev host, PostgreSQL 16
+(Docker, port 5433, database `arbitrage_perf`), backend on `:18080` with
+`-hl-base-url http://127.0.0.1:18081 -hl-live-pacer 1ms` and
+`HL_BUDGET_ENFORCE=false`, `perf/hlmock` on `:18081`, k6 in Docker
+(`grafana/k6:latest`). Warm-up (`setup()`) logs in once and warms overview,
+bucket, and market caches before measured iterations.
+
+Dataset (`go run ./perf/seed`, 206s): venue `perf-hyperliquid`, 100,000 wallets
+with period metrics (190,000 rows incl. 1D/7D/ALL cohort rows), 30,000-wallet
+overview cohort × 30 days (`trader_daily_stats` 900,000, `trader_equity_daily`
+900,000), 120,000 trades + market daily rows, 10 groups × 50 members, 500
+follows, alerts/alert events, wallet/membership events.
+
+### Correctness smoke (`make perf-smoke`, `perf/k6/smoke.js`)
+
+- 97 HTTP requests, 158 checks, **100% pass**, 0 failed requests.
+- Covers every Watchlist/Follows/Scanner/Overview route, aliases, wallet live
+  tabs through the mock, and self-cleaning mutation lifecycles.
+- Post-run DB check: 10 seeded groups, 500 follows, no leftover write groups or
+  spare-wallet follows. Cold bucket/detail calls keep this pass around 15–25s;
+  max single request observed 3.3–4.3s (cold bucket/group paths).
+
+### DB-backed read load (`perf/k6/all.js`, 60s)
+
+Default rates: watchlist 2/s, follows 2/s, scanner 4/s, overview 2/s.
+Result: 1,242 HTTP requests (17.6 req/s), 603 iterations, 2,454 checks 100%,
+0 failed requests; all area thresholds passed.
+
+| Area | avg ms | p95 ms | Notes |
+|---|---:|---:|---|
+| `overview` (summary) | 3 | 5 | 15m cache warm |
+| `overview_series` | 4,058 | 4,808 | **slowest**; `/overview/series` is uncached aggregation over 30d stats/equity |
+| `bucket` (detail/wallets/markets) | 40 | 42 | after read model/cache warm; cold first pass was 1.6–1.7s p95 in an earlier run |
+| `scanner` (`POST /traders/search`) | 179 | 293 | sorts/filters/pages/sealed cursor |
+| `wallet_sync` (detail + performance `sync=1`) | 13 | 30 | DB read model |
+| `market` (detail/wallets/trades) | 20 | 110 | |
+| `watchlist_misc` (groups overview, follows keys/overview/status) | 91 | 250 | |
+| `group_detail` (get/members/stats/performance/activity/positions/exposure/alerts) | 81 | 254 | |
+| `follows_list` | 562 | 609 | O(follows) assembly |
+| `group_compare` (3 groups) | 1,403 | 1,625 | stats over 2..10 groups |
+| `watchlist_list` (groups list) | 1,505 | 1,602 | O(members) per-wallet transfer enrichment |
+
+Observations: `/overview/series` dominates DB-backed read cost at this cohort
+size; groups list/compare/follows list are the next tier. Thresholds were
+calibrated to these baselines (`overview_series` 7000/12000ms, `bucket`
+2500/4000ms, `watchlist_list` 3000/5500ms) and remain env-overridable.
+
+### Wallet live tabs through mock HL (`perf/k6/scenarios/wallet-live.js`, 2 VUs × 60s)
+
+2,292 HTTP requests, 4,576 checks 100%, 0 failed; `live` avg 11ms / p95 25ms,
+`live_warm` (repeat inside 12s `OnDemandCache` TTL) avg 6ms / p95 8ms.
+These numbers use `-hl-live-pacer 1ms` to measure BE/DB/cache cost; production
+keeps the 200ms interactive pacer, which dominates live-tab latency.
+
+### Watchlist mutations (`perf/k6/scenarios/watchlist-writes.js`, 60s)
+
+1 iteration / 2s: 31 lifecycles, 903 HTTP requests, 1,674 checks 100%, 0
+failed; `writes` avg 12ms / p95 29ms. Each lifecycle creates/updates/favorites/
+duplicates/deletes a group, adds/patches/removes members, exercises alert CRUD
+and both alert alias paths, read-all/read, follow-one/preferences/status,
+bulk follow/unfollow, and cleans up duplicate groups and spare follows.
+
+### Out of scope
+
+Admin watched markets (`/v1/admin/traders/markets`) and WebSocket
+`/v1/traders/ws` are not part of this HTTP suite; service-level WS burst
+coverage remains in `TestPerf_WSBurst`.
+
+---
+

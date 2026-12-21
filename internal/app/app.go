@@ -294,13 +294,19 @@ func New(cfg *config.Config) (*App, error) {
 		log.Warn("hyperliquid venue missing; trader discovery/sync disabled", "error", verr)
 	} else {
 		hyperliquidVenueID = venueID
-		hlClient = hyperliquid.NewClient("", 30*time.Second, 2*time.Second)
+		hlClient = hyperliquid.NewClient(cfg.HLBaseURL, 30*time.Second, 2*time.Second)
 		// LIVE-CONTRACT v1.2 Â§3 (WS-A): interactive reads use a SEPARATE HL
 		// client (hlLive) with its OWN pacer (floor 200ms), own 429 backoff,
 		// bounded concurrency (~4) and per-request ctx timeouts. Sync's
 		// 2s-floor pacer is untouched. TTL 12s cache + single-flight behind
 		// it; graceful degradation on HL error.
-		hlLive = hyperliquid.NewLiveClient("", 12*time.Second, 200*time.Millisecond, 4)
+		hlLive = hyperliquid.NewLiveClient(cfg.HLBaseURL, 12*time.Second, cfg.HLLivePacerFloor, 4)
+		if cfg.HLBaseURL != "" {
+			// Perf/mock override: keep leaderboard/discovery traffic on the
+			// same fake upstream instead of the real stats API.
+			hlClient.WithStatsBaseURL(cfg.HLBaseURL)
+			hlLive.WithStatsBaseURL(cfg.HLBaseURL)
+		}
 		// Global weighted budget (contract hl-rate-budget v1.0 W4): one Budget
 		// shared by sync (background) and live (interactive); disabled keeps
 		// the legacy AdaptivePacer behavior.

@@ -9,6 +9,7 @@ import (
 	"log"
 	"log/slog"
 	"net/http"
+	"strings"
 	"sync/atomic"
 	"time"
 )
@@ -81,6 +82,16 @@ func (c *Client) WithBudget(b *Budget) *Client {
 // WithPriority sets the budget class for this client's calls.
 func (c *Client) WithPriority(p Priority) *Client {
 	c.priority = p
+	return c
+}
+
+// WithStatsBaseURL overrides the stats/leaderboard API base URL (used when the
+// server runs with -hl-base-url against a local mock). Empty keeps the default.
+func (c *Client) WithStatsBaseURL(baseURL string) *Client {
+	baseURL = strings.TrimRight(strings.TrimSpace(baseURL), "/")
+	if baseURL != "" {
+		c.statsBaseURL = baseURL
+	}
 	return c
 }
 

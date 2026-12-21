@@ -2425,3 +2425,35 @@ insufficient margin ? SKIPPED; reset restores balance.
 | MM-H-04 | PATCH `/v1/admin/settings` maintenance message 501 runes | 400 validation envelope with code `COMMON-902`; message not persisted |
 | MM-H-05 | GET `/v1/public/features` maintenance defaults (no rows, no auth) | 200 `{copy_trade_enabled:false, maintenance_mode:false, maintenance_message:""}` (both always present) |
 | MM-H-06 | GET `/v1/public/features` maintenance set | 200 `{maintenance_mode:true, maintenance_message:"Scheduled upgrade"}` |
+
+## 22. HTTP performance suite (k6) — Watchlist / Trader Scanner / Overview
+
+Runbook: `perf/README.md`. Targets an isolated test/perf database and a
+deterministic Hyperliquid mock; production defaults are unchanged.
+
+Server flags covered by unit tests (`cmd/server/main_test.go`,
+`internal/config/hl_base_url_test.go`, `internal/hyperliquid/stats_base_url_test.go`):
+
+| Case | Function | Scenario | Expected |
+|------|----------|----------|----------|
+| PERF-FLAG-01 | parseServerOptions | no flags | HL base empty (mainnet), live pacer 200ms |
+| PERF-FLAG-02 | parseServerOptions | `-hl-base-url` set/with slash | normalized URL; stats + info clients use it |
+| PERF-FLAG-03 | parseServerOptions | invalid URL / pacer 0s / 11s / unknown flag | error, server refuses to start |
+| PERF-FLAG-04 | `-hl-live-pacer` | default / 1ms | 200ms default; override applied to LiveClient |
+| PERF-FLAG-05 | hyperliquid.WithStatsBaseURL | leaderboard fetch | requests hit override `/Mainnet/leaderboard`, default untouched |
+| PERF-MOCK-01 | perf/hlmock contract | real `hyperliquid.Client` calls | every `/info` type decodes; 40 fills newest-first, 1D window 4 fills, 30D window 40, 8 portfolio windows, empty leaderboard/meta |
+
+k6 cases (`perf/k6`, mock + seeded perf backend with `-hl-base-url` and
+`-hl-live-pacer 1ms`):
+
+| Case | Script | Scenario | Expected |
+|------|--------|----------|----------|
+| PERF-HTTP-01 | `smoke.js` | 1 pass over every endpoint (reads, detail tabs, aliases, mutations) | 100% checks, 0 failed requests |
+| PERF-HTTP-02 | `all.js` / `scenarios/watchlist-read.js` | groups list/overview/compare, group detail bundle, secondary bundle, follows | p95/p99 within thresholds; checks > 99% |
+| PERF-HTTP-03 | `scenarios/follows-read.js` | follows list/keys/overview/status | p95/p99 within thresholds |
+| PERF-HTTP-04 | `scenarios/scanner-read.js` | search sorts/filters/page/cursor, synced wallet detail + performance, market detail/wallets/trades | p95/p99 within thresholds; cursor page uses sealed query |
+| PERF-HTTP-05 | `scenarios/overview-read.js` | overview + series; pnl/account bucket detail+wallets+markets with period/range variants | p95/p99 within thresholds |
+| PERF-HTTP-06 | `scenarios/wallet-live.js` | positions/activity/balances/fills/orders/transfers/performance/detail live via mock HL; immediate cache-hit repeats | cold mock + warm cache thresholds pass; zero 5xx |
+| PERF-HTTP-07 | `scenarios/watchlist-writes.js` | disposable group CRUD/favorite/duplicate/members, alerts CRUD/read-all/aliases, follow/unfollow/preferences | checks pass; groups/duplicates deleted, spare wallets unfollowed |
+| PERF-HTTP-08 | seed `-clean` | run after seed + smoke + writes | perf venue/user/groups/follows/registry rows removed, no other DB rows touched |
+| PERF-HTTP-09 | baseline run | default dataset (100k wallets / 30k overview cohort) | results recorded in `docs/PERFORMANCE.md` |
