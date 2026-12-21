@@ -4,7 +4,7 @@ Contract: `plans/perf-phase1/contract.md` v1.0 (frozen 2026-12-21).
 
 | batch | owner | status | depends_on | dispatch | files |
 |---|---|---|---|---|---|
-| 1 | BE-impl | queued | contract v1.0 | pending | `internal/trader/overview_service.go`, `internal/trader/overview_snapshot_repo.go` (+ new series snapshot repo if needed), `migrations/000069_perf_overview_series_snapshots.{up,down}.sql`, `internal/traderfollow/repository.go`, `internal/tradergroup/repository.go`, related `*_test.go`, `perf/k6/lib/thresholds.js`, `perf/README.md`, `docs/TESTPLAN.md` (PERF-P1 cases), `plans/perf-phase1/checkpoints.md` |
+| 1 | BE-impl | dispatched (awaiting report) | contract v1.0 | `ctx_2ab7be799626` (`task_c73edcb0055b`) | `internal/trader/overview_service.go`, `internal/trader/overview_snapshot_repo.go` (+ new series snapshot repo if needed), `migrations/000069_perf_overview_series_snapshots.{up,down}.sql`, `internal/traderfollow/repository.go`, `internal/tradergroup/repository.go`, related `*_test.go`, `perf/k6/lib/thresholds.js`, `perf/README.md`, `docs/TESTPLAN.md` (PERF-P1 cases), `plans/perf-phase1/checkpoints.md` |
 | 2 | QA | queued | BE-impl done | pending | targeted unit/race/integration gates + smoke + full k6 baseline on seeded perf DB; QA checkpoint |
 | 3 | Orchestrator | pending | QA PASS | - | final review, rebaseline `docs/PERFORMANCE.md`, acceptance report, human commit/push |
 
