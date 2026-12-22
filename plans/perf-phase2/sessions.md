@@ -2,7 +2,8 @@
 
 | role | dispatchId | taskId | model | status | last batch |
 | --- | --- | --- | --- | --- | --- |
-| BE-impl | `ctx_ac61cf31977a` | `task_3a40b5125739` | opencode (default) | dispatched (awaiting report) | 1 |
+| BE-impl | `ctx_ac61cf31977a` | `task_3a40b5125739` | opencode (default) | stopped: no model output 10m, no edits | 1 |
+| BE-impl | `ctx_2e89641929e0` | `task_5a5d5f6a4ffa` | opencode (default) | dispatched (retry, awaiting report) | 1 |
 | QA | pending | pending | pending | queued | 2 |
 
 Run: `run_46e9f3a18352` (local Orca). Workspace: `049b7922-0927-45f1-af24-4c5f3016df49::C:/Users/admin/orca/workspaces/go_be_arbitrage/perf-phase2`.
