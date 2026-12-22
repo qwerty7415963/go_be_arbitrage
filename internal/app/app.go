@@ -243,6 +243,9 @@ func New(cfg *config.Config) (*App, error) {
 	traderGroupRepo.WithTransferFetcher(func(ctx context.Context, venueCode, addr string, days int) (*trader.TransfersPage, error) {
 		return traderService.Transfers(ctx, venueCode, addr, days, 100, "")
 	})
+	traderGroupRepo.WithCashflowFetcher(func(ctx context.Context, venueCode, addr string, days, limit int, cursor string) (*trader.TransfersPage, error) {
+		return traderService.Transfers(ctx, venueCode, addr, days, limit, cursor)
+	})
 	bucketProjector := trader.NewBucketProjector(traderRepo, traderService)
 	bucketProjector.Enabled = cfg.BucketProjectorEnabled
 	traderService.WithBucketProjector(bucketProjector)
@@ -501,7 +504,7 @@ func New(cfg *config.Config) (*App, error) {
 	searchHandler := search.NewHandler(searchService)
 
 	httpServer := httpserver.New(cfg, log)
-	httpServer.SetupPublicRoutes(healthHandler, instrumentHandler, marketHandler, orderbookHandler, unifiedHandler, authService, authHandler, web3Handler, fundingArbitrageHandler, opportunityHandler, traderHandler, traderGroupHandler, traderFollowHandler, telegramHandler, assetLogoHandler, searchHandler, notificationPrefHandler, appSettingsHandler, copyTradeHandler)
+	httpServer.SetupPublicRoutes(healthHandler, instrumentHandler, marketHandler, orderbookHandler, unifiedHandler, authService, authHandler, web3Handler, fundingArbitrageHandler, opportunityHandler, traderHandler, traderGroupHandler, traderFollowHandler, telegramHandler, assetLogoHandler, searchHandler, notificationPrefHandler, appSettingsHandler, copyTradeHandler, nil)
 	httpServer.SetupAdminRoutes(healthHandler, venueHandler, instrumentHandler, marketHandler, orderbookHandler, storageHandler, authService, strategyHandler, riskHandler, executionHandler, reconciliationHandler, traderHandler, appSettingsHandler, assetLogoHandler, realtimeHandler, copyTradeHandler)
 
 	// W1 read policy: sync=1/search are DB-only; live=1 is the explicit
@@ -773,6 +776,7 @@ func (a *App) Run() error {
 		go a.traderSyncService.Start(ctx, traderSyncInterval)
 	}
 	if a.traderGroupRepo != nil {
+		go a.traderGroupRepo.StartCashflowWorker(ctx)
 		go func() {
 			ticker := time.NewTicker(60 * time.Second)
 			defer ticker.Stop()

@@ -1,7 +1,7 @@
 // Baseline guardrails from the plan. Each area's p95/p99 can be overridden with
 // PERF_P95_<AREA> / PERF_P99_<AREA> (milliseconds) without editing the suite.
 const LIMITS = {
-  watchlist_list: [3000, 5500], // groups list: O(members) transfer enrichment
+  watchlist_list: [500, 1000], // groups list: DB-only batch cash-flow read (no live transfer fetch)
   watchlist_misc: [800, 1500],  // groups overview, follows keys/overview/status
   follows_list: [300, 600],     // follows list: batched group names + O(follows) in-memory assembly
   group_detail: [1500, 2500],   // group get/members/stats/performance/activity/positions/exposure/alerts

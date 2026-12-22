@@ -2497,3 +2497,48 @@ list batched group names (no N+1), compare bounded parallel per-group work, and 
 |---------|--------|----------|----------|
 | PERF-P1-P-01 | `perf/k6/lib/thresholds.js`, `perf/README.md` | threshold table review | `overview_series` 500/1000, `follows_list` 300/600, `group_compare` 1000/2000; all other limits unchanged |
 | PERF-P1-P-02 | `smoke.js` / `all.js` on seeded perf DB | QA full run | 100% checks, 0 failed requests, all thresholds pass; baseline recorded in `docs/PERFORMANCE.md` |
+
+## Performance Phase 2 (`perf-phase2`, contract v1.0)
+
+Canonical: `plans/perf-phase2/contract.md`. Scope: group-list cash-flow decoupling —
+migration 000070 (`trader_wallet_daily_cashflow` + `trader_wallet_cashflow_state`),
+DB-only batch read in `Repository.List` (180-day lookback, 1h freshness, zero-transfer valid
+state, `period=ALL` partial/null and no enqueue), bounded background cash-flow worker
+(paginated 180-day fetch, 4 concurrency, 100-page cap, transactional replace, error backoff,
+15m repair sweep max 200, 24h orphan cleanup), add-member trigger, and k6 threshold update.
+No route/DTO/handler/swagger changes.
+
+### Unit
+
+| Case ID | Target | Input | Expected |
+|---------|--------|-------|----------|
+| PERF-P2-U-01 | `TestAggregateCashflows_FormulaAndUTCBucketing` | deposit/withdraw/internalTransfer, nil `IsDeposit` + withdraw, `UsdcValue` vs `Amount`, both missing, non-UTC timestamps, nil rows | signed cash flows summed per UTC day; `UsdcValue` preferred; withdraw negative; missing amount 0; empty map for nil rows |
+| PERF-P2-U-02 | `TestCashflowStateValid_FreshnessAndLookback` | ready + exactly 1h old, >1h stale, future timestamp, error status, nil state, nil `last_success_at`, insufficient lookback, requiredDays 0 | boundary 1h valid; stale/error/missing/nil/insufficient/0 invalid; future timestamp fresh |
+| PERF-P2-U-03 | `TestRequiredLookbackDays` | `1D/7D/30D/90D/ALL/bad` | 1/7/30/90; `ALL` and unknown -> 0 (never valid, no read/enqueue) |
+| PERF-P2-U-04 | `TestNormalizeWalletKeyAndTruncateError` | padded mixed-case address; long/nil errors | lower/trimmed key; error truncated to `maxCashflowErrorLen`; nil error empty |
+| PERF-P2-U-05 | `TestCashflowBackoff` | attempts 0,1,2,3,4,99 | 1m,1m,5m,15m,1h,1h (bounded exponential) |
+| PERF-P2-U-06 | `TestFetchAllTransferPages_Pagination` / `TestFetchAllTransferPages_EdgeErrors` | 3-page cursor walk; nil fetcher/page; has_more without cursor; fetch error; canceled ctx | follows `NextCursor` with days=180/limit=500; edge errors and context cancellation propagated |
+| PERF-P2-U-07 | `TestFetchAllTransferPages_PageCapFailsWithoutPartial` | endless `HasMore`/`NextCursor` pages | stops after 100 pages (50k rows), returns error and no partial rows |
+| PERF-P2-U-08 | `TestCashflowWorker_QueueCoalesceNonBlockingDrop` / `TestCashflowWorker_StartStopsOnContextCancel` | bounded queue capacity 1; duplicate/in-flight key; full queue; stale-read counter; Start+cancel | duplicate coalesces, full drop counted, enqueue non-blocking, counters queued/dropped/stale; Start stops on ctx cancel |
+
+### Integration (`//go:build integration`)
+
+| Case ID | Target | Scenario | Expected |
+|---------|--------|----------|----------|
+| PERF-P2-I-01 | `TestMigrate_000070_WalletCashflowUpDownUp` | dedicated DB `up` -> `down 1` -> `up` | both tables exist, dropped, recreated |
+| PERF-P2-I-02 | `TestRepo_List_CashflowDBOnlyBatchQueriesAndZeroRows` | ready member with daily rows; 7 members / zero daily rows | exactly 2 batch cash-flow queries regardless of member count; zero live fetcher calls; valid zero-row state partial=false + ROI non-null; no enqueue |
+| PERF-P2-I-03 | `TestRepo_List_CashflowMatchesLegacyFixture` | seeded state+daily rows vs legacy `walletCashFlows` fixture | identical TWR/ROI |
+| PERF-P2-I-04 | `TestRepo_List_CashflowInvalidStatesAndALL` | stale, error, insufficient lookback, missing state; `period=ALL` | invalid -> partial=true, ROI=null, state batch read (no daily query when no valid key) + 1 enqueue/stale read; ALL -> partial/ROI null, 0 queries/enqueues/stale reads |
+| PERF-P2-I-05 | `TestRepo_AddMembers_TriggersEnqueueOnce` | successful add then idempotent re-add | add enqueues once; skip does not enqueue |
+| PERF-P2-I-06 | `TestRepo_Worker_PaginationPersistAndListRoundTrip` | 2-page fake fetch; old >180d row seeded | transactional replace aggregates daily flow, deletes older rows, ready state 180d/attempts 0; subsequent List returns ROI; refreshed counter 1 |
+| PERF-P2-I-07 | `TestRepo_Worker_FailureBackoffPreservesLastSuccessAndSkipsNotDue` | fetch error twice, next_retry_at future/past | error state increments attempts, sets 1m then 5m backoff, keeps last_success/lookback/daily rows; not-due job returns nil without fetch; failed counter 2 |
+| PERF-P2-I-08 | `TestRepo_Worker_PageCapFailsWithoutPartialRows` | endless pagination | job fails, no daily rows persisted, error state attempts 1 |
+| PERF-P2-I-09 | `TestRepo_Worker_RepairSweepSelection` / `TestRepo_Worker_RepairSweepLimit200` | fresh/ready, stale/ready, error due, error not due, missing state, non-member; 205 missing members | selects only missing/error-due/stale member keys, excludes fresh/not-due/non-member, capped at 200 |
+| PERF-P2-I-10 | `TestRepo_Worker_CleanupOrphans` | current member, removed member, orphan wallet with state+daily rows | current rows retained; orphan/removed rows deleted |
+
+### Performance (k6, QA/orchestrator)
+
+| Case ID | Target | Scenario | Expected |
+|---------|--------|----------|----------|
+| PERF-P2-P-01 | `perf/k6/lib/thresholds.js`, `perf/README.md` | threshold table review | `watchlist_list` 500/1000; all other limits unchanged; README table updated |
+| PERF-P2-P-02 | `smoke.js` / `all.js` on seeded perf DB (list with missing/stale states) | QA full run | smoke 100% checks/0 failed; all.js 100% checks/0 failed and all thresholds pass; latency remains DB-only with async worker refresh |

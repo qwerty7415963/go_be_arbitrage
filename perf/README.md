@@ -35,9 +35,11 @@ pacer). Two server-mode flags allow an isolated mock upstream:
 ```
 
 `-hl-base-url` points `hyperliquid.Client` / `LiveClient` (and leaderboard
-stats) at `perf/hlmock`. `-hl-live-pacer 1ms` makes per-wallet transfer
-enrichment (group list is O(members)) fast enough to load-test; production HL
-pacing is deliberately out of scope for this suite.
+stats) at `perf/hlmock`. `-hl-live-pacer 1ms` keeps the remaining interactive
+mock-HL paths (wallet live tabs and group detail/activity) fast enough to
+load-test; group-list cash flows are DB-only (Phase 2) and refreshed by the
+background worker. Production HL pacing is deliberately out of scope for this
+suite.
 
 ## 1. Prepare an isolated perf database
 
@@ -163,7 +165,7 @@ Defined in `perf/k6/lib/thresholds.js`. Global: `checks > 99%`,
 
 | Area tag | Default p95 / p99 | Notes |
 |---|---:|---|
-| `watchlist_list` | 3000 / 5500 ms | Groups list enriches every member via transfer fetcher (O(members)) |
+| `watchlist_list` | 500 / 1000 ms | Groups list: DB-only batch cash-flow read; worker refreshes persisted flows asynchronously |
 | `watchlist_misc` | 800 / 1500 ms | Groups overview, follows keys/overview/status |
 | `follows_list` | 300 / 600 ms | Follows list batches group names + assembles per-follow metrics in memory |
 | `group_detail` | 1500 / 2500 ms | Group get/members/stats/performance/activity/positions/exposure/alerts |

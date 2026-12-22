@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
@@ -34,6 +35,8 @@ type Repository struct {
 	transferCache   sync.Map
 	fundingFetcher  func(ctx context.Context, venueCode, addr string, startMs, endMs int64) ([]hyperliquid.FundingUpdate, error)
 	notifyRepo      *notify.Repository
+	cashflowWorker  *cashflowWorker
+	cashflowQueries atomic.Int64
 }
 
 func NewRepository(pool *pgxpool.Pool, capProviders ...WalletCapProvider) *Repository {
@@ -267,6 +270,31 @@ func (r *Repository) List(ctx context.Context, userID uuid.UUID, params ListGrou
 	}
 	allKeys = uniqueKeys(allKeys)
 
+	// period window (UTC day boundaries), used for both the DB cash-flow read
+	// and the TWR point window below.
+	now := time.Now().UTC()
+	days := 30
+	var fromDate time.Time
+	switch params.Period {
+	case trader.Period1D:
+		days = 1
+		fromDate = now.AddDate(0, 0, -1)
+	case trader.Period7D:
+		days = 7
+		fromDate = now.AddDate(0, 0, -7)
+	case trader.Period30D:
+		days = 30
+		fromDate = now.AddDate(0, 0, -30)
+	case "90D":
+		days = 90
+		fromDate = now.AddDate(0, 0, -90)
+	case trader.PeriodALL:
+		days = 400
+		fromDate = now.AddDate(0, 0, -400)
+	}
+	fromDay := fromDate.Truncate(24 * time.Hour)
+	toDay := now.Truncate(24 * time.Hour)
+
 	// batch fetch wallet data
 	summaryAV := map[walletKey]*float64{}
 	positionsUPNL := map[walletKey]*float64{}
@@ -448,34 +476,27 @@ func (r *Repository) List(ctx context.Context, userID uuid.UUID, params ListGrou
 		}
 	}
 
-	// period from date
-	now := time.Now().UTC()
-	days := 30
-	var fromDate time.Time
-	switch params.Period {
-	case trader.Period1D:
-		days = 1
-		fromDate = now.AddDate(0, 0, -1)
-	case trader.Period7D:
-		days = 7
-		fromDate = now.AddDate(0, 0, -7)
-	case trader.Period30D:
-		days = 30
-		fromDate = now.AddDate(0, 0, -30)
-	case "90D":
-		days = 90
-		fromDate = now.AddDate(0, 0, -90)
-	case trader.PeriodALL:
-		days = 400
-		fromDate = now.AddDate(0, 0, -400)
-	}
-	fromDay := fromDate.Truncate(24 * time.Hour)
-	toDay := now.Truncate(24 * time.Hour)
-
 	for k, days := range equityDays {
 		for _, d := range days {
 			if d.start != nil && d.end != nil && !d.date.Before(fromDay) && !d.date.After(toDay) {
 				equityInWindow[k] = true
+			}
+		}
+	}
+
+	// DB-only batch cash-flow read (no live fetchers in the request path).
+	requiredDays := requiredLookbackDays(params.Period)
+	var (
+		cashflows     map[walletKey]map[time.Time]float64
+		cashflowValid map[walletKey]bool
+		invalidCFKeys []walletKey
+	)
+	if len(allKeys) > 0 {
+		cashflows, cashflowValid, invalidCFKeys = r.loadGroupCashflows(ctx, allKeys, requiredDays, fromDay, toDay, now)
+		if r.cashflowWorker != nil && requiredDays > 0 && len(invalidCFKeys) > 0 {
+			r.cashflowWorker.recordStaleReads(int64(len(invalidCFKeys)))
+			for _, k := range invalidCFKeys {
+				r.cashflowWorker.enqueue(k)
 			}
 		}
 	}
@@ -624,15 +645,13 @@ func (r *Repository) List(ctx context.Context, userID uuid.UUID, params ListGrou
 					dayAgg[d.date] = entry
 				}
 			}
-			// ledger cash flows
-			if r.transferFetcher != nil {
-				cf, ok := r.walletCashFlows(ctx, k, days)
-				if !ok {
-					flowsOK = false
-				} else {
-					for d, v := range cf {
-						dayFlow[d] += v
-					}
+			// ledger cash flows (DB only; invalid/missing -> partial, ROI null)
+			cf, ok := cashflows[k], cashflowValid[k]
+			if !ok {
+				flowsOK = false
+			} else {
+				for d, v := range cf {
+					dayFlow[d] += v
 				}
 			}
 		}
@@ -677,7 +696,7 @@ func (r *Repository) List(ctx context.Context, userID uuid.UUID, params ListGrou
 		}
 		item.OpenPositions = openPosSum
 		item.MissingWallets = missing
-		item.Partial = missing > 0 || !allReady || anyStale
+		item.Partial = missing > 0 || !allReady || anyStale || !flowsOK
 		if hasVolume {
 			v := volumeSum
 			item.Volume = &v
@@ -844,6 +863,7 @@ func (r *Repository) AddMembers(ctx context.Context, groupID, userID uuid.UUID, 
 	}
 	defer tx.Rollback(ctx)
 	var added, skipped int64
+	var addedKeys []walletKey
 	for _, it := range items {
 		var venueID uuid.UUID
 		if err := tx.QueryRow(ctx,
@@ -881,6 +901,7 @@ func (r *Repository) AddMembers(ctx context.Context, groupID, userID uuid.UUID, 
 		}
 		if tag.RowsAffected() == 1 {
 			added++
+			addedKeys = append(addedKeys, normalizeWalletKey(venueID, it.WalletAddress))
 			_, _ = tx.Exec(ctx, `
 				INSERT INTO group_membership_events (group_id, venue_id, wallet_address, event_type, actor_user_id)
 				VALUES ($1, $2, $3, 'added', $4)`, groupID, venueID, it.WalletAddress, userID)
@@ -890,6 +911,11 @@ func (r *Repository) AddMembers(ctx context.Context, groupID, userID uuid.UUID, 
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return 0, 0, err
+	}
+	if r.cashflowWorker != nil {
+		for _, k := range addedKeys {
+			r.cashflowWorker.enqueue(k)
+		}
 	}
 	return added, skipped, nil
 }
@@ -3161,6 +3187,35 @@ func (r *Repository) WithCursorSecret(secret []byte) *Repository {
 func (r *Repository) WithTransferFetcher(fn func(ctx context.Context, venueCode, addr string, days int) (*trader.TransfersPage, error)) *Repository {
 	r.transferFetcher = fn
 	return r
+}
+
+// WithCashflowFetcher configures the paginated transfer fetcher used by the
+// DB-backed cash-flow worker and creates the bounded worker queue.
+func (r *Repository) WithCashflowFetcher(fn CashflowFetcher) *Repository {
+	if r.cashflowWorker == nil {
+		r.cashflowWorker = newCashflowWorker(r.pool, fn)
+	} else {
+		r.cashflowWorker.setFetcher(fn)
+	}
+	return r
+}
+
+// StartCashflowWorker runs the cash-flow refresh worker until ctx is canceled.
+func (r *Repository) StartCashflowWorker(ctx context.Context) {
+	if r.cashflowWorker != nil {
+		r.cashflowWorker.Start(ctx)
+	}
+}
+
+// CashflowCounters returns worker/list cash-flow counters.
+func (r *Repository) CashflowCounters() CashflowCounters {
+	return r.cashflowWorker.counters()
+}
+
+// CashflowReadQueries returns the cumulative number of batch cash-flow read
+// queries issued by List (observability/tests).
+func (r *Repository) CashflowReadQueries() int64 {
+	return r.cashflowQueries.Load()
 }
 
 // WithFundingFetcher configures the on-demand funding fetcher.
