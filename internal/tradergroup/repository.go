@@ -2902,7 +2902,51 @@ func (r *Repository) Performance(ctx context.Context, groupID, userID uuid.UUID,
 	return resp, nil
 }
 
-// Compare computes comparison across groups (contract A6.8).
+const compareGroupConcurrency = 4
+
+// runCompareGroupWork runs per-group work with bounded concurrency and returns
+// results in request order. Errors are chosen by lowest request index after
+// all in-flight work finishes so error precedence is deterministic.
+func runCompareGroupWork(
+	ctx context.Context,
+	groupIDs []uuid.UUID,
+	work func(context.Context, uuid.UUID) (CompareGroup, CompareSeries, error),
+) ([]CompareGroup, []CompareSeries, error) {
+	type result struct {
+		group  CompareGroup
+		series CompareSeries
+		err    error
+	}
+	results := make([]result, len(groupIDs))
+	sem := make(chan struct{}, compareGroupConcurrency)
+	var wg sync.WaitGroup
+	for i, gid := range groupIDs {
+		sem <- struct{}{}
+		wg.Add(1)
+		go func(i int, gid uuid.UUID) {
+			defer wg.Done()
+			defer func() { <-sem }()
+			group, series, err := work(ctx, gid)
+			results[i] = result{group: group, series: series, err: err}
+		}(i, gid)
+	}
+	wg.Wait()
+
+	for i := range results {
+		if results[i].err != nil {
+			return nil, nil, results[i].err
+		}
+	}
+	groups := make([]CompareGroup, len(groupIDs))
+	series := make([]CompareSeries, len(groupIDs))
+	for i := range results {
+		groups[i] = results[i].group
+		series[i] = results[i].series
+	}
+	return groups, series, nil
+}
+
+// Compare computes comparison across groups (contract A6.8).
 func (r *Repository) Compare(ctx context.Context, userID uuid.UUID, groupIDs []uuid.UUID, period string) (*CompareResponse, error) {
 	if len(groupIDs) < 2 {
 		return nil, domain.NewError(domain.ErrCodeCompareTooFew, "compare requires at least 2 groups")
@@ -2959,29 +3003,32 @@ func (r *Repository) Compare(ctx context.Context, userID uuid.UUID, groupIDs []u
 		AsOf:     now,
 	}
 
-	// stats + series per group
-	for _, gid := range groupIDs {
+	// stats + series per group (bounded parallel, deterministic request order)
+	groups, series, err := runCompareGroupWork(ctx, groupIDs, func(ctx context.Context, gid uuid.UUID) (CompareGroup, CompareSeries, error) {
 		st, err := r.Stats(ctx, gid, userID, period)
 		if err != nil {
-			return nil, err
+			return CompareGroup{}, CompareSeries{}, err
 		}
-		resp.Groups = append(resp.Groups, CompareGroup{
-			ID:          gid,
-			Name:        groupName[gid],
-			MemberCount: groupMemberCount[gid],
-			Stats:       *st,
-		})
-		// series from performance
 		perf, err := r.Performance(ctx, gid, userID, period)
 		if err != nil {
-			return nil, err
+			return CompareGroup{}, CompareSeries{}, err
 		}
 		pts := []ComparePoint{}
 		for _, p := range perf.Points {
 			pts = append(pts, ComparePoint{T: p.T, ROIIndex: p.ROIIndex})
 		}
-		resp.Series = append(resp.Series, CompareSeries{GroupID: gid, Points: pts})
+		return CompareGroup{
+			ID:          gid,
+			Name:        groupName[gid],
+			MemberCount: groupMemberCount[gid],
+			Stats:       *st,
+		}, CompareSeries{GroupID: gid, Points: pts}, nil
+	})
+	if err != nil {
+		return nil, err
 	}
+	resp.Groups = groups
+	resp.Series = series
 
 	// overlap pairwise
 	sharedAny := false

@@ -129,33 +129,154 @@ func (s *Service) Overview(ctx context.Context, venueCode string) (*TraderOvervi
 	return &out, nil
 }
 
+// cachedOverviewSeries holds the overview series memory cache entry.
+type cachedOverviewSeries struct {
+	val        OverviewSeries
+	exp        time.Time
+	refreshing bool
+}
+
 // OverviewSeries returns the daily series for the overview.
 func (s *Service) OverviewSeries(ctx context.Context, venueCode string) (*OverviewSeries, error) {
 	venue := strings.ToLower(strings.TrimSpace(venueCode))
 	if venue == "" {
 		venue = DefaultVenue
 	}
-	period := overviewPeriod
-	pnlMetric := overviewPnlMetric
-	seriesDays := overviewSeriesDays
+	cacheKey := venue
+
+	s.overviewSeriesMu.Lock()
+	c, ok := s.overviewSeriesCache[cacheKey]
+	expired := ok && time.Now().After(c.exp)
+	s.overviewSeriesMu.Unlock()
+
+	if ok && !expired {
+		out := cloneOverviewSeries(c.val)
+		applyOverviewSeriesMeta(&out, venue)
+		return &out, nil
+	}
+
+	if ok && expired {
+		s.overviewSeriesMu.Lock()
+		if !s.overviewSeriesCache[cacheKey].refreshing {
+			updated := s.overviewSeriesCache[cacheKey]
+			updated.refreshing = true
+			s.overviewSeriesCache[cacheKey] = updated
+			go func() {
+				defer func() {
+					if rec := recover(); rec != nil {
+						s.overviewSeriesMu.Lock()
+						if cur, exists := s.overviewSeriesCache[cacheKey]; exists && cur.refreshing {
+							cur.refreshing = false
+							s.overviewSeriesCache[cacheKey] = cur
+						}
+						s.overviewSeriesMu.Unlock()
+					}
+				}()
+				rctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+				defer cancel()
+				_, _, _ = s.overviewSeriesSF.Do(cacheKey, func() (any, error) {
+					venueID, verr := s.repo.VenueIDByCode(rctx, venue)
+					if verr != nil {
+						s.overviewSeriesMu.Lock()
+						cur := s.overviewSeriesCache[cacheKey]
+						cur.refreshing = false
+						s.overviewSeriesCache[cacheKey] = cur
+						s.overviewSeriesMu.Unlock()
+						return nil, verr
+					}
+					res, err := s.computeOverviewSeriesForVenue(rctx, venueID, venue)
+					s.overviewSeriesMu.Lock()
+					if err == nil && res != nil {
+						s.overviewSeriesCache[cacheKey] = cachedOverviewSeries{val: *res, exp: time.Now().Add(15 * time.Minute), refreshing: false}
+						s.overviewSeriesMu.Unlock()
+						if payload, merr := json.Marshal(res); merr == nil {
+							_ = s.repo.UpsertOverviewSeriesSnapshot(rctx, venueID, payload, time.Now().UTC())
+						}
+					} else {
+						cur := s.overviewSeriesCache[cacheKey]
+						cur.refreshing = false
+						s.overviewSeriesCache[cacheKey] = cur
+						s.overviewSeriesMu.Unlock()
+					}
+					return res, err
+				})
+			}()
+		}
+		s.overviewSeriesMu.Unlock()
+
+		out := cloneOverviewSeries(c.val)
+		applyOverviewSeriesMeta(&out, venue)
+		return &out, nil
+	}
 
 	venueID, err := s.repo.VenueIDByCode(ctx, venue)
 	if err != nil {
 		return nil, domain.NewError(domain.ErrCodeInvalidFilter, "unknown venue")
 	}
 
+	// L2 snapshot lookup (fresh within 45 minutes)
+	if venueID != uuid.Nil {
+		snap, serr := s.repo.GetOverviewSeriesSnapshot(ctx, venueID)
+		if serr == nil && snap != nil {
+			threshold := time.Now().Add(-45 * time.Minute)
+			if snap.ComputedAt.After(threshold) {
+				var series OverviewSeries
+				if uerr := json.Unmarshal(snap.Payload, &series); uerr == nil {
+					cached := cloneOverviewSeries(series)
+					applyOverviewSeriesMeta(&cached, venue)
+					s.overviewSeriesMu.Lock()
+					s.overviewSeriesCache[cacheKey] = cachedOverviewSeries{val: cached, exp: time.Now().Add(15 * time.Minute), refreshing: false}
+					s.overviewSeriesMu.Unlock()
+					out := cloneOverviewSeries(cached)
+					applyOverviewSeriesMeta(&out, venue)
+					return &out, nil
+				}
+			}
+		}
+	}
+
+	// L3 live compute
+	v, err, _ := s.overviewSeriesSF.Do(cacheKey, func() (any, error) {
+		return s.computeOverviewSeriesForVenue(ctx, venueID, venue)
+	})
+	if err != nil {
+		s.overviewSeriesMu.Lock()
+		stale, exists := s.overviewSeriesCache[cacheKey]
+		s.overviewSeriesMu.Unlock()
+		if exists {
+			out := cloneOverviewSeries(stale.val)
+			applyOverviewSeriesMeta(&out, venue)
+			return &out, nil
+		}
+		return nil, err
+	}
+	res := v.(*OverviewSeries)
+	s.overviewSeriesMu.Lock()
+	s.overviewSeriesCache[cacheKey] = cachedOverviewSeries{val: *res, exp: time.Now().Add(15 * time.Minute), refreshing: false}
+	s.overviewSeriesMu.Unlock()
+
+	if payload, merr := json.Marshal(res); merr == nil {
+		_ = s.repo.UpsertOverviewSeriesSnapshot(ctx, venueID, payload, time.Now().UTC())
+	}
+
+	out := cloneOverviewSeries(*res)
+	applyOverviewSeriesMeta(&out, venue)
+	return &out, nil
+}
+
+func (s *Service) computeOverviewSeriesForVenue(ctx context.Context, venueID uuid.UUID, venue string) (*OverviewSeries, error) {
 	now := time.Now().UTC()
-	since := now.AddDate(0, 0, -seriesDays+1).Truncate(24 * time.Hour)
-	pnlRows, acctRows, seriesWallets, err := s.repo.AggregateOverviewSeries(ctx, venueID, period, pnlMetric, since)
+	since := now.AddDate(0, 0, -overviewSeriesDays+1).Truncate(24 * time.Hour)
+	pnlRows, acctRows, seriesWallets, err := s.repo.AggregateOverviewSeries(ctx, venueID, overviewPeriod, overviewPnlMetric, since)
 	if err != nil {
 		return nil, err
 	}
 
 	result := &OverviewSeries{
 		Venue:         venue,
-		Period:        period,
-		PnlMetric:     pnlMetric,
-		SeriesDays:    seriesDays,
+		Period:        overviewPeriod,
+		PnlMetric:     overviewPnlMetric,
+		SeriesDays:    overviewSeriesDays,
 		SeriesWallets: seriesWallets,
 		PnlSeries:     pnlRows,
 		AccountSeries: acctRows,
@@ -167,6 +288,28 @@ func (s *Service) OverviewSeries(ctx context.Context, venueCode string) (*Overvi
 		result.AccountSeries = []DailyPnLSeriesRow{}
 	}
 	return result, nil
+}
+
+func applyOverviewSeriesMeta(in *OverviewSeries, venue string) {
+	in.Venue = venue
+	in.Period = overviewPeriod
+	in.PnlMetric = overviewPnlMetric
+	in.SeriesDays = overviewSeriesDays
+}
+
+func cloneOverviewSeries(in OverviewSeries) OverviewSeries {
+	out := in
+	if len(in.PnlSeries) == 0 {
+		out.PnlSeries = []DailyPnLSeriesRow{}
+	} else {
+		out.PnlSeries = append([]DailyPnLSeriesRow(nil), in.PnlSeries...)
+	}
+	if len(in.AccountSeries) == 0 {
+		out.AccountSeries = []DailyPnLSeriesRow{}
+	} else {
+		out.AccountSeries = append([]DailyPnLSeriesRow(nil), in.AccountSeries...)
+	}
+	return out
 }
 
 func (s *Service) computeOverview(ctx context.Context, venue, period, pnlMetric string, seriesDays int) (*TraderOverview, error) {
@@ -298,6 +441,22 @@ func (s *Service) RefreshOverviewSnapshots(ctx context.Context, venueID uuid.UUI
 	s.overviewMu.Lock()
 	s.overviewCache[venueCode] = cachedOverview{val: *res, exp: time.Now().Add(15 * time.Minute), refreshing: false}
 	s.overviewMu.Unlock()
+
+	// Best-effort series refresh: failures keep the overview result untouched.
+	seriesVenue := strings.ToLower(strings.TrimSpace(venueCode))
+	if seriesVenue == "" {
+		seriesVenue = DefaultVenue
+	}
+	series, serr := s.computeOverviewSeriesForVenue(ctx, venueID, seriesVenue)
+	if serr != nil || series == nil {
+		return
+	}
+	if spayload, merr := json.Marshal(series); merr == nil {
+		_ = s.repo.UpsertOverviewSeriesSnapshot(ctx, venueID, spayload, time.Now().UTC())
+	}
+	s.overviewSeriesMu.Lock()
+	s.overviewSeriesCache[seriesVenue] = cachedOverviewSeries{val: *series, exp: time.Now().Add(15 * time.Minute), refreshing: false}
+	s.overviewSeriesMu.Unlock()
 }
 
 // WarmOverviewCache computes the overview key in the background.

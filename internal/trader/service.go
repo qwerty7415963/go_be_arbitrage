@@ -84,6 +84,10 @@ type Service struct {
 	overviewCache map[string]cachedOverview
 	overviewSF    singleflight.Group
 
+	overviewSeriesMu    sync.Mutex
+	overviewSeriesCache map[string]cachedOverviewSeries
+	overviewSeriesSF    singleflight.Group
+
 	bucketDetailMu     sync.Mutex
 	bucketDetailCache  map[string]cachedBucketDetail
 	bucketWalletsMu    sync.Mutex
@@ -111,6 +115,7 @@ func NewService(repo *Repository, groups GroupOwner, cursorSecret []byte, appSet
 		portfolioRefreshCh:  make(chan string, portfolioRefreshQueueSize),
 		portfolioRefreshing: map[string]bool{},
 		overviewCache:       map[string]cachedOverview{},
+		overviewSeriesCache: map[string]cachedOverviewSeries{},
 		bucketDetailCache:   map[string]cachedBucketDetail{},
 		bucketWalletsCache:  map[string]cachedBucketWallets{},
 		bucketMarketsCache:  map[string]cachedBucketMarkets{},

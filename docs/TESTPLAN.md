@@ -2457,3 +2457,43 @@ k6 cases (`perf/k6`, mock + seeded perf backend with `-hl-base-url` and
 | PERF-HTTP-07 | `scenarios/watchlist-writes.js` | disposable group CRUD/favorite/duplicate/members, alerts CRUD/read-all/aliases, follow/unfollow/preferences | checks pass; groups/duplicates deleted, spare wallets unfollowed |
 | PERF-HTTP-08 | seed `-clean` | run after seed + smoke + writes | perf venue/user/groups/follows/registry rows removed, no other DB rows touched |
 | PERF-HTTP-09 | baseline run | default dataset (100k wallets / 30k overview cohort) | results recorded in `docs/PERFORMANCE.md` |
+
+## Performance Phase 1 (`perf-phase1`, contract v1.0)
+
+Canonical: `plans/perf-phase1/contract.md`. Scope: overview series cache/snapshot/SWR, follows
+list batched group names (no N+1), compare bounded parallel per-group work, and k6 threshold updates.
+
+### Unit
+
+| Case ID | Target | Input | Expected |
+|---------|--------|-------|----------|
+| PERF-P1-U-01 | `TestOverviewSeries_FreshCacheHitClonesAndNormalizes` | fresh memory entry, mixed-case venue, caller mutates returned slices | metadata normalized (`venue`, `30D`, `realized_pnl`, `30`); returned slices independent of cache |
+| PERF-P1-U-02 | `TestCloneOverviewSeries_EmptySlicesNonNil` | empty `OverviewSeries` | cloned `pnl_series` and `account_series` are non-nil `[]` |
+| PERF-P1-U-03 | `TestRunCompareGroupWork_BoundedConcurrencyAndOrder` | 10 group ids with blocking work | at most 4 groups in flight; groups/series returned in request order |
+| PERF-P1-U-04 | `TestRunCompareGroupWork_DeterministicErrorPrecedence` | errors at request indices 1 and 4, index 4 fails later | returns index-1 error; all work finishes; no partial results |
+| PERF-P1-U-05 | `TestRepo_Compare_Validation` | 1 group / 11 groups | `COMPARE_TOO_FEW` / `COMPARE_TOO_MANY` before DB access |
+| PERF-P1-U-06 | `TestGroupNamesKey_NormalizesAddress` / `TestSortGroupNames_Ascending` | mixed-case padded address; unsorted group names | same key; group names sorted ascending |
+
+### Integration (`//go:build integration`)
+
+| Case ID | Target | Scenario | Expected |
+|---------|--------|----------|----------|
+| PERF-P1-I-01 | `TestRepo_OverviewSeriesSnapshot_RoundTrip` | absent lookup, upsert, overwrite | absent returns `(nil,nil)`; upsert/get/overwrite match `computed_at` + JSON payload |
+| PERF-P1-I-02 | `TestOverviewSeries_SnapshotFreshHitAndFallback` | live compute then source rows removed; snapshot removed; corrupt fresh snapshot; missing snapshot | fresh snapshot (<45m) serves old data and populates memory; corrupt/missing falls back to live compute and rewrites snapshot |
+| PERF-P1-I-03 | `TestOverviewSeries_StaleSnapshotFallsBackToLive` | snapshot `computed_at` >45m old + seeded live data | stale snapshot ignored; live series returned and snapshot refreshed |
+| PERF-P1-I-04 | `TestOverviewSeries_ExpiredServesStaleAndRefreshesOnce` | expired memory entry + 5 concurrent callers | all callers get stale immediately; one async compute and one snapshot upsert (singleflight) |
+| PERF-P1-I-05 | `TestOverviewSeries_SnapshotUpsertFailureDoesNotFailResponse` | snapshot upsert query canceled mid-request | series response still succeeds; snapshot absent |
+| PERF-P1-I-06 | `TestOverviewSeries_LiveComputeErrorPreservedAndUnknownVenue` | live aggregate error with no entry; unknown venue | error returned; unknown venue -> `INVALID_FILTER` (`400`) |
+| PERF-P1-I-07 | `TestService_RefreshOverviewSnapshots_WarmsOverviewAndSeries` | refresh seeded venue | overview + series snapshots upserted; both memory caches populated |
+| PERF-P1-I-08 | `TestService_WarmOverviewCache_WarmsBoth` | `WarmOverviewCache` on default venue | overview + series snapshots and memory caches warmed |
+| PERF-P1-I-09 | `TestMigrate_000069_OverviewSeriesSnapshotsUpDownUp` | dedicated test DB: `up` -> `down 1` -> `up` | table exists, removed, recreated |
+| PERF-P1-I-10 | `TestRepo_List_FollowsBatchGroupNames` | 4 follows, 3 groups, overlap, no-group row, filters/search/sort/dir/page | `in_groups` sorted names for all rows, no-group `[]`, filters/search/page/total unchanged; exactly 1 batch group-name query and no per-follow query |
+| PERF-P1-I-11 | `TestRepo_Compare_ParallelRequestOrderAndOverlap` | 4 groups requested out of order, concurrent calls, foreign/missing groups | groups/series follow request order, same member counts/stats/overlap/warnings, concurrent `-race` clean, `GROUP-003`/404 unchanged |
+| PERF-P1-I-12 | `TestOverviewSeries_SnapshotHitReturnsIndependentClone` | fresh DB snapshot hit, mutate returned `PnlSeries`/`AccountSeries`, snapshot+source rows deleted, repeated memory hits | cached/returned rows unchanged vs live baseline; returned slice backing storage independent of cache |
+
+### Performance (k6, QA/orchestrator)
+
+| Case ID | Target | Scenario | Expected |
+|---------|--------|----------|----------|
+| PERF-P1-P-01 | `perf/k6/lib/thresholds.js`, `perf/README.md` | threshold table review | `overview_series` 500/1000, `follows_list` 300/600, `group_compare` 1000/2000; all other limits unchanged |
+| PERF-P1-P-02 | `smoke.js` / `all.js` on seeded perf DB | QA full run | 100% checks, 0 failed requests, all thresholds pass; baseline recorded in `docs/PERFORMANCE.md` |

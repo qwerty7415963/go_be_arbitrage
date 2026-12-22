@@ -347,3 +347,56 @@ coverage remains in `TestPerf_WSBurst`.
 
 ---
 
+## Phase 1 optimization results (contract perf-phase1 v1.0) — 2026-12-22
+
+Implemented (BE only, no API/DTO/route change): SWR memory cache + 45-minute DB
+snapshot + warm refresh for `/v1/traders/overview/series` (migration
+`000069_perf_overview_series_snapshots`); batched `in_groups` group-name lookup
+for follows list (removed per-follow N+1); bounded-parallel (max 4) per-group
+Stats/Performance in group compare with deterministic request order and error
+precedence.
+
+Environment: same seeded perf dataset (100,000 wallets, 30,000-wallet overview
+cohort × 30 days, 10 groups × 50 members, 500 follows), BE built from
+`perf-phase1` worktree with `-hl-base-url` + `-hl-live-pacer 1ms` and
+`HL_BUDGET_ENFORCE=false`, mock HL local, k6 (`grafana/k6:latest`) reusing one
+login token.
+
+### k6 results vs baseline
+
+| Area / flow | Baseline p95 | Phase 1 avg / p95 | Phase 1 target | Result |
+|---|---:|---:|---:|---|
+| `overview_series` (warm) | 4,808 ms | 7 / **13 ms** | p95 < 500 ms | PASS |
+| `follows_list` (500 follows) | 609 ms | 177 / **202 ms** | p95 < 300 ms | PASS |
+| `group_compare` (3 groups) | 1,625 ms | 640 / **688 ms** | p95 < 1000 ms | PASS |
+| `watchlist_list` | 1,602 ms | 1,678 / 1,884 ms | existing < 3000 ms | PASS (within limit) |
+| `scanner` | 293 ms | 170 / 287 ms | existing < 500 ms | PASS |
+| `market` | 110 ms | 22 / 102 ms | existing < 1000 ms | PASS |
+| `wallet_sync` | 30 ms | 17 / 34 ms | existing < 1000 ms | PASS |
+| `overview` (summary) | 5 ms | 4 / 8 ms | existing < 500 ms | PASS |
+| `bucket` (warm) | 42 ms | 58 / 96 ms | existing < 2500 ms | PASS |
+| `group_detail` | 254 ms | 82 / 296 ms | existing < 1500 ms | PASS |
+| `watchlist_misc` | 250 ms | 88 / 256 ms | existing < 800 ms | PASS |
+
+- `all.js` default 60s: 1,272 HTTP requests (20.2 req/s), 603 iterations,
+  2,516 checks **100%**, 0 failed requests; **all thresholds passed**.
+- `smoke.js`: 158 checks **100%**, 0 failed requests (96 requests with token
+  reuse; mutation lifecycles self-cleaned). Post-run DB check: 10 seeded groups,
+  500 follows, no non-seed groups; `trader_overview_series_snapshots` populated
+  for the perf venue.
+- `wallet-live.js` 2 VUs × 60s: 2,225 requests, 4,444 checks **100%**, 0 failed;
+  `live` avg 10 ms / p95 21 ms, `live_warm` avg 5 ms / p95 7 ms (mock + 1 ms
+  pacer; production 200 ms pacer still dominates live tabs).
+- `watchlist-writes.js` 60s: 31 lifecycles, 902 requests, 1,674 checks
+  **100%**, 0 failed; `writes` avg 10 ms / p95 24 ms; no leftover write groups or
+  spare follows.
+
+Notes: Phase 1 targets warm/SWR series traffic; cold live series compute (no
+memory/snapshot hit) remains unchanged and is deferred to Phase 2/3. Local
+perf DB was at schema version 68 from parallel strategy-bot migrations, so the
+000069 table DDL was applied directly for this run; a clean dev DB applies
+000069 normally via `migrate up` (verified by the migration up/down/up
+integration test on the test DB).
+
+---
+

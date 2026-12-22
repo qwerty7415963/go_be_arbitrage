@@ -165,14 +165,14 @@ Defined in `perf/k6/lib/thresholds.js`. Global: `checks > 99%`,
 |---|---:|---|
 | `watchlist_list` | 3000 / 5500 ms | Groups list enriches every member via transfer fetcher (O(members)) |
 | `watchlist_misc` | 800 / 1500 ms | Groups overview, follows keys/overview/status |
-| `follows_list` | 2500 / 4000 ms | Follows list assembles per-follow metrics in memory |
+| `follows_list` | 300 / 600 ms | Follows list batches group names + assembles per-follow metrics in memory |
 | `group_detail` | 1500 / 2500 ms | Group get/members/stats/performance/activity/positions/exposure/alerts |
-| `group_compare` | 4000 / 7000 ms | Compare = stats over 2..10 groups |
+| `group_compare` | 1000 / 2000 ms | Compare = bounded parallel stats over 2..10 groups |
 | `scanner` | 500 / 1000 ms | `POST /v1/traders/search` |
 | `wallet_sync` | 1000 / 2000 ms | `GET /:wallet` + `/performance` with `sync=1` |
 | `market` | 1000 / 2000 ms | Market detail/wallets/trades |
 | `overview` | 500 / 1000 ms | Overview summary (15m in-memory cache, warm) |
-| `overview_series` | 7000 / 12000 ms | `/overview/series` — uncached aggregation over 30d stats/equity |
+| `overview_series` | 500 / 1000 ms | `/overview/series` — warm memory cache + DB snapshot + SWR |
 | `bucket` | 2500 / 4000 ms | Bucket detail/wallets/markets (read model or 5m warm cache) |
 | `live` | 1500 / 3000 ms | Live tabs against mock HL with `-hl-live-pacer 1ms` |
 | `live_warm` | 300 / 600 ms | Repeat call inside the 12s OnDemandCache TTL |
