@@ -400,3 +400,49 @@ integration test on the test DB).
 
 ---
 
+## Phase 2 validation (contract perf-phase2 v1.0, Direction A) — 2026-12-23
+
+Implemented on `dev` (`1b78e84`): migration `000070`
+(`trader_wallet_daily_cashflow` + `trader_wallet_cashflow_state`), DB-only batch
+cash-flow read in group `List` (180-day lookback, 1h freshness, zero-transfer
+valid state, `period=ALL` partial/ROI null without enqueue), bounded 4-worker
+cash-flow refresher (paginated 180-day fetch with 100-page cap, transactional
+replace, error backoff, 15m repair sweep max 200, 24h orphan cleanup), lazy +
+add-member triggers, and `watchlist_list` k6 threshold 500/1000ms.
+
+**Validation caveat:** this run used the *small-fleet* seed override —
+`PERF_WALLETS=2000`, `PERF_OVERVIEW_WALLETS=1000`, `PERF_GROUPS=5`,
+`PERF_GROUP_MEMBERS=100`, `PERF_FOLLOWS=500` — not the canonical 100k/30k
+(10 groups × 50 members) baseline used for Phase 1. The canonical full-seed
+rerun is the first Phase 3 baseline step.
+
+| Flow | Phase 2 small-seed result | Target | Result |
+|---|---:|---:|---|
+| `watchlist_list` | avg 462ms / p95 534ms / max 783ms | p95 < 500ms | borderline fail (earlier identical run p95 485ms pass) |
+| `group_compare` | avg 1,265ms / p95 1,532ms | p95 < 1000ms | **not comparable**: 5 groups × 100 members = 500 members vs Phase 1 5 × 50 = 250; scaling ≈2× from 688ms baseline |
+| `follows_list` | avg 184ms / p95 196ms | p95 < 300ms | PASS |
+| `overview_series` | avg 7ms / p95 14ms | p95 < 500ms | PASS |
+| `overview` | avg 4ms / p95 8ms | p95 < 500ms | PASS |
+| `scanner` | p95 35ms | p95 < 500ms | PASS |
+| `group_detail` | p95 548ms | p95 < 1500ms | PASS |
+| `bucket` | p95 68ms | p95 < 2500ms | PASS |
+| `market` | p95 25ms | p95 < 1000ms | PASS |
+| `wallet_sync` | p95 41ms | p95 < 1000ms | PASS |
+| `watchlist_misc` | p95 272ms | p95 < 800ms | PASS |
+
+- `all.js` 60s default rates: checks **100%**, 0 failed requests; 0 HTTP failures.
+- `smoke.js`: 158/158 checks, 0 failed. Post-run cleanup: 500 follows, 0 non-seed
+  write groups; cashflow rows/states populated by the lazy/worker path.
+- `wallet-live.js`: 4,554 checks **100%**, `live` p95 21ms / `live_warm` p95 8ms.
+- `watchlist-writes.js`: 1,620 checks **100%**, `writes` p95 23ms.
+- Go gates: unit/vet pass; integration `internal/tradergroup` pass on test DB;
+  race unit + integration pass in Docker `golang:1.27.1` (worker evidence).
+  Integration migration `000070` up/down/up passes.
+- Decision: implementation accepted; **rerun canonical 10×50 (or full 100k/30k)
+  baseline before Phase 3 changes**, then either optimize `watchlist_list`
+  (remaining O(members) in-memory/equity work) to hold p95 <500ms or retune its
+  threshold with margin. `group_compare` must not be judged against the
+  100-member/group run.
+
+---
+
