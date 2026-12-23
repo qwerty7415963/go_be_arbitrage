@@ -777,6 +777,7 @@ func (a *App) Run() error {
 	}
 	if a.traderGroupRepo != nil {
 		go a.traderGroupRepo.StartCashflowWorker(ctx)
+		go a.traderGroupRepo.StartGroupSummaryWorker(ctx)
 		go func() {
 			ticker := time.NewTicker(60 * time.Second)
 			defer ticker.Stop()
@@ -801,9 +802,9 @@ func (a *App) Run() error {
 	if a.traderService != nil && a.traderVenueID != uuid.Nil {
 		go runOverviewSnapshotWorker(ctx, a.logger, a.traderService, a.traderVenueID, a.appSettingsService)
 	}
-	if a.bucketProjector != nil && a.traderVenueID != uuid.Nil {
+	if a.bucketProjector != nil {
 		go func() {
-			a.bucketProjector.Refresh(ctx, a.traderVenueID)
+			a.bucketProjector.RefreshActive(ctx, a.traderVenueID)
 			ticker := time.NewTicker(30 * time.Minute)
 			defer ticker.Stop()
 			for {
@@ -811,7 +812,7 @@ func (a *App) Run() error {
 				case <-ctx.Done():
 					return
 				case <-ticker.C:
-					a.bucketProjector.Refresh(ctx, a.traderVenueID)
+					a.bucketProjector.RefreshActive(ctx, a.traderVenueID)
 				}
 			}
 		}()

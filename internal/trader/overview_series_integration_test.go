@@ -467,7 +467,7 @@ func TestOverviewSeries_ExpiredServesStaleAndRefreshesOnce(t *testing.T) {
 		cur := svc.overviewSeriesCache[code]
 		svc.overviewSeriesMu.Unlock()
 		if !cur.refreshing && cur.exp.After(time.Now()) &&
-			rec.count("SELECT COUNT(DISTINCT d.wallet_address)::int") >= 1 &&
+			rec.count("daily_wallets") >= 1 &&
 			rec.count("INSERT INTO trader_overview_series_snapshots") >= 1 {
 			break
 		}
@@ -476,7 +476,7 @@ func TestOverviewSeries_ExpiredServesStaleAndRefreshesOnce(t *testing.T) {
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	if got := rec.count("SELECT COUNT(DISTINCT d.wallet_address)::int"); got != 1 {
+	if got := rec.count("daily_wallets"); got != 1 {
 		t.Fatalf("series live compute count=%d want 1", got)
 	}
 	if got := rec.count("INSERT INTO trader_overview_series_snapshots"); got != 1 {
@@ -518,7 +518,7 @@ func TestOverviewSeries_LiveComputeErrorPreservedAndUnknownVenue(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	rec := &queryRecorder{onQuery: func(sql string) {
-		if strings.Contains(sql, "SELECT COUNT(DISTINCT d.wallet_address)::int") {
+		if strings.Contains(sql, "daily_wallets") {
 			cancel()
 		}
 	}}
@@ -686,8 +686,8 @@ func TestMigrate_000069_OverviewSeriesSnapshotsUpDownUp(t *testing.T) {
 	if !tableExists() {
 		t.Fatal("table missing after up")
 	}
-	if _, err := database.RunMigrate(url, []string{"down", "1"}); err != nil {
-		t.Fatalf("migrate down 1: %v", err)
+	if _, err := database.RunMigrate(url, []string{"down", "3"}); err != nil {
+		t.Fatalf("migrate down 3: %v", err)
 	}
 	if tableExists() {
 		t.Fatal("table still present after down")

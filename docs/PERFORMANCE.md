@@ -446,3 +446,70 @@ rerun is the first Phase 3 baseline step.
 
 ---
 
+## Phase 3 optimization results (contract perf-phase3 v1.0) — 2026-12-23
+
+Implemented on the `perf-phase3` worktree (BE-only, no API/DTO/route/handler/
+Swagger/FE change): `trader_group_summaries` read model + `trader_group_summary_versions`
+guarded projector (migration `000071`, 15m freshness, live fallback, atomic
+membership invalidation), consolidated cold `AggregateOverviewSeries` query, and
+`BucketProjector.RefreshActive` startup warm-up.
+
+Environment: canonical seed `PERF_WALLETS=100000`, `PERF_OVERVIEW_WALLETS=30000`,
+`PERF_DAYS=30`, `PERF_TRADES_PER_WALLET=4`, `PERF_GROUPS=10`,
+`PERF_GROUP_MEMBERS=50`, `PERF_FOLLOWS=500`; DB `arbitrage_perf3`; BE from the
+Phase 3 worktree with `-hl-base-url` + `-hl-live-pacer 1ms` and
+`HL_BUDGET_ENFORCE=false`; mock HL; k6 `grafana/k6:latest`; one login token
+shared across runs.
+
+### Canonical DB-backed read load (`all.js`, 60s)
+
+1,254 HTTP requests (20.6 req/s), 602 iterations, 2,480 checks **100%**, 0
+failed requests; **all thresholds passed**.
+
+| Area | avg ms | p95 ms | Target |
+|---|---:|---:|---:|
+| `watchlist_list` (group summary read model) | 14 | **22** | p95 < 300 |
+| `group_compare` (5 groups × 50 members) | 678 | **923** | p95 < 1000 |
+| `overview_series` (warm) | 5 | 7 | p95 < 500 |
+| `overview` (summary) | 3 | 4 | p95 < 500 |
+| `bucket` (warm) | 26 | 107 | p95 < 2500 |
+| `group_detail` | 87 | 280 | p95 < 1500 |
+| `follows_list` | 176 | 194 | p95 < 300 |
+| `scanner` | 163 | 274 | p95 < 500 |
+| `market` | 17 | 56 | p95 < 1000 |
+| `wallet_sync` | 15 | 32 | p95 < 1000 |
+| `watchlist_misc` | 92 | 246 | p95 < 800 |
+
+- `watchlist_list` dropped from Phase 1 1,884ms p95 / Phase 2 small-fleet 534ms
+  to **22ms p95** with the read model fast path.
+- `smoke.js`: 96 requests, 158 checks **100%**, 0 failed; max single request
+  5.61s (cold bucket/group first-call paths).
+- `wallet-live.js`: 2,291 requests, 4,576 checks **100%**, 0 failed; `live` avg
+  5ms / p95 11ms, `live_warm` avg 3ms / p95 3ms.
+- `watchlist-writes.js`: 902 requests, 1,674 checks **100%**, 0 failed; `writes`
+  avg 8ms / p95 18ms; write lifecycles cleaned up.
+
+### Cold gate (`cold.js` after clearing series snapshot + bucket read models, BE restart)
+
+8 requests, 16/16 checks **100%**, 0 failed requests.
+
+| Area | avg ms | p95 ms | Target | Result |
+|---|---:|---:|---:|---|
+| `cold_overview` (summary + series) | 563 | **1,064** | p95 < 1500 | PASS |
+| `cold_bucket` (detail/wallets/markets) | 359 | **1,025** | p95 < 2000 | PASS |
+
+The cold-series query rewrite measured old SQL 6,699ms → new series pass
+1,232ms + concurrent wallet pass ~241ms; the coordinator cold gate measured
+1,064ms p95. The second daily-stats pass for the distinct wallet count is
+justified (combined grouping set forced a ~7.7s 900k-row aggregate sort) and
+is recorded as a non-blocking contract-wording note. F2 EXPLAIN depth on the
+reference dataset remains a non-blocking coordinator note; BE reported
+index-only `idx_equity_wallet_date_perp` with 0 heap fetches.
+
+Known pre-existing failures remain in the full `internal/trader` integration
+suite (shared-DB/upstream state); all new/touched Phase 3 tests pass, including
+Docker `golang:1.27.1` race runs. Phase 4 candidates (400-day `period=ALL`
+backfill, further group-compare batching) remain out of scope.
+
+---
+

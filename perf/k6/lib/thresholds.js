@@ -1,7 +1,9 @@
 // Baseline guardrails from the plan. Each area's p95/p99 can be overridden with
 // PERF_P95_<AREA> / PERF_P99_<AREA> (milliseconds) without editing the suite.
 const LIMITS = {
-  watchlist_list: [500, 1000], // groups list: DB-only batch cash-flow read (no live transfer fetch)
+  watchlist_list: [300, 600],  // groups list: group summary read model fast path (15m freshness)
+  cold_overview: [1500, 3000], // cold overview summary/series with no memory/snapshot warm state
+  cold_bucket: [2000, 4000],   // cold bucket detail/wallets/markets before projector warm-up
   watchlist_misc: [800, 1500],  // groups overview, follows keys/overview/status
   follows_list: [300, 600],     // follows list: batched group names + O(follows) in-memory assembly
   group_detail: [1500, 2500],   // group get/members/stats/performance/activity/positions/exposure/alerts

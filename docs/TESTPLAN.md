@@ -2542,3 +2542,50 @@ No route/DTO/handler/swagger changes.
 |---------|--------|----------|----------|
 | PERF-P2-P-01 | `perf/k6/lib/thresholds.js`, `perf/README.md` | threshold table review | `watchlist_list` 500/1000; all other limits unchanged; README table updated |
 | PERF-P2-P-02 | `smoke.js` / `all.js` on seeded perf DB (list with missing/stale states) | QA full run | smoke 100% checks/0 failed; all.js 100% checks/0 failed and all thresholds pass; latency remains DB-only with async worker refresh |
+
+## Performance Phase 3 (`perf-phase3`, contract v1.0)
+
+Canonical: `plans/perf-phase3/contract.md`. Scope: group summary read model —
+migration 000071 (`trader_group_summaries` + `idx_group_summaries_computed_at` +
+equity covering index `idx_equity_wallet_date_perp`), DB-only fast path in
+`Repository.List` (15m freshness, live fallback + non-blocking enqueue),
+bounded deduplicating summary projector/worker (10m 30D sweep max 100 groups,
+concurrency 2, invalidation on member add/remove, no HL calls), cold overview
+series consolidation to one materialized SQL pass, bucket startup projector
+warm-up for active venues, and k6 threshold/cold script updates. No route/DTO/
+handler/swagger/FE changes.
+
+### Unit
+
+| Case ID | Target | Input | Expected |
+|---------|--------|-------|----------|
+| PERF-P3-U-01 | `TestSummaryUsable_FreshnessBoundary` | computed_at exactly 15m old, >15m stale, future, zero | exactly 15m usable; older/zero stale; future treated fresh |
+| PERF-P3-U-02 | `TestPeriodWindow_DaysAndBounds` | `1D/7D/30D/90D/ALL` | days 1/7/30/90/400; UTC day-truncated from/to bounds |
+| PERF-P3-U-03 | `TestGroupItemFromSummary_UsesLiveMetadataAndFollows` | summary metrics + live metadata/followed_count | live name/description/favorite/notify/updated_at/followed_count preserved; metric/status/partial/missing fields copied; returned pointers cloned |
+| PERF-P3-U-04 | `TestGroupSummaryWorker_QueueCoalesceNonBlockingDropAndCounters` | queue capacity 1; duplicate (group,period); full queue; nil group; stale reads | duplicate coalesces; full queue drops non-blocking; queued/dropped/stale counters match; nil group rejected |
+| PERF-P3-U-05 | `TestGroupSummaryWorker_StartStopsOnContextCancel` | Start + cancel | worker exits promptly on context cancellation |
+| PERF-P3-U-06 | `TestGroupSummaryWorker_RequiredEnqueueMarksPendingDirty` | same `(group_id, period)` already queued; required invalidation enqueue; clearPending | pending job marked dirty without duplicate queued/dropped; clearPending clears pending+dirty |
+
+### Integration (`//go:build integration`)
+
+| Case ID | Target | Scenario | Expected |
+|---------|--------|----------|----------|
+| PERF-P3-I-01 | `TestMigrate_000071_PerfPhase3UpDownUp` | dedicated DB `up` -> `down 1` -> `up` | summary table + persisted `trader_group_summary_versions` + `idx_group_summaries_computed_at` + `idx_equity_wallet_date_perp` created, dropped, recreated; existing `idx_equity_wallet_date` kept |
+| PERF-P3-I-02 | `TestRepo_List_SummaryParityAllPeriods` | seeded group with equity/positions/cashflow + empty group; `1D/7D/30D/90D/ALL`; sort/status/pagination variants | summary fast path equals live `List` for all metric fields, status, partial, missing_wallets, member_count, metadata, followed_count, ordering, total and pagination |
+| PERF-P3-I-03 | `TestRepo_List_SummaryFreshnessFastPathAndStaleFallback` | fresh synthetic summary (<15m), then aged >15m | fresh uses summary with no stale/enqueue; stale returns live fallback identically and increments stale_reads + queued non-blocking |
+| PERF-P3-I-04 | `TestRepo_SummaryWorker_FailureLeavesOldRowAndCountsFailure` | old summary row + failing worker DB | worker failure counted, existing row/computed_at untouched, List never fails because of projector |
+| PERF-P3-I-05 | `TestRepo_SummaryInvalidation_AddRemoveDeleteAndEnqueue` | successful add, no-op re-add, successful remove, group delete | add/remove delete all period rows and enqueue 30D; no-op add preserves rows/no enqueue; group delete cascades summary rows |
+| PERF-P3-I-06 | `TestRepo_SummaryWorker_SweepBoundedAndSkipsEmpty` | 105 non-empty groups + 5 empty groups; sweepLimit override 500 | sweep selects/enqueues at most 100 groups; empty groups never selected |
+| PERF-P3-I-07 | `TestRepo_AggregateOverviewSeries_SingleQueryAndParity` | seeded wallets with pnl buckets, COALESCE perp equity, null/zero exclusions, 40d-old daily rows, empty venue | pnl+account series consolidated into one parallel filter-aggregate pass plus one concurrent distinct wallet-count pass (verified via recorder; JIT locally off); pnl_series/account_series rows/order/values and series_wallets match legacy queries including reference dataset; empty returns zero rows/count |
+| PERF-P3-I-08 | `TestRepo_AggregateOverviewSeries_EquityPerpIndexUsed` | EXPLAIN consolidated series query with legacy equity index removed in tx | plan uses `idx_equity_wallet_date_perp` |
+| PERF-P3-I-09 | `TestBucketProjector_RefreshActiveWarmsVenue` | active venue with data; cold BucketDetail fallback; then RefreshActive | cold fallback returns correct detail; RefreshActive sets projector ready and warms bucket read model; warm read path returns same bucket |
+| PERF-P3-I-10 | `TestRepo_SummaryRefresh_InFlightInvalidationRejectedAndRetried` | worker paused after loading old memberships/computing; AddMembers commits atomic invalidation while job in-flight; List + release | version-guarded publish rejects stale result, invalidation deletes old row atomically, pending job marked dirty, List serves live 2-member fallback, retry publishes fresh 2-member summary without failed counter |
+| PERF-P3-I-11 | `TestRepo_SummaryRefresh_QueuedInvalidationNotLost` | same `(group_id, period)` job queued (not running); AddMembers invalidates; start worker | pending job marked dirty, version advances once, post-invalidation refresh runs and serves 2-member summary with refreshed counter |
+
+### Performance (k6, QA/orchestrator; local/manual only — no CI workflow changes)
+
+| Case ID | Target | Scenario | Expected |
+|---------|--------|----------|----------|
+| PERF-P3-P-01 | `perf/k6/lib/thresholds.js`, `perf/k6/cold.js`, `perf/README.md` | threshold/script/doc review | `watchlist_list` 300/600; `cold_overview` 1500/3000; `cold_bucket` 2000/4000; all other limits unchanged; cold script has no warm-up/discovery pass; cold procedure documented |
+| PERF-P3-P-02 | `cold.js` after clearing perf venue snapshot/bucket rows + BE restart | coordinator cold run | `cold_overview` p95<1500/p99<3000; `cold_bucket` p95<2000/p99<4000; checks pass, 0 failed requests |
+| PERF-P3-P-03 | `smoke.js` / `all.js` canonical seed (`100k/30k/10x50/500`) | coordinator baseline/acceptance run | smoke 100% checks/0 failed; all.js 100% checks/0 failed and all thresholds pass (`watchlist_list` p95<300, p99<600; `group_compare` p95<1000 no regression; warm overview series/bucket unchanged) |

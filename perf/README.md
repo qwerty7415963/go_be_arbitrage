@@ -15,6 +15,7 @@ refuses any database whose name does not contain `test` or `perf`.
 | `perf/hlmock/main.go` | Local Hyperliquid `/info` + leaderboard mock |
 | `perf/k6/lib/` | Config, HTTP/check helpers, thresholds, discovery/warmup, write lifecycle |
 | `perf/k6/smoke.js` | One pass over every endpoint (including writes); correctness only |
+| `perf/k6/cold.js` | No-warm-up cold first-call pass: overview summary/series + bucket detail/wallets/markets |
 | `perf/k6/all.js` | All DB-backed read flows together (arrival-rate scenarios) |
 | `perf/k6/scenarios/watchlist-read.js` | Groups/follows reads, group detail, compare, alerts |
 | `perf/k6/scenarios/follows-read.js` | Follows list/keys/overview/status |
@@ -165,7 +166,9 @@ Defined in `perf/k6/lib/thresholds.js`. Global: `checks > 99%`,
 
 | Area tag | Default p95 / p99 | Notes |
 |---|---:|---|
-| `watchlist_list` | 500 / 1000 ms | Groups list: DB-only batch cash-flow read; worker refreshes persisted flows asynchronously |
+| `watchlist_list` | 300 / 600 ms | Groups list: group summary read model (15m freshness) with live fallback + async refresh |
+| `cold_overview` | 1500 / 3000 ms | Cold overview summary/series with no memory cache or DB snapshot (`cold.js`, no warm-up) |
+| `cold_bucket` | 2000 / 4000 ms | Cold bucket detail/wallets/markets before the projector/read model is warm (`cold.js`) |
 | `watchlist_misc` | 800 / 1500 ms | Groups overview, follows keys/overview/status |
 | `follows_list` | 300 / 600 ms | Follows list batches group names + assembles per-follow metrics in memory |
 | `group_detail` | 1500 / 2500 ms | Group get/members/stats/performance/activity/positions/exposure/alerts |
@@ -184,6 +187,46 @@ Override any area without editing files:
 `-e PERF_P95_SCANNER=800 -e PERF_P99_SCANNER=1500` (uppercase area name,
 milliseconds). Thresholds are baseline guardrails; recalibrate with the seeded
 dataset and hardware recorded in `docs/PERFORMANCE.md`.
+
+## 5.1 Cold first-call measurement (Phase 3)
+
+Cold thresholds measure the very first requests against an empty overview
+snapshot and bucket read model. Run this locally/manually after seeding (the
+coordinator runs the canonical baseline/cold pass):
+
+```powershell
+# 1. Clear the perf venue's overview series snapshot and bucket read-model rows
+docker exec arbitrage-postgres-test psql -U test -d arbitrage_perf -c "
+DELETE FROM trader_overview_series_snapshots
+ WHERE venue_id = (SELECT id FROM venues WHERE code = 'perf-hyperliquid');
+DELETE FROM trader_bucket_detail
+ WHERE venue_id = (SELECT id FROM venues WHERE code = 'perf-hyperliquid');
+DELETE FROM trader_bucket_members
+ WHERE venue_id = (SELECT id FROM venues WHERE code = 'perf-hyperliquid');
+DELETE FROM trader_bucket_markets
+ WHERE venue_id = (SELECT id FROM venues WHERE code = 'perf-hyperliquid');
+DELETE FROM trader_bucket_counts
+ WHERE venue_id = (SELECT id FROM venues WHERE code = 'perf-hyperliquid');
+DELETE FROM trader_bucket_projector_state
+ WHERE venue_id = (SELECT id FROM venues WHERE code = 'perf-hyperliquid');
+"
+
+# 2. Restart the backend (the bucket projector warms active data venues at startup)
+
+# 3. Run the cold script immediately after restart (no warm-up / no discover step)
+docker run --rm --add-host=host.docker.internal:host-gateway `
+  -v "D:\Code projects\go_be_arbitrage\perf\k6:/scripts" `
+  -e BASE_URL=http://host.docker.internal:18080 -e PERF_WALLETS=100000 `
+  grafana/k6:latest run /scripts/cold.js
+```
+
+`cold.js` logs in only (it does not call the overview discovery/warm-up pass)
+and batches one cold overview + overview/series call plus detail/wallets/markets
+for a PnL bucket (`PERF_PNL_BUCKET`, default `profitable`) and an account bucket
+(`PERF_ACCOUNT_BUCKET`, default `large`). Areas are tagged `cold_overview`
+(1500/3000 ms) and `cold_bucket` (2000/4000 ms). Full warm baseline
+(`smoke.js`/`all.js`) still runs separately; cold numbers are recorded in
+`docs/PERFORMANCE.md` by the coordinator after QA.
 
 ## Endpoint coverage
 

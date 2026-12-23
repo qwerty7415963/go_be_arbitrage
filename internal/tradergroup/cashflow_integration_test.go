@@ -189,8 +189,8 @@ func TestMigrate_000070_WalletCashflowUpDownUp(t *testing.T) {
 			t.Fatalf("%s missing after up", name)
 		}
 	}
-	if _, err := database.RunMigrate(url, []string{"down", "1"}); err != nil {
-		t.Fatalf("migrate down 1: %v", err)
+	if _, err := database.RunMigrate(url, []string{"goto", "69"}); err != nil {
+		t.Fatalf("migrate goto 69: %v", err)
 	}
 	for _, name := range []string{"trader_wallet_daily_cashflow", "trader_wallet_cashflow_state"} {
 		if tableExists(name) {

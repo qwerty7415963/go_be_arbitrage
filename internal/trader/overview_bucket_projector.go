@@ -33,6 +33,45 @@ func (p *BucketProjector) Refresh(ctx context.Context, venueID uuid.UUID) {
 	})
 }
 
+// RefreshActive refreshes the primary venue plus every active venue that has
+// trader data. Startup warm-up and the periodic ticker use this so the venue
+// actually served by the API has its bucket read model projected before the
+// first cold request.
+func (p *BucketProjector) RefreshActive(ctx context.Context, primary uuid.UUID) {
+	if p == nil || !p.Enabled {
+		return
+	}
+	seen := map[uuid.UUID]bool{}
+	if primary != uuid.Nil {
+		seen[primary] = true
+		p.Refresh(ctx, primary)
+	}
+	rows, err := p.repo.pool.Query(ctx, `
+		SELECT v.id
+		FROM venues v
+		WHERE v.status = 'ACTIVE'
+		  AND EXISTS (SELECT 1 FROM trader_period_metrics pm WHERE pm.venue_id = v.id)
+		ORDER BY v.code`)
+	if err != nil {
+		return
+	}
+	var ids []uuid.UUID
+	for rows.Next() {
+		var id uuid.UUID
+		if err := rows.Scan(&id); err == nil {
+			ids = append(ids, id)
+		}
+	}
+	rows.Close()
+	for _, id := range ids {
+		if seen[id] {
+			continue
+		}
+		seen[id] = true
+		p.Refresh(ctx, id)
+	}
+}
+
 const (
 	projectorLockSQL   = `SELECT pg_try_advisory_lock(hashtext('trader_bucket_projector:' || $1::text))`
 	projectorUnlockSQL = `SELECT pg_advisory_unlock(hashtext('trader_bucket_projector:' || $1::text))`
