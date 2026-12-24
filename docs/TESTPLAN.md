@@ -2589,3 +2589,36 @@ handler/swagger/FE changes.
 | PERF-P3-P-01 | `perf/k6/lib/thresholds.js`, `perf/k6/cold.js`, `perf/README.md` | threshold/script/doc review | `watchlist_list` 300/600; `cold_overview` 1500/3000; `cold_bucket` 2000/4000; all other limits unchanged; cold script has no warm-up/discovery pass; cold procedure documented |
 | PERF-P3-P-02 | `cold.js` after clearing perf venue snapshot/bucket rows + BE restart | coordinator cold run | `cold_overview` p95<1500/p99<3000; `cold_bucket` p95<2000/p99<4000; checks pass, 0 failed requests |
 | PERF-P3-P-03 | `smoke.js` / `all.js` canonical seed (`100k/30k/10x50/500`) | coordinator baseline/acceptance run | smoke 100% checks/0 failed; all.js 100% checks/0 failed and all thresholds pass (`watchlist_list` p95<300, p99<600; `group_compare` p95<1000 no regression; warm overview series/bucket unchanged) |
+
+
+## Phase 3 — pg-write-optimization (Schema, Indexes, Partitions)
+
+### 3A Wallet-event dedup hash index (D5)
+
+| Case ID | Target | Scenario | Expected |
+|---------|--------|----------|----------|
+| PG3A-U-01 | `internal/trader/fills.go` | `upsertWalletEventsChunk` conflict target | uses `ON CONFLICT ((md5(dedup_key)), occurred_at) DO NOTHING` |
+| PG3A-I-01 | migration 000072 | up/down/up | expression unique index exists on parent + children + future partition |
+| PG3A-I-02 | `trader_wallet_event` | duplicate insert batch | no error, duplicate ignored |
+| PG3A-I-03 | `trader_wallet_event` | concurrent duplicate batches | no constraint violation, rows deduped |
+| PG3A-I-04 | collision pre-check SQL | run on parent/children | 0 rows |
+| PG3A-I-05 | migration 000073 | up/down | old unique index dropped / recreated |
+| PG3A-I-06 | rollback flow | revert BE before dropping old index | no conflict-target-without-index state |
+
+### 3B trader_fill_buffer weekly partitions (D8)
+
+| Case ID | Target | Scenario | Expected |
+|---------|--------|----------|----------|
+| PG3B-U-01 | `internal/trader/partitions.go` | `weekStartUTC` Monday boundary | Monday 00:00 UTC |
+| PG3B-U-02 | `internal/trader/partitions.go` | `weekKey` ISO week | `YYYYwWW` |
+| PG3B-I-01 | migration 000074 | up/down | weekly partitions + backfill parity + `_old` retained |
+| PG3B-I-02 | `EnsureTraderPartitions` | fill_buffer weekly mode | current + next week created |
+| PG3B-I-03 | `DropTraderPartitionsOlderThan` | weekly upper bound <= cutoff | partitions dropped, in-window rows kept |
+| PG3B-I-04 | `RunFullCleanup` | fill buffer | no row-level DELETE; partition drop only |
+| PG3B-I-05 | late/backfill insert | week older than cutoff | partition created then removable by next drop |
+
+### 3C Proof-gated index consolidation (D9)
+
+| Case ID | Target | Scenario | Expected |
+|---------|--------|----------|----------|
+| PG3C-D-01 | candidate indexes | pg_stat_statements + EXPLAIN + benchmark | documented; no drops without evidence (deferred pending DB) |

@@ -39,7 +39,6 @@ func lookupTraderPartitionSpec(table, timeCol string) (traderPartitionSpec, bool
 // deployments.
 func (s *RetentionService) EnsureTraderPartitions(ctx context.Context, now time.Time) error {
 	now = now.UTC()
-	first := time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, time.UTC)
 	var errs []error
 	for _, spec := range traderPartitionSpecs {
 		partitioned, err := s.isPartitionedTable(ctx, spec.table)
@@ -50,6 +49,16 @@ func (s *RetentionService) EnsureTraderPartitions(ctx context.Context, now time.
 		if !partitioned {
 			continue
 		}
+		if spec.table == "trader_fill_buffer" && s.isWeeklyPartitionedTable(ctx, spec.table) {
+			start := weekStartUTC(now)
+			for _, ws := range []time.Time{start, start.AddDate(0, 0, 7)} {
+				if err := s.createWeeklyPartition(ctx, spec, ws); err != nil {
+					errs = append(errs, fmt.Errorf("%s %s: %w", spec.table, weekKey(ws), err))
+				}
+			}
+			continue
+		}
+		first := time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, time.UTC)
 		for _, month := range []time.Time{first, first.AddDate(0, 1, 0)} {
 			if err := s.createTraderPartition(ctx, spec, month); err != nil {
 				errs = append(errs, fmt.Errorf("%s %s: %w", spec.table, month.Format("2006-01"), err))
@@ -136,6 +145,46 @@ func (s *RetentionService) isPartitionedTable(ctx context.Context, table string)
 	return kind == "p", nil
 }
 
+func (s *RetentionService) isWeeklyPartitionedTable(ctx context.Context, table string) bool {
+	rows, err := s.db.Query(ctx, `
+		SELECT c.relname
+		FROM pg_inherits i
+		JOIN pg_class c ON c.oid = i.inhrelid
+		JOIN pg_class p ON p.oid = i.inhparent
+		WHERE p.oid = to_regclass($1)`, table)
+	if err != nil {
+		return false
+	}
+	defer rows.Close()
+	weekly := false
+	monthly := false
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			continue
+		}
+		suffix := strings.TrimPrefix(name, table+"_")
+		if _, err := time.Parse("2006w02", suffix); err == nil {
+			// not standard parse; check manual below
+		}
+		// detect weekly: suffix matches YYYYwWW
+		if len(suffix) == 7 && suffix[4] == 'w' {
+			weekly = true
+		}
+		if _, err := time.ParseInLocation("200601", suffix, time.UTC); err == nil {
+			monthly = true
+		}
+	}
+	if weekly {
+		return true
+	}
+	if monthly {
+		return false
+	}
+	// no children: default weekly for fill buffer in Phase 3
+	return true
+}
+
 func (s *RetentionService) createTraderPartition(ctx context.Context, spec traderPartitionSpec, month time.Time) error {
 	month = time.Date(month.Year(), month.Month(), 1, 0, 0, 0, 0, time.UTC)
 	next := month.AddDate(0, 1, 0)
@@ -145,6 +194,20 @@ func (s *RetentionService) createTraderPartition(ctx context.Context, spec trade
 		pgx.Identifier{name}.Sanitize(),
 		pgx.Identifier{spec.table}.Sanitize(),
 		quotePartitionBound(month),
+		quotePartitionBound(next))
+	_, err := s.db.Exec(ctx, query)
+	return err
+}
+
+func (s *RetentionService) createWeeklyPartition(ctx context.Context, spec traderPartitionSpec, weekStart time.Time) error {
+	weekStart = weekStartUTC(weekStart)
+	next := weekStart.AddDate(0, 0, 7)
+	name := spec.table + "_" + weekKey(weekStart)
+	query := fmt.Sprintf(
+		`CREATE TABLE IF NOT EXISTS %s PARTITION OF %s FOR VALUES FROM (%s) TO (%s)`,
+		pgx.Identifier{name}.Sanitize(),
+		pgx.Identifier{spec.table}.Sanitize(),
+		quotePartitionBound(weekStart),
 		quotePartitionBound(next))
 	_, err := s.db.Exec(ctx, query)
 	return err
@@ -163,9 +226,51 @@ func traderPartitionUpperBound(child, parent string) (time.Time, bool) {
 		return time.Time{}, false
 	}
 	suffix := strings.TrimPrefix(child, prefix)
+	// Weekly partition: YYYYwWW
+	if len(suffix) == 7 && suffix[4] == 'w' {
+		yearStr := suffix[:4]
+		weekStr := suffix[5:]
+		// parse year
+		y, err := time.Parse("2006", yearStr)
+		if err != nil {
+			return time.Time{}, false
+		}
+		// find Monday of ISO week: use date of first day
+		// Go's AddDate with ISOWeek not direct; compute via Jan 4.
+		// Use time.Parse with a layout including week? Go supports %V? Not standard.
+		// Fallback: parse week number manually.
+		wk := 0
+		for _, c := range weekStr {
+			if c < '0' || c > '9' {
+				return time.Time{}, false
+			}
+			wk = wk*10 + int(c-'0')
+		}
+		// Monday of ISO week wk in year y.Year()
+		// Jan 4 is always in week 1.
+		jan4 := time.Date(y.Year(), 1, 4, 0, 0, 0, 0, time.UTC)
+		// Monday of week 1
+		mondayW1 := jan4.AddDate(0, 0, -(int(jan4.Weekday())+6)%7)
+		// Monday of week wk
+		monday := mondayW1.AddDate(0, 0, (wk-1)*7)
+		return monday.AddDate(0, 0, 7), true
+	}
 	month, err := time.ParseInLocation("200601", suffix, time.UTC)
 	if err != nil {
 		return time.Time{}, false
 	}
 	return month.AddDate(0, 1, 0), true
+}
+
+func weekStartUTC(t time.Time) time.Time {
+	t = t.UTC()
+	days := (int(t.Weekday()) + 6) % 7
+	start := t.AddDate(0, 0, -days)
+	return time.Date(start.Year(), start.Month(), start.Day(), 0, 0, 0, 0, time.UTC)
+}
+
+func weekKey(t time.Time) string {
+	t = t.UTC()
+	year, week := t.ISOWeek()
+	return fmt.Sprintf("%dw%02d", year, week)
 }

@@ -60,11 +60,11 @@ func (r *Repository) UpsertBufferFills(ctx context.Context, venueID uuid.UUID, a
 	// ensure each distinct month exists before inserting (cached in-process).
 	seen := make(map[string]struct{})
 	for _, f := range fills {
-		key := f.FilledAt.UTC().Format("200601")
+		key := weekKey(f.FilledAt)
 		if _, ok := seen[key]; ok {
 			continue
 		}
-		if err := r.ensureTraderPartition(ctx, "trader_fill_buffer", f.FilledAt); err != nil {
+		if err := r.ensureTraderWeeklyPartition(ctx, "trader_fill_buffer", f.FilledAt); err != nil {
 			return nil, err
 		}
 		seen[key] = struct{}{}
@@ -544,7 +544,7 @@ func (r *Repository) upsertWalletEventsChunk(ctx context.Context, q sqlQueryer, 
 		FROM UNNEST($3::text[], $4::text[], $5::float8[], $6::float8[], $7::float8[],
 		            $8::timestamptz[], $9::text[])
 			AS t(coin, event_type, size_delta, price, realized_pnl, occurred_at, dedup_key)
-		ON CONFLICT (dedup_key, occurred_at) DO NOTHING`,
+		ON CONFLICT ((md5(dedup_key)), occurred_at) DO NOTHING`,
 		venueID, addr, markets, eventTypes, sizeDeltas, prices, realized, occurredAt, dedupKeys)
 	return err
 }

@@ -59,3 +59,28 @@ Pre/post metrics (60s sample; see evidence files):
 - Phase 2 files: internal/copytrade/mark.go, mark_test.go, mark_integration_test.go; internal/trader/equity.go, fills.go, partitions.go, repository.go, sync.go, sync_integration_test.go, wallet_event_projector.go; internal/trader/phase2_write_integration_test.go (compile fix).
 - Tests: gofmt clean; go vet clean; go test -short -count=1 ./internal/trader/... ./internal/copytrade/... PASS; integration compile PASS (DB unavailable).
 - Known limits: Docker/PostgreSQL unavailable in this env; integration/e2e not executed. Strategy-bot changes untouched.
+
+
+## Impl checkpoint - Phase 3 (B3)
+
+- Feature: pg-write-optimization
+- Contract version: v1.0 (phase3-contract.md v1.0)
+- Branch: dev (unrelated strategy-bot work untouched)
+- Commit SHA: not committed (pending human verification/approval)
+- Files changed:
+  - migrations/000072_wallet_event_dedup_hash_index.up.sql + .down.sql
+  - migrations/000073_wallet_event_drop_old_dedup_index.up.sql + .down.sql
+  - migrations/000074_fill_buffer_weekly_partitions.up.sql + .down.sql
+  - internal/trader/fills.go (ON CONFLICT target; UpsertBufferFills weekly ensure)
+  - internal/trader/partitions.go (weekStartUTC, weekKey, ensureTraderWeeklyPartition)
+  - internal/storage/partitions.go (weekly ensure/drop + helpers)
+  - internal/storage/retention_service.go (fill buffer row DELETE removed from RunFullCleanup)
+  - docs/TESTPLAN.md, plans/pg-write-optimization/queue.md
+- D5 collision pre-check SQL (not run - DB unavailable):
+  SELECT 1 FROM trader_wallet_event GROUP BY md5(dedup_key), occurred_at HAVING count(*) > 1 LIMIT 1;
+- 3A: expression unique index trader_wallet_event_dedup_hash_uidx on ((md5(dedup_key)), occurred_at); old unique constraint dropped in 000073.
+- 3B: trader_fill_buffer converted to weekly partitions (ISO week YYYYwWW, Monday UTC); old table kept as trader_fill_buffer_old; retention partition-drop only, no row DELETE.
+- 3C: proof-gated index drops deferred pending pg_stat_statements >=72h evidence; no index dropped; companion (event_type, occurred_at) not added without evidence.
+- Tests: gofmt clean; go vet clean; go build ./... PASS; go test -short -count=1 ./internal/trader/... ./internal/storage/... ./internal/copytrade/... (run below).
+- DB unavailable in this env: integration/e2e/migration up-down-up not run; migration SQL not executed. No fabricated evidence.
+- Rollback: down migrations provided; BE revert ordering documented in contract.

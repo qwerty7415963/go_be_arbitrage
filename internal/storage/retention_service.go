@@ -273,8 +273,6 @@ func (s *RetentionService) RunFullCleanup(ctx context.Context, config RetentionC
 		func() (int64, error) { return s.CleanupTraderEquity(ctx, config.TraderEquityMaxAge) })
 	run("trader_equity_intraday", func(n int64) { result.TraderEquityIntraday = n },
 		func() (int64, error) { return s.CleanupTraderEquityIntraday(ctx, config.TraderEquityIntradayMaxAge) })
-	run("trader_fill_buffer", func(n int64) { result.TraderFillBuffer = n },
-		func() (int64, error) { return s.CleanupTraderFillBuffer(ctx, config.TraderFillBufferMaxAge) })
 	run("trader_trades", func(n int64) { result.TraderTrades = n },
 		func() (int64, error) { return s.CleanupTraderTrades(ctx, config.TraderTradesMaxAge) })
 	run("trader_wallet_event", func(n int64) {
