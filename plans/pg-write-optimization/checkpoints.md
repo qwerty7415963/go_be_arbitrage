@@ -49,3 +49,13 @@ Pre/post metrics (60s sample; see evidence files):
 - `docker restart` hazard noted; future DB restarts must use Swarm/Dokploy orchestration.
 - RAM headroom: 2.2GiB available after shared_buffers=2GB; monitor during longer measurement.
 - Phase 2 not dispatched until B1 verified + committed.
+
+## Impl checkpoint — Phase 2 (B2)
+
+- Feature: pg-write-optimization
+- Contract version: v1.0
+- Branch: dev (unrelated strategy-bot work untouched)
+- Commit SHA: not committed (pending human verification/approval)
+- Phase 2 files: internal/copytrade/mark.go, mark_test.go, mark_integration_test.go; internal/trader/equity.go, fills.go, partitions.go, repository.go, sync.go, sync_integration_test.go, wallet_event_projector.go; internal/trader/phase2_write_integration_test.go (compile fix).
+- Tests: gofmt clean; go vet clean; go test -short -count=1 ./internal/trader/... ./internal/copytrade/... PASS; integration compile PASS (DB unavailable).
+- Known limits: Docker/PostgreSQL unavailable in this env; integration/e2e not executed. Strategy-bot changes untouched.

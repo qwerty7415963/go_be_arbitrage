@@ -3,6 +3,7 @@ package trader
 import (
 	"context"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -15,9 +16,14 @@ import (
 // (venue, wallet address); addresses must be pre-normalized (NormalizeAddress).
 type Repository struct {
 	pool *pgxpool.Pool
+
+	partitionMu    sync.Mutex
+	partitionCache map[string]struct{}
 }
 
-func NewRepository(pool *pgxpool.Pool) *Repository { return &Repository{pool: pool} }
+func NewRepository(pool *pgxpool.Pool) *Repository {
+	return &Repository{pool: pool, partitionCache: map[string]struct{}{}}
+}
 
 // VenueIDByCode resolves a venue code (e.g. "hyperliquid") to its id.
 func (r *Repository) VenueIDByCode(ctx context.Context, code string) (uuid.UUID, error) {
@@ -143,6 +149,30 @@ func (r *Repository) UpdateSyncProgress(ctx context.Context, venueID uuid.UUID, 
 	return err
 }
 
+// FinalizeSyncProgress writes the single success checkpoint for a wallet pass:
+// cursors/status/retry/error plus last_fills_sync_at, backfill timestamps and
+// needs_reprocess=false in one UPDATE.
+func (r *Repository) FinalizeSyncProgress(ctx context.Context, venueID uuid.UUID, addr string,
+	fillsLastTime *time.Time, fillsLastTID *int64, status string, lastErr *string, retryDelta int,
+	lastFillsSyncAt time.Time, full bool) error {
+	_, err := r.pool.Exec(ctx, `
+		UPDATE trader_sync_state SET
+			fills_last_time = COALESCE($3::timestamptz, fills_last_time),
+			fills_last_tid = COALESCE($4::bigint, fills_last_tid),
+			sync_status = CASE WHEN $5 = '' THEN sync_status ELSE $5 END,
+			last_error = CASE WHEN $6::text IS NULL THEN last_error ELSE NULLIF($6::text, '') END,
+			retry_count = GREATEST(0, retry_count + $7),
+			last_fills_sync_at = $8,
+			backfill_start_time = COALESCE(backfill_start_time, CASE WHEN $9 THEN $8 ELSE backfill_start_time END),
+			backfill_completed_at = CASE WHEN $9 THEN $8 ELSE backfill_completed_at END,
+			needs_reprocess = FALSE,
+			updated_at = NOW()
+		WHERE venue_id = $1 AND wallet_address = $2`,
+		venueID, addr, fillsLastTime, fillsLastTID, status, lastErr, retryDelta,
+		lastFillsSyncAt.UTC(), full)
+	return err
+}
+
 // SetNeedsReprocess updates the needs_reprocess flag.
 func (r *Repository) SetNeedsReprocess(ctx context.Context, venueID uuid.UUID, addr string, v bool) error {
 	_, err := r.pool.Exec(ctx, `
@@ -240,6 +270,145 @@ func (r *Repository) UpsertPeriodMetrics(ctx context.Context, m *PeriodMetrics) 
 		m.AvgTradePnL, m.LongCount, m.LongWins, m.ShortCount, m.ShortWins,
 		m.MaxDrawdownPct, m.AvgHoldingTimeSec, m.LastTradeAt, string(m.DataStatus),
 		m.IsPartial, m.CalculationVersion)
+	return err
+}
+
+// UpsertPeriodMetricsBatch upserts multiple period rows in one UNNEST
+// statement (one transaction). Later duplicate (wallet, period) rows win.
+func (r *Repository) UpsertPeriodMetricsBatch(ctx context.Context, metrics []*PeriodMetrics) error {
+	if len(metrics) == 0 {
+		return nil
+	}
+	// Deduplicate by (venue, wallet, period), keeping the last occurrence.
+	type key struct {
+		venue  uuid.UUID
+		addr   string
+		period string
+	}
+	lastIdx := make(map[key]int, len(metrics))
+	for i, m := range metrics {
+		if m == nil {
+			continue
+		}
+		lastIdx[key{m.VenueID, m.WalletAddress, m.Period}] = i
+	}
+	ordered := make([]*PeriodMetrics, 0, len(lastIdx))
+	seen := make(map[key]bool, len(lastIdx))
+	for i, m := range metrics {
+		if m == nil {
+			continue
+		}
+		k := key{m.VenueID, m.WalletAddress, m.Period}
+		if lastIdx[k] != i || seen[k] {
+			continue
+		}
+		seen[k] = true
+		ordered = append(ordered, m)
+	}
+	if len(ordered) == 0 {
+		return nil
+	}
+	n := len(ordered)
+	venueIDs := make([]uuid.UUID, n)
+	addrs := make([]string, n)
+	periods := make([]string, n)
+	asOfs := make([]time.Time, n)
+	pnls := make([]*float64, n)
+	realized := make([]*float64, n)
+	pnlSources := make([]string, n)
+	rois := make([]*float64, n)
+	roiSources := make([]string, n)
+	winRates := make([]*float64, n)
+	tradeCounts := make([]*int64, n)
+	volumes := make([]*float64, n)
+	grossProfits := make([]*float64, n)
+	grossLosses := make([]*float64, n)
+	profitFactors := make([]*float64, n)
+	avgTradePnls := make([]*float64, n)
+	longCounts := make([]*int64, n)
+	longWins := make([]*int64, n)
+	shortCounts := make([]*int64, n)
+	shortWins := make([]*int64, n)
+	maxDDs := make([]*float64, n)
+	avgHolds := make([]*float64, n)
+	lastTrades := make([]*time.Time, n)
+	statuses := make([]string, n)
+	partials := make([]bool, n)
+	versions := make([]int32, n)
+	for i, m := range ordered {
+		if m.PnLSource == "" {
+			m.PnLSource = "computed"
+		}
+		if m.ROISource == "" {
+			m.ROISource = "fallback"
+		}
+		venueIDs[i] = m.VenueID
+		addrs[i] = m.WalletAddress
+		periods[i] = m.Period
+		asOfs[i] = m.AsOf
+		pnls[i] = m.PnL
+		realized[i] = m.RealizedPnL
+		pnlSources[i] = m.PnLSource
+		rois[i] = m.ROI
+		roiSources[i] = m.ROISource
+		winRates[i] = m.WinRate
+		tradeCounts[i] = m.TradeCount
+		volumes[i] = m.Volume
+		grossProfits[i] = m.GrossProfit
+		grossLosses[i] = m.GrossLoss
+		profitFactors[i] = m.ProfitFactor
+		avgTradePnls[i] = m.AvgTradePnL
+		longCounts[i] = m.LongCount
+		longWins[i] = m.LongWins
+		shortCounts[i] = m.ShortCount
+		shortWins[i] = m.ShortWins
+		maxDDs[i] = m.MaxDrawdownPct
+		avgHolds[i] = m.AvgHoldingTimeSec
+		lastTrades[i] = m.LastTradeAt
+		statuses[i] = string(m.DataStatus)
+		partials[i] = m.IsPartial
+		versions[i] = int32(m.CalculationVersion)
+	}
+	_, err := r.pool.Exec(ctx, `
+		INSERT INTO trader_period_metrics
+			(venue_id, wallet_address, period, as_of, pnl, realized_pnl, pnl_source, roi, roi_source, win_rate, trade_count,
+			 volume, gross_profit, gross_loss, profit_factor, avg_trade_pnl,
+			 long_count, long_wins, short_count, short_wins, max_drawdown_pct,
+			 avg_holding_time_sec, last_trade_at, data_status, is_partial, calculation_version)
+		SELECT t.venue_id, t.wallet_address, t.period, t.as_of,
+		       t.pnl::numeric, t.realized_pnl::numeric, t.pnl_source, t.roi::numeric, t.roi_source,
+		       t.win_rate::numeric, t.trade_count, t.volume::numeric, t.gross_profit::numeric,
+		       t.gross_loss::numeric, t.profit_factor::numeric, t.avg_trade_pnl::numeric,
+		       t.long_count, t.long_wins, t.short_count, t.short_wins, t.max_drawdown_pct::numeric,
+		       t.avg_holding_time_sec::numeric, t.last_trade_at, t.data_status, t.is_partial, t.calculation_version
+		FROM UNNEST($1::uuid[], $2::text[], $3::text[], $4::timestamptz[],
+		            $5::float8[], $6::float8[], $7::text[], $8::float8[], $9::text[],
+		            $10::float8[], $11::bigint[], $12::float8[], $13::float8[], $14::float8[],
+		            $15::float8[], $16::float8[], $17::bigint[], $18::bigint[], $19::bigint[],
+		            $20::bigint[], $21::float8[], $22::float8[], $23::timestamptz[],
+		            $24::text[], $25::bool[], $26::int4[])
+			AS t(venue_id, wallet_address, period, as_of, pnl, realized_pnl, pnl_source,
+			     roi, roi_source, win_rate, trade_count, volume, gross_profit, gross_loss,
+			     profit_factor, avg_trade_pnl, long_count, long_wins, short_count, short_wins,
+			     max_drawdown_pct, avg_holding_time_sec, last_trade_at, data_status,
+			     is_partial, calculation_version)
+		ON CONFLICT (venue_id, wallet_address, period) DO UPDATE SET
+			as_of = EXCLUDED.as_of, pnl = EXCLUDED.pnl, realized_pnl = EXCLUDED.realized_pnl,
+			pnl_source = EXCLUDED.pnl_source, roi = EXCLUDED.roi, roi_source = EXCLUDED.roi_source,
+			win_rate = EXCLUDED.win_rate, trade_count = EXCLUDED.trade_count,
+			volume = EXCLUDED.volume, gross_profit = EXCLUDED.gross_profit,
+			gross_loss = EXCLUDED.gross_loss, profit_factor = EXCLUDED.profit_factor,
+			avg_trade_pnl = EXCLUDED.avg_trade_pnl, long_count = EXCLUDED.long_count,
+			long_wins = EXCLUDED.long_wins, short_count = EXCLUDED.short_count,
+			short_wins = EXCLUDED.short_wins, max_drawdown_pct = EXCLUDED.max_drawdown_pct,
+			avg_holding_time_sec = EXCLUDED.avg_holding_time_sec,
+			last_trade_at = EXCLUDED.last_trade_at, data_status = EXCLUDED.data_status,
+			is_partial = EXCLUDED.is_partial,
+			calculation_version = EXCLUDED.calculation_version, updated_at = NOW()`,
+		venueIDs, addrs, periods, asOfs, pnls, realized, pnlSources, rois, roiSources,
+		winRates, tradeCounts, volumes, grossProfits, grossLosses, profitFactors,
+		avgTradePnls, longCounts, longWins, shortCounts, shortWins, maxDDs, avgHolds,
+		lastTrades, statuses, partials, versions)
 	return err
 }
 
@@ -471,7 +640,12 @@ func (r *Repository) ReplacePositions(ctx context.Context, venueID uuid.UUID, ad
 		snap.TotalMarginUsed, asOf); err != nil {
 		return err
 	}
-	coins := make([]string, 0, len(snap.Positions))
+	type normPos struct {
+		coin string
+		pos  Position
+	}
+	byCoin := make(map[string]int, len(snap.Positions))
+	norm := make([]normPos, 0, len(snap.Positions))
 	for _, p := range snap.Positions {
 		coin := strings.ToUpper(strings.TrimSpace(p.Coin))
 		if coin == "" {
@@ -480,15 +654,61 @@ func (r *Repository) ReplacePositions(ctx context.Context, venueID uuid.UUID, ad
 		if p.Side != "LONG" && p.Side != "SHORT" {
 			return domain.NewError(domain.ErrCodeValidation, "invalid position side "+p.Side+": want LONG|SHORT")
 		}
-		coins = append(coins, coin)
-		side := p.Side
+		if idx, ok := byCoin[coin]; ok {
+			norm[idx].pos = p
+			continue
+		}
+		byCoin[coin] = len(norm)
+		norm = append(norm, normPos{coin: coin, pos: p})
+	}
+	coins := make([]string, len(norm))
+	if len(norm) > 0 {
+		n := len(norm)
+		coinArr := make([]string, n)
+		sideArr := make([]string, n)
+		sizeArr := make([]float64, n)
+		entryArr := make([]*float64, n)
+		markArr := make([]*float64, n)
+		posValArr := make([]*float64, n)
+		upnlArr := make([]*float64, n)
+		roeArr := make([]*float64, n)
+		liqArr := make([]*float64, n)
+		levArr := make([]*float64, n)
+		maxLevArr := make([]*float64, n)
+		marginArr := make([]*float64, n)
+		for i, np := range norm {
+			p := np.pos
+			coinArr[i] = np.coin
+			coins[i] = np.coin
+			sideArr[i] = p.Side
+			sizeArr[i] = p.Size
+			entryArr[i] = p.EntryPrice
+			markArr[i] = p.MarkPrice
+			posValArr[i] = p.PositionValue
+			upnlArr[i] = p.UnrealizedPnl
+			roeArr[i] = p.ReturnOnEquity
+			liqArr[i] = p.LiquidationPrice
+			levArr[i] = p.Leverage
+			maxLevArr[i] = p.MaxLeverage
+			marginArr[i] = p.MarginUsed
+		}
 		if _, err := tx.Exec(ctx, `
 			INSERT INTO trader_positions
 				(venue_id, wallet_address, coin, side, size, entry_price,
 				 mark_price, position_value, unrealized_pnl, return_on_equity,
 				 liquidation_price, leverage, max_leverage, margin_used,
 				 as_of, updated_at)
-			VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,NOW())
+			SELECT $1, $2, t.coin, t.side, t.size::numeric, t.entry_price::numeric,
+			       t.mark_price::numeric, t.position_value::numeric, t.unrealized_pnl::numeric,
+			       t.return_on_equity::numeric, t.liquidation_price::numeric,
+			       t.leverage::numeric, t.max_leverage::numeric, t.margin_used::numeric,
+			       $3, NOW()
+			FROM UNNEST($4::text[], $5::text[], $6::float8[], $7::float8[], $8::float8[],
+			            $9::float8[], $10::float8[], $11::float8[], $12::float8[],
+			            $13::float8[], $14::float8[], $15::float8[])
+				AS t(coin, side, size, entry_price, mark_price, position_value,
+				     unrealized_pnl, return_on_equity, liquidation_price, leverage,
+				     max_leverage, margin_used)
 			ON CONFLICT (venue_id, wallet_address, coin) DO UPDATE SET
 				side = EXCLUDED.side, size = EXCLUDED.size,
 				entry_price = EXCLUDED.entry_price, mark_price = EXCLUDED.mark_price,
@@ -499,10 +719,8 @@ func (r *Repository) ReplacePositions(ctx context.Context, venueID uuid.UUID, ad
 				leverage = EXCLUDED.leverage, max_leverage = EXCLUDED.max_leverage,
 				margin_used = EXCLUDED.margin_used, as_of = EXCLUDED.as_of,
 				updated_at = NOW()`,
-			venueID, addr, coin, side, p.Size, p.EntryPrice,
-			p.MarkPrice, p.PositionValue, p.UnrealizedPnl, p.ReturnOnEquity,
-			p.LiquidationPrice, p.Leverage, p.MaxLeverage, p.MarginUsed,
-			asOf); err != nil {
+			venueID, addr, asOf, coinArr, sideArr, sizeArr, entryArr, markArr,
+			posValArr, upnlArr, roeArr, liqArr, levArr, maxLevArr, marginArr); err != nil {
 			return err
 		}
 	}
@@ -596,24 +814,78 @@ func (r *Repository) ReplaceTradesForDay(ctx context.Context, venueID uuid.UUID,
 		venueID, addr, day, next); err != nil {
 		return err
 	}
-	for _, t := range trades {
-		side := "SHORT"
-		if t.Long {
-			side = "LONG"
+	type tradeKey struct {
+		market string
+		open   time.Time
+		close  time.Time
+	}
+	lastIdx := make(map[tradeKey]int, len(trades))
+	for i, t := range trades {
+		k := tradeKey{t.Market, t.OpenTime.UTC().Truncate(time.Microsecond), t.CloseTime.UTC().Truncate(time.Microsecond)}
+		lastIdx[k] = i
+	}
+	uniqueTrades := make([]CompletedTrade, 0, len(lastIdx))
+	for i, t := range trades {
+		k := tradeKey{t.Market, t.OpenTime.UTC().Truncate(time.Microsecond), t.CloseTime.UTC().Truncate(time.Microsecond)}
+		if lastIdx[k] == i {
+			uniqueTrades = append(uniqueTrades, t)
+		}
+	}
+	for start := 0; start < len(uniqueTrades); start += batchChunkSize {
+		end := start + batchChunkSize
+		if end > len(uniqueTrades) {
+			end = len(uniqueTrades)
+		}
+		chunk := uniqueTrades[start:end]
+		n := len(chunk)
+		markets := make([]string, n)
+		sides := make([]string, n)
+		opens := make([]time.Time, n)
+		closes := make([]time.Time, n)
+		volumes := make([]float64, n)
+		pnls := make([]float64, n)
+		fees := make([]float64, n)
+		fills := make([]int32, n)
+		entries := make([]*float64, n)
+		exits := make([]*float64, n)
+		sizes := make([]*float64, n)
+		for i, t := range chunk {
+			side := "SHORT"
+			if t.Long {
+				side = "LONG"
+			}
+			markets[i] = t.Market
+			sides[i] = side
+			opens[i] = t.OpenTime.UTC().Truncate(time.Microsecond)
+			closes[i] = t.CloseTime.UTC().Truncate(time.Microsecond)
+			volumes[i] = t.Volume
+			pnls[i] = t.PnL
+			fees[i] = t.Fees
+			fills[i] = int32(t.Fills)
+			entries[i] = t.EntryPrice
+			exits[i] = t.ExitPrice
+			sizes[i] = t.Size
 		}
 		if _, err := tx.Exec(ctx, `
 			INSERT INTO trader_trades
 				(venue_id, wallet_address, market, side, opened_at, closed_at,
 				 volume, pnl, fees, fills, entry_price, exit_price, size, updated_at)
-			VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,NOW())
+			SELECT $1, $2, t.market, t.side, t.opened_at, t.closed_at,
+			       t.volume::numeric, t.pnl::numeric, t.fees::numeric, t.fills,
+			       t.entry_price::numeric, t.exit_price::numeric, t.size::numeric, NOW()
+			FROM UNNEST($3::text[], $4::text[], $5::timestamptz[], $6::timestamptz[],
+			            $7::float8[], $8::float8[], $9::float8[], $10::int4[],
+			            $11::float8[], $12::float8[], $13::float8[])
+				AS t(market, side, opened_at, closed_at, volume, pnl, fees, fills,
+				     entry_price, exit_price, size)
 			ON CONFLICT (venue_id, wallet_address, market, opened_at, closed_at)
 			DO UPDATE SET volume = EXCLUDED.volume, pnl = EXCLUDED.pnl,
 				fees = EXCLUDED.fees, fills = EXCLUDED.fills,
 				side = EXCLUDED.side,
 				entry_price = EXCLUDED.entry_price, exit_price = EXCLUDED.exit_price,
 				size = EXCLUDED.size, updated_at = NOW()`,
-			venueID, addr, t.Market, side, t.OpenTime.UTC(), t.CloseTime.UTC(),
-			t.Volume, t.PnL, t.Fees, t.Fills, t.EntryPrice, t.ExitPrice, t.Size); err != nil {
+			venueID, addr, markets, sides, opens, closes, volumes, pnls, fees, fills,
+			entries, exits, sizes); err != nil {
 			return err
 		}
 	}

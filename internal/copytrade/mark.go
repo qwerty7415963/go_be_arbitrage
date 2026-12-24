@@ -2,6 +2,7 @@ package copytrade
 
 import (
 	"context"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -24,24 +25,34 @@ type MarkPoint struct {
 }
 
 // MarkStore refreshes marks every 5s, caches them and persists the latest
-// snapshot for guard/risk/reset/cutover reads (contract v2 N4).
+// snapshot for guard/risk/reset/cutover reads (contract v2 N4). DB persistence
+// is debounced: at most one all-coins UNNEST upsert per persistInterval.
 type MarkStore struct {
-	pool     *pgxpool.Pool
-	venueID  uuid.UUID
-	fetcher  MidsFetcher
-	interval time.Duration
+	pool            *pgxpool.Pool
+	venueID         uuid.UUID
+	fetcher         MidsFetcher
+	interval        time.Duration
+	persistInterval time.Duration
+	now             func() time.Time
 
-	mu    sync.RWMutex
-	marks map[string]MarkPoint
+	mu          sync.RWMutex
+	marks       map[string]MarkPoint
+	lastPersist time.Time
+	persistMu   sync.Mutex
+
+	// persistFn overrides the DB write in unit tests (nil in production).
+	persistFn func(ctx context.Context, venueID uuid.UUID, next map[string]MarkPoint, now time.Time) error
 }
 
 func NewMarkStore(pool *pgxpool.Pool, venueID uuid.UUID, fetcher MidsFetcher) *MarkStore {
 	return &MarkStore{
-		pool:     pool,
-		venueID:  venueID,
-		fetcher:  fetcher,
-		interval: 5 * time.Second,
-		marks:    map[string]MarkPoint{},
+		pool:            pool,
+		venueID:         venueID,
+		fetcher:         fetcher,
+		interval:        5 * time.Second,
+		persistInterval: 30 * time.Second,
+		now:             time.Now,
+		marks:           map[string]MarkPoint{},
 	}
 }
 
@@ -73,7 +84,11 @@ func (s *MarkStore) Refresh(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	now := time.Now().UTC()
+	nowFn := s.now
+	if nowFn == nil {
+		nowFn = time.Now
+	}
+	now := nowFn().UTC()
 	next := make(map[string]MarkPoint, len(mids))
 	for coin, raw := range mids {
 		coin = strings.ToUpper(strings.TrimSpace(coin))
@@ -93,16 +108,65 @@ func (s *MarkStore) Refresh(ctx context.Context) error {
 	s.marks = next
 	s.mu.Unlock()
 
-	if s.pool != nil && s.venueID != uuid.Nil {
-		for coin, p := range next {
-			_, _ = s.pool.Exec(ctx, `
-				INSERT INTO mark_snapshot (venue_id, coin, mark, at, source)
-				VALUES ($1,$2,$3,$4,$5)
-				ON CONFLICT (venue_id, coin) DO UPDATE
-				SET mark=EXCLUDED.mark, at=EXCLUDED.at, source=EXCLUDED.source`,
-				s.venueID, coin, p.Price, p.At, p.Source)
+	if s.venueID != uuid.Nil && (s.pool != nil || s.persistFn != nil) {
+		if err := s.persistSnapshot(ctx, next, now); err != nil {
+			return err
 		}
 	}
+	return nil
+}
+
+// persistSnapshot writes all cached coins in one UNNEST upsert, at most once
+// per persistInterval. On error the cache stays fresh and lastPersist is not
+// advanced so the next Refresh retries.
+func (s *MarkStore) persistSnapshot(ctx context.Context, next map[string]MarkPoint, now time.Time) error {
+	s.persistMu.Lock()
+	defer s.persistMu.Unlock()
+
+	s.mu.RLock()
+	due := s.lastPersist.IsZero() || now.Sub(s.lastPersist) >= s.persistInterval
+	s.mu.RUnlock()
+	if !due {
+		return nil
+	}
+
+	if s.persistFn != nil {
+		if err := s.persistFn(ctx, s.venueID, next, now); err != nil {
+			return err
+		}
+		s.mu.Lock()
+		s.lastPersist = now
+		s.mu.Unlock()
+		return nil
+	}
+
+	coins := make([]string, 0, len(next))
+	for coin := range next {
+		coins = append(coins, coin)
+	}
+	sort.Strings(coins)
+	marks := make([]float64, len(coins))
+	ats := make([]time.Time, len(coins))
+	sources := make([]string, len(coins))
+	for i, coin := range coins {
+		p := next[coin]
+		marks[i] = p.Price
+		ats[i] = p.At
+		sources[i] = p.Source
+	}
+	if _, err := s.pool.Exec(ctx, `
+		INSERT INTO mark_snapshot (venue_id, coin, mark, at, source)
+		SELECT $1, t.coin, t.mark, t.at, t.source
+		FROM UNNEST($2::text[], $3::float8[], $4::timestamptz[], $5::text[])
+			AS t(coin, mark, at, source)
+		ON CONFLICT (venue_id, coin) DO UPDATE
+		SET mark = EXCLUDED.mark, at = EXCLUDED.at, source = EXCLUDED.source`,
+		s.venueID, coins, marks, ats, sources); err != nil {
+		return err
+	}
+	s.mu.Lock()
+	s.lastPersist = now
+	s.mu.Unlock()
 	return nil
 }
 

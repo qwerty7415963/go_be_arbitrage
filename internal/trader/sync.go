@@ -488,41 +488,8 @@ func (s *SyncService) SyncWallet(ctx context.Context, addr string, now time.Time
 
 	canary := inCanaryPercent(addr, s.opts.IncrementalCanaryPercent)
 
-	// If no new fills and no pending reprocess, skip recompute/projection but
-	// advance cursor safely.
-	if len(inserted) == 0 && !state.NeedsReprocess {
-		maxTime, maxTID := maxFillCursor(fills)
-		cursorTime := state.FillsLastTime
-		if cursorTime == nil {
-			cursorTime = &now
-		}
-		if !maxTime.IsZero() && (state.FillsLastTime == nil || maxTime.After(*state.FillsLastTime)) {
-			cursorTime = &maxTime
-		}
-		clearMsg := ""
-		status := "ready"
-		if err := s.repo.UpdateSyncProgress(ctx, s.venueID, addr,
-			cursorTime, maxTID, status, &clearMsg, -state.RetryCount-10); err != nil {
-			return err
-		}
-		// mark success
-		if _, err := s.repo.pool.Exec(ctx, `
-			UPDATE trader_sync_state
-			SET last_fills_sync_at = $3,
-			    backfill_start_time = COALESCE(backfill_start_time, CASE WHEN $4 THEN $3 ELSE backfill_start_time END),
-			    backfill_completed_at = CASE WHEN $4 THEN $3 ELSE backfill_completed_at END,
-			    needs_reprocess = FALSE
-			WHERE venue_id = $1 AND wallet_address = $2`,
-			s.venueID, addr, now.UTC(), full); err != nil {
-			return err
-		}
-		// still recalc periods? keep existing behavior minimal
-		if err := s.recalcAll(ctx, addr, now, truncated, &now, false); err != nil {
-			return err
-		}
-		// portfolio etc below? skip to return? We'll continue to portfolio/positions? keep.
-		// For simplicity continue
-	} else {
+	// If no new fills and no pending reprocess, skip recompute/projection.
+	if !(len(inserted) == 0 && !state.NeedsReprocess) {
 		// needs reprocess path
 		_ = s.repo.SetNeedsReprocess(ctx, s.venueID, addr, true)
 
@@ -568,38 +535,8 @@ func (s *SyncService) SyncWallet(ctx context.Context, addr string, now time.Time
 				return err
 			}
 		}
-
-		_ = s.repo.SetNeedsReprocess(ctx, s.venueID, addr, false)
-	}
-
-	// cursor update (always)
-	maxTime, maxTID := maxFillCursor(fills)
-	cursorTime := now
-	if !maxTime.IsZero() {
-		cursorTime = maxTime
-	}
-	if state.FillsLastTime != nil && !maxTime.IsZero() && maxTime.Before(*state.FillsLastTime) {
-		// keep old cursor if fetched older? but overlap; use max
-		if state.FillsLastTime.After(cursorTime) {
-			cursorTime = *state.FillsLastTime
-		}
-	}
-	clearMsg := ""
-	status := "ready"
-	if err := s.repo.UpdateSyncProgress(ctx, s.venueID, addr,
-		&cursorTime, maxTID, status, &clearMsg, -state.RetryCount-10); err != nil {
-		return err
-	}
-	// Mark fill-sync success time for staleness accounting.
-	if _, err := s.repo.pool.Exec(ctx, `
-		UPDATE trader_sync_state
-		SET last_fills_sync_at = $3,
-		    backfill_start_time = COALESCE(backfill_start_time, CASE WHEN $4 THEN $3 ELSE backfill_start_time END),
-		    backfill_completed_at = CASE WHEN $4 THEN $3 ELSE backfill_completed_at END,
-		    needs_reprocess = FALSE
-		WHERE venue_id = $1 AND wallet_address = $2`,
-		s.venueID, addr, now.UTC(), full); err != nil {
-		return err
+		// needs_reprocess is cleared by the final state write below; a recalc
+		// failure therefore leaves the wallet pending reprocess.
 	}
 
 	hot := tierFor(lastTrade, true, now, s.opts.ColdAfter) == tierHot
@@ -635,15 +572,34 @@ func (s *SyncService) SyncWallet(ctx context.Context, addr string, now time.Time
 
 	s.dailyPositionSnapshot(ctx, addr, now)
 
+	// Recalc before the final state write: a recalc error fails the pass
+	// without finalizing the cursor/status.
 	if err := s.recalcAll(ctx, addr, now, truncated, &now, false); err != nil {
 		return err
 	}
-	if err := retryDeadlock(ctx, 3, func() error {
-		_, err := s.repo.PurgeBuffer(ctx, s.venueID, addr, now.Add(-s.opts.PurgeRetention))
-		return err
-	}); err != nil {
+
+	// Single final sync-state write: cursor/status + last_fills_sync_at +
+	// backfill timestamps + needs_reprocess=false.
+	maxTime, maxTID := maxFillCursor(fills)
+	cursorTime := now
+	if !maxTime.IsZero() {
+		cursorTime = maxTime
+	}
+	if state.FillsLastTime != nil && !maxTime.IsZero() && maxTime.Before(*state.FillsLastTime) {
+		// keep old cursor if fetched older? but overlap; use max
+		if state.FillsLastTime.After(cursorTime) {
+			cursorTime = *state.FillsLastTime
+		}
+	}
+	clearMsg := ""
+	status := "ready"
+	if err := s.repo.FinalizeSyncProgress(ctx, s.venueID, addr,
+		&cursorTime, maxTID, status, &clearMsg, -state.RetryCount-10, now.UTC(), full); err != nil {
 		return err
 	}
+	// PurgeBuffer is no longer called from the sync hot path (Phase 2 D4);
+	// global retention (storage.RetentionService.CleanupTraderFillBuffer) keeps
+	// the 14d window until Phase 3 partition drops.
 	return nil
 }
 
@@ -685,6 +641,7 @@ func (s *SyncService) syncEquity(ctx context.Context, addr string, now time.Time
 	for _, p := range windows["perpDay"] {
 		perpByTime[p.Time.UnixMilli()] = p.Value
 	}
+	intraday := make([]EquityIntradayPoint, 0, len(windows["day"]))
 	for _, p := range windows["day"] {
 		v := p.Value
 		var pv *float64
@@ -692,8 +649,14 @@ func (s *SyncService) syncEquity(ctx context.Context, addr string, now time.Time
 			val := x
 			pv = &val
 		}
+		intraday = append(intraday, EquityIntradayPoint{
+			VenueID: s.venueID, WalletAddress: addr,
+			SampledAt: p.Time.UTC(), AccountValue: &v, AccountValuePerp: pv,
+		})
+	}
+	if len(intraday) > 0 {
 		if err := retryDeadlock(ctx, 3, func() error {
-			return s.repo.UpsertEquityIntraday(ctx, s.venueID, addr, p.Time, &v, pv)
+			return s.repo.UpsertEquityIntradayBatch(ctx, s.venueID, addr, intraday)
 		}); err != nil {
 			s.logf("sync %s: intraday upsert failed: %v", addr, err)
 		}
@@ -701,6 +664,7 @@ func (s *SyncService) syncEquity(ctx context.Context, addr string, now time.Time
 	cutoff := now.Add(-s.opts.PurgeRetention)
 	combinedDays := AggregateEquityDaily(points)
 	perpDays := AggregateEquityDaily(perpPoints)
+	daily := make([]EquityDay, 0, len(combinedDays)+len(perpDays))
 	for key, day := range combinedDays {
 		if day.Date.Before(cutoff.Truncate(24*time.Hour)) || day.Date.After(now) {
 			continue
@@ -711,12 +675,7 @@ func (s *SyncService) syncEquity(ctx context.Context, addr string, now time.Time
 			day.PeakEquityPerp = pd.PeakEquity
 			day.DailyReturnPerp = pd.DailyReturn
 		}
-		if err := retryDeadlock(ctx, 3, func() error {
-			return s.repo.UpsertEquityDaily(ctx, s.venueID, addr, day)
-		}); err != nil {
-			s.logf("sync %s: equity upsert failed: %v", addr, err)
-			return
-		}
+		daily = append(daily, day)
 	}
 	// Perp-only days not present in the combined series.
 	for key, pd := range perpDays {
@@ -726,17 +685,19 @@ func (s *SyncService) syncEquity(ctx context.Context, addr string, now time.Time
 		if pd.Date.Before(cutoff.Truncate(24*time.Hour)) || pd.Date.After(now) {
 			continue
 		}
-		day := EquityDay{
+		daily = append(daily, EquityDay{
 			Date:            pd.Date,
 			StartEquityPerp: pd.StartEquity,
 			EndEquityPerp:   pd.EndEquity,
 			PeakEquityPerp:  pd.PeakEquity,
 			DailyReturnPerp: pd.DailyReturn,
-		}
+		})
+	}
+	if len(daily) > 0 {
 		if err := retryDeadlock(ctx, 3, func() error {
-			return s.repo.UpsertEquityDaily(ctx, s.venueID, addr, day)
+			return s.repo.UpsertEquityDailyBatch(ctx, s.venueID, addr, daily)
 		}); err != nil {
-			s.logf("sync %s: perp equity upsert failed: %v", addr, err)
+			s.logf("sync %s: equity upsert failed: %v", addr, err)
 			return
 		}
 	}
@@ -847,9 +808,18 @@ func (s *SyncService) recalcAll(ctx context.Context, addr string, now time.Time,
 		asOf = *lastSuccess
 	}
 	var errs []error
+	metrics := make([]*PeriodMetrics, 0, 4)
 	for _, period := range []string{Period1D, Period7D, Period30D, PeriodALL} {
-		if err := s.recalcPeriod(ctx, addr, period, now, partial, status, asOf); err != nil {
+		m, err := s.computePeriodMetrics(ctx, addr, period, now, partial, status, asOf)
+		if err != nil {
 			log.Printf("recalcPeriod %s failed for %s: %v", period, addr, err)
+			errs = append(errs, err)
+			continue
+		}
+		metrics = append(metrics, m)
+	}
+	if len(metrics) > 0 {
+		if err := s.repo.UpsertPeriodMetricsBatch(ctx, metrics); err != nil {
 			errs = append(errs, err)
 		}
 	}
@@ -857,10 +827,18 @@ func (s *SyncService) recalcAll(ctx context.Context, addr string, now time.Time,
 }
 
 func (s *SyncService) recalcPeriod(ctx context.Context, addr, period string, now time.Time, partial bool, status DataStatus, asOf time.Time) error {
+	m, err := s.computePeriodMetrics(ctx, addr, period, now, partial, status, asOf)
+	if err != nil {
+		return err
+	}
+	return s.repo.UpsertPeriodMetrics(ctx, m)
+}
+
+func (s *SyncService) computePeriodMetrics(ctx context.Context, addr, period string, now time.Time, partial bool, status DataStatus, asOf time.Time) (*PeriodMetrics, error) {
 	from := now.Add(-periodLookbacks[period])
 	days, err := s.repo.ListDailyStats(ctx, s.venueID, addr, from, now)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	m := &PeriodMetrics{
 		VenueID: s.venueID, WalletAddress: addr, Period: period,
@@ -869,7 +847,7 @@ func (s *SyncService) recalcPeriod(ctx context.Context, addr, period string, now
 		CalculationVersion: CurrentCalculationVersion,
 	}
 	if len(days) == 0 {
-		return s.repo.UpsertPeriodMetrics(ctx, m)
+		return m, nil
 	}
 	var trades, wins, losses int64
 	var pnl, volume, gp, gl, holdSum float64
@@ -925,7 +903,7 @@ func (s *SyncService) recalcPeriod(ctx context.Context, addr, period string, now
 	if curve, err := s.repo.ListEquityDaily(ctx, s.venueID, addr, from, now); err == nil {
 		m.MaxDrawdownPct = MaxDrawdownPct(curve)
 	}
-	return s.repo.UpsertPeriodMetrics(ctx, m)
+	return m, nil
 }
 
 // resolveROI applies the passthrough rule (spec v1.1 D4): fresh leaderboard
@@ -1330,104 +1308,73 @@ func (s *SyncService) recomputeAffectedIncremental(ctx context.Context, addr str
 
 	var newClosed []CompletedTrade
 	for market := range markets {
+		marketFills := byMarket[market]
 		st, err := s.repo.GetWalletCycleState(ctx, s.venueID, addr, market)
 		if err != nil {
 			return err
 		}
-		var stateMap map[string]*CycleState
-		if st != nil {
-			oc := &OpenCycle{}
-			if st.HasOpen {
-				oc = &OpenCycle{
-					Market: market, Long: st.OpenLong, Open: st.OpenTime,
-					Volume: st.Volume, PnL: st.PnL, Fees: st.Fees, Fills: st.Fills,
-					OpenQty: st.OpenQty, OpenNotional: st.OpenNotional,
-					CloseQty: st.CloseQty, CloseNotional: st.CloseNotional,
-				}
-			}
-			stateMap = map[string]*CycleState{
-				market: {Market: market, Pos: st.NetPosition, Open: oc},
-			}
-			if !st.HasOpen {
-				stateMap[market].Open = nil
-			}
-		} else {
-			// init from buffer if fills exist
-			fills, err := s.repo.LoadBufferFillsByMarket(ctx, s.venueID, addr, market)
-			if err != nil {
-				return err
-			}
-			if len(fills) > 0 {
-				_, next := ApplyTradeFills(nil, fills)
-				// persist
-				if cs, ok := next[market]; ok {
-					if err := s.persistCycleState(ctx, s.venueID, addr, market, cs, nil); err != nil {
-						return err
-					}
-				}
-				stateMap = next
-			} else {
-				stateMap = map[string]*CycleState{}
-			}
-		}
-		// if fill <= cursor rebuild market
-		late := false
-		if st != nil && st.LastFilledAt != nil {
-			for _, f := range byMarket[market] {
+		// Missing state or a fill at/before the persisted cursor: rebuild the
+		// whole market from its buffered fills (parity with the full path).
+		needRebuild := st == nil
+		if !needRebuild && st.LastFilledAt != nil {
+			for _, f := range marketFills {
 				if !f.FilledAt.After(*st.LastFilledAt) {
-					late = true
+					needRebuild = true
+					break
 				}
 			}
 		}
-		if late {
-			// rebuild market cycle/trades
-			if err := s.repo.DeleteTradesForMarket(ctx, s.venueID, addr, market); err != nil {
-				return err
-			}
+		if needRebuild {
 			fills, err := s.repo.LoadBufferFillsByMarket(ctx, s.venueID, addr, market)
 			if err != nil {
 				return err
+			}
+			if len(fills) == 0 {
+				// Direct call without staged buffer data: nothing to rebuild.
+				continue
+			}
+			if st != nil {
+				if err := s.repo.DeleteTradesForMarket(ctx, s.venueID, addr, market); err != nil {
+					return err
+				}
 			}
 			closed, next := ApplyTradeFills(nil, fills)
 			newClosed = append(newClosed, closed...)
 			if cs, ok := next[market]; ok {
-				if err := s.persistCycleState(ctx, s.venueID, addr, market, cs, nil); err != nil {
+				if err := s.persistCycleState(ctx, s.venueID, addr, market, cs, fills); err != nil {
 					return err
 				}
-			} else {
+			} else if st != nil {
 				if err := s.repo.DeleteWalletCycleState(ctx, s.venueID, addr, market); err != nil {
-					// ignore if method missing
+					// ignore if state already absent
 				}
 			}
 			continue
 		}
-		// no state and fills exist handled by init; if no state and no st, apply from empty over market fills?
-		if st == nil {
-			fills, err := s.repo.LoadBufferFillsByMarket(ctx, s.venueID, addr, market)
-			if err != nil {
-				return err
-			}
-			if len(fills) > 0 {
-				closed0, next := ApplyTradeFills(nil, fills)
-				newClosed = append(newClosed, closed0...)
-				if cs, ok := next[market]; ok {
-					if err := s.persistCycleState(ctx, s.venueID, addr, market, cs, nil); err != nil {
-						return err
-					}
-				}
-				continue
+		// Incremental apply from persisted state.
+		oc := &OpenCycle{}
+		if st.HasOpen {
+			oc = &OpenCycle{
+				Market: market, Long: st.OpenLong, Open: st.OpenTime,
+				Volume: st.Volume, PnL: st.PnL, Fees: st.Fees, Fills: st.Fills,
+				OpenQty: st.OpenQty, OpenNotional: st.OpenNotional,
+				CloseQty: st.CloseQty, CloseNotional: st.CloseNotional,
 			}
 		}
-		closed2, next := ApplyTradeFills(stateMap, byMarket[market])
+		stateMap := map[string]*CycleState{
+			market: {Market: market, Pos: st.NetPosition, Open: oc},
+		}
+		if !st.HasOpen {
+			stateMap[market].Open = nil
+		}
+		closed2, next := ApplyTradeFills(stateMap, marketFills)
 		newClosed = append(newClosed, closed2...)
 		if cs, ok := next[market]; ok {
-			if err := s.persistCycleState(ctx, s.venueID, addr, market, cs, nil); err != nil {
+			if err := s.persistCycleState(ctx, s.venueID, addr, market, cs, marketFills); err != nil {
 				return err
 			}
-		}
-		// update last filled cursor on state
-		if cs, ok := next[market]; ok {
-			_ = cs
+		} else if err := s.repo.DeleteWalletCycleState(ctx, s.venueID, addr, market); err != nil {
+			return err
 		}
 	}
 

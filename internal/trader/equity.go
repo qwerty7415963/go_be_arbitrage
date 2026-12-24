@@ -169,6 +169,128 @@ func (r *Repository) UpsertEquityIntraday(ctx context.Context, venueID uuid.UUID
 	return err
 }
 
+// UpsertEquityIntradayBatch upserts intraday samples in chunks of 500 (one
+// statement per chunk). Duplicate timestamps keep the last input sample.
+func (r *Repository) UpsertEquityIntradayBatch(ctx context.Context, venueID uuid.UUID, addr string, samples []EquityIntradayPoint) error {
+	if len(samples) == 0 {
+		return nil
+	}
+	normAddr := strings.ToLower(strings.TrimSpace(addr))
+	type key struct{ at time.Time }
+	lastIdx := make(map[key]int, len(samples))
+	for i, p := range samples {
+		lastIdx[key{p.SampledAt.UTC().Truncate(time.Microsecond)}] = i
+	}
+	unique := make([]EquityIntradayPoint, 0, len(lastIdx))
+	for i, p := range samples {
+		if lastIdx[key{p.SampledAt.UTC().Truncate(time.Microsecond)}] == i {
+			unique = append(unique, p)
+		}
+	}
+	for start := 0; start < len(unique); start += batchChunkSize {
+		end := start + batchChunkSize
+		if end > len(unique) {
+			end = len(unique)
+		}
+		chunk := unique[start:end]
+		n := len(chunk)
+		times := make([]time.Time, n)
+		vals := make([]*float64, n)
+		perpVals := make([]*float64, n)
+		for i, p := range chunk {
+			times[i] = p.SampledAt.UTC().Truncate(time.Microsecond)
+			vals[i] = p.AccountValue
+			perpVals[i] = p.AccountValuePerp
+		}
+		if _, err := r.pool.Exec(ctx, `
+			INSERT INTO trader_equity_intraday
+				(venue_id, wallet_address, sampled_at, account_value, account_value_perp)
+			SELECT $1, $2, t.sampled_at, t.account_value::numeric, t.account_value_perp::numeric
+			FROM UNNEST($3::timestamptz[], $4::float8[], $5::float8[])
+				AS t(sampled_at, account_value, account_value_perp)
+			ON CONFLICT (venue_id, wallet_address, sampled_at) DO UPDATE SET
+				account_value = EXCLUDED.account_value,
+				account_value_perp = EXCLUDED.account_value_perp`,
+			venueID, normAddr, times, vals, perpVals); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// UpsertEquityDailyBatch upserts daily equity rows in chunks of 500 (one
+// statement per chunk). Duplicate dates keep the last input row.
+func (r *Repository) UpsertEquityDailyBatch(ctx context.Context, venueID uuid.UUID, addr string, days []EquityDay) error {
+	if len(days) == 0 {
+		return nil
+	}
+	type key struct{ date string }
+	lastIdx := make(map[key]int, len(days))
+	for i, d := range days {
+		lastIdx[key{d.Date.UTC().Truncate(24 * time.Hour).Format("2006-01-02")}] = i
+	}
+	unique := make([]EquityDay, 0, len(lastIdx))
+	for i, d := range days {
+		if lastIdx[key{d.Date.UTC().Truncate(24 * time.Hour).Format("2006-01-02")}] == i {
+			unique = append(unique, d)
+		}
+	}
+	for start := 0; start < len(unique); start += batchChunkSize {
+		end := start + batchChunkSize
+		if end > len(unique) {
+			end = len(unique)
+		}
+		chunk := unique[start:end]
+		n := len(chunk)
+		dates := make([]string, n)
+		starts := make([]*float64, n)
+		ends := make([]*float64, n)
+		peaks := make([]*float64, n)
+		returns := make([]*float64, n)
+		perpStarts := make([]*float64, n)
+		perpEnds := make([]*float64, n)
+		perpPeaks := make([]*float64, n)
+		perpReturns := make([]*float64, n)
+		for i, d := range chunk {
+			dates[i] = d.Date.UTC().Truncate(24 * time.Hour).Format("2006-01-02")
+			starts[i] = d.StartEquity
+			ends[i] = d.EndEquity
+			peaks[i] = d.PeakEquity
+			returns[i] = d.DailyReturn
+			perpStarts[i] = d.StartEquityPerp
+			perpEnds[i] = d.EndEquityPerp
+			perpPeaks[i] = d.PeakEquityPerp
+			perpReturns[i] = d.DailyReturnPerp
+		}
+		if _, err := r.pool.Exec(ctx, `
+			INSERT INTO trader_equity_daily
+				(venue_id, wallet_address, stat_date, start_equity, end_equity,
+				 peak_equity, net_cash_flow, daily_return,
+				 start_equity_perp, end_equity_perp, peak_equity_perp, daily_return_perp)
+			SELECT $1, $2, t.stat_date::date, t.start_equity::numeric, t.end_equity::numeric,
+			       t.peak_equity::numeric, NULL, t.daily_return::numeric,
+			       t.start_equity_perp::numeric, t.end_equity_perp::numeric,
+			       t.peak_equity_perp::numeric, t.daily_return_perp::numeric
+			FROM UNNEST($3::text[], $4::float8[], $5::float8[], $6::float8[], $7::float8[],
+			            $8::float8[], $9::float8[], $10::float8[], $11::float8[])
+				AS t(stat_date, start_equity, end_equity, peak_equity, daily_return,
+				     start_equity_perp, end_equity_perp, peak_equity_perp, daily_return_perp)
+			ON CONFLICT (venue_id, wallet_address, stat_date) DO UPDATE SET
+				start_equity = EXCLUDED.start_equity, end_equity = EXCLUDED.end_equity,
+				peak_equity = EXCLUDED.peak_equity, daily_return = EXCLUDED.daily_return,
+				start_equity_perp = EXCLUDED.start_equity_perp,
+				end_equity_perp = EXCLUDED.end_equity_perp,
+				peak_equity_perp = EXCLUDED.peak_equity_perp,
+				daily_return_perp = EXCLUDED.daily_return_perp,
+				updated_at = NOW()`,
+			venueID, addr, dates, starts, ends, peaks, returns,
+			perpStarts, perpEnds, perpPeaks, perpReturns); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // ListEquityIntraday returns stored intraday samples for the given wallets in
 // [from, to], oldest-first.
 func (r *Repository) ListEquityIntraday(ctx context.Context, venueID uuid.UUID, addrs []string, from, to time.Time) ([]EquityIntradayPoint, error) {

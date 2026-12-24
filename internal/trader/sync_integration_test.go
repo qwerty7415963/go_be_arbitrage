@@ -57,8 +57,9 @@ func dayFills(now time.Time) []Fill {
 	}
 }
 
-// RET-I-01: buffer older than retention is purged per sync; recent kept.
-func TestSync_BufferPurge(t *testing.T) {
+// RET-I-01 / Phase 2 D4: SyncWallet no longer purges the fill buffer per
+// wallet; old fills remain until global retention or an explicit PurgeBuffer.
+func TestSync_BufferRetainedAndExplicitPurge(t *testing.T) {
 	now := time.Now().UTC()
 	repo, svc, addr := syncFixture(t, &fakeFills{})
 	ctx := context.Background()
@@ -78,8 +79,22 @@ func TestSync_BufferPurge(t *testing.T) {
 	if err != nil {
 		t.Fatalf("load: %v", err)
 	}
+	if len(kept) != 2 {
+		t.Errorf("sync must not purge fill buffer: got %d fills: %+v", len(kept), kept)
+	}
+	deleted, err := repo.PurgeBuffer(ctx, venueID, addr, now.Add(-svc.opts.PurgeRetention))
+	if err != nil {
+		t.Fatalf("purge: %v", err)
+	}
+	if deleted != 1 {
+		t.Errorf("explicit purge deleted=%d, want 1", deleted)
+	}
+	kept, err = repo.LoadBufferFills(ctx, venueID, addr, now.Add(-400*24*time.Hour), now.Add(time.Hour))
+	if err != nil {
+		t.Fatalf("load 2: %v", err)
+	}
 	if len(kept) != 1 || kept[0].Tid != 2 {
-		t.Errorf("only the recent fill must survive: %+v", kept)
+		t.Errorf("only the recent fill must survive explicit purge: %+v", kept)
 	}
 }
 
