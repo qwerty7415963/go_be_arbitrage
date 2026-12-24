@@ -2425,3 +2425,200 @@ insufficient margin ? SKIPPED; reset restores balance.
 | MM-H-04 | PATCH `/v1/admin/settings` maintenance message 501 runes | 400 validation envelope with code `COMMON-902`; message not persisted |
 | MM-H-05 | GET `/v1/public/features` maintenance defaults (no rows, no auth) | 200 `{copy_trade_enabled:false, maintenance_mode:false, maintenance_message:""}` (both always present) |
 | MM-H-06 | GET `/v1/public/features` maintenance set | 200 `{maintenance_mode:true, maintenance_message:"Scheduled upgrade"}` |
+
+## 22. HTTP performance suite (k6) — Watchlist / Trader Scanner / Overview
+
+Runbook: `perf/README.md`. Targets an isolated test/perf database and a
+deterministic Hyperliquid mock; production defaults are unchanged.
+
+Server flags covered by unit tests (`cmd/server/main_test.go`,
+`internal/config/hl_base_url_test.go`, `internal/hyperliquid/stats_base_url_test.go`):
+
+| Case | Function | Scenario | Expected |
+|------|----------|----------|----------|
+| PERF-FLAG-01 | parseServerOptions | no flags | HL base empty (mainnet), live pacer 200ms |
+| PERF-FLAG-02 | parseServerOptions | `-hl-base-url` set/with slash | normalized URL; stats + info clients use it |
+| PERF-FLAG-03 | parseServerOptions | invalid URL / pacer 0s / 11s / unknown flag | error, server refuses to start |
+| PERF-FLAG-04 | `-hl-live-pacer` | default / 1ms | 200ms default; override applied to LiveClient |
+| PERF-FLAG-05 | hyperliquid.WithStatsBaseURL | leaderboard fetch | requests hit override `/Mainnet/leaderboard`, default untouched |
+| PERF-MOCK-01 | perf/hlmock contract | real `hyperliquid.Client` calls | every `/info` type decodes; 40 fills newest-first, 1D window 4 fills, 30D window 40, 8 portfolio windows, empty leaderboard/meta |
+
+k6 cases (`perf/k6`, mock + seeded perf backend with `-hl-base-url` and
+`-hl-live-pacer 1ms`):
+
+| Case | Script | Scenario | Expected |
+|------|--------|----------|----------|
+| PERF-HTTP-01 | `smoke.js` | 1 pass over every endpoint (reads, detail tabs, aliases, mutations) | 100% checks, 0 failed requests |
+| PERF-HTTP-02 | `all.js` / `scenarios/watchlist-read.js` | groups list/overview/compare, group detail bundle, secondary bundle, follows | p95/p99 within thresholds; checks > 99% |
+| PERF-HTTP-03 | `scenarios/follows-read.js` | follows list/keys/overview/status | p95/p99 within thresholds |
+| PERF-HTTP-04 | `scenarios/scanner-read.js` | search sorts/filters/page/cursor, synced wallet detail + performance, market detail/wallets/trades | p95/p99 within thresholds; cursor page uses sealed query |
+| PERF-HTTP-05 | `scenarios/overview-read.js` | overview + series; pnl/account bucket detail+wallets+markets with period/range variants | p95/p99 within thresholds |
+| PERF-HTTP-06 | `scenarios/wallet-live.js` | positions/activity/balances/fills/orders/transfers/performance/detail live via mock HL; immediate cache-hit repeats | cold mock + warm cache thresholds pass; zero 5xx |
+| PERF-HTTP-07 | `scenarios/watchlist-writes.js` | disposable group CRUD/favorite/duplicate/members, alerts CRUD/read-all/aliases, follow/unfollow/preferences | checks pass; groups/duplicates deleted, spare wallets unfollowed |
+| PERF-HTTP-08 | seed `-clean` | run after seed + smoke + writes | perf venue/user/groups/follows/registry rows removed, no other DB rows touched |
+| PERF-HTTP-09 | baseline run | default dataset (100k wallets / 30k overview cohort) | results recorded in `docs/PERFORMANCE.md` |
+
+## Performance Phase 1 (`perf-phase1`, contract v1.0)
+
+Canonical: `plans/perf-phase1/contract.md`. Scope: overview series cache/snapshot/SWR, follows
+list batched group names (no N+1), compare bounded parallel per-group work, and k6 threshold updates.
+
+### Unit
+
+| Case ID | Target | Input | Expected |
+|---------|--------|-------|----------|
+| PERF-P1-U-01 | `TestOverviewSeries_FreshCacheHitClonesAndNormalizes` | fresh memory entry, mixed-case venue, caller mutates returned slices | metadata normalized (`venue`, `30D`, `realized_pnl`, `30`); returned slices independent of cache |
+| PERF-P1-U-02 | `TestCloneOverviewSeries_EmptySlicesNonNil` | empty `OverviewSeries` | cloned `pnl_series` and `account_series` are non-nil `[]` |
+| PERF-P1-U-03 | `TestRunCompareGroupWork_BoundedConcurrencyAndOrder` | 10 group ids with blocking work | at most 4 groups in flight; groups/series returned in request order |
+| PERF-P1-U-04 | `TestRunCompareGroupWork_DeterministicErrorPrecedence` | errors at request indices 1 and 4, index 4 fails later | returns index-1 error; all work finishes; no partial results |
+| PERF-P1-U-05 | `TestRepo_Compare_Validation` | 1 group / 11 groups | `COMPARE_TOO_FEW` / `COMPARE_TOO_MANY` before DB access |
+| PERF-P1-U-06 | `TestGroupNamesKey_NormalizesAddress` / `TestSortGroupNames_Ascending` | mixed-case padded address; unsorted group names | same key; group names sorted ascending |
+
+### Integration (`//go:build integration`)
+
+| Case ID | Target | Scenario | Expected |
+|---------|--------|----------|----------|
+| PERF-P1-I-01 | `TestRepo_OverviewSeriesSnapshot_RoundTrip` | absent lookup, upsert, overwrite | absent returns `(nil,nil)`; upsert/get/overwrite match `computed_at` + JSON payload |
+| PERF-P1-I-02 | `TestOverviewSeries_SnapshotFreshHitAndFallback` | live compute then source rows removed; snapshot removed; corrupt fresh snapshot; missing snapshot | fresh snapshot (<45m) serves old data and populates memory; corrupt/missing falls back to live compute and rewrites snapshot |
+| PERF-P1-I-03 | `TestOverviewSeries_StaleSnapshotFallsBackToLive` | snapshot `computed_at` >45m old + seeded live data | stale snapshot ignored; live series returned and snapshot refreshed |
+| PERF-P1-I-04 | `TestOverviewSeries_ExpiredServesStaleAndRefreshesOnce` | expired memory entry + 5 concurrent callers | all callers get stale immediately; one async compute and one snapshot upsert (singleflight) |
+| PERF-P1-I-05 | `TestOverviewSeries_SnapshotUpsertFailureDoesNotFailResponse` | snapshot upsert query canceled mid-request | series response still succeeds; snapshot absent |
+| PERF-P1-I-06 | `TestOverviewSeries_LiveComputeErrorPreservedAndUnknownVenue` | live aggregate error with no entry; unknown venue | error returned; unknown venue -> `INVALID_FILTER` (`400`) |
+| PERF-P1-I-07 | `TestService_RefreshOverviewSnapshots_WarmsOverviewAndSeries` | refresh seeded venue | overview + series snapshots upserted; both memory caches populated |
+| PERF-P1-I-08 | `TestService_WarmOverviewCache_WarmsBoth` | `WarmOverviewCache` on default venue | overview + series snapshots and memory caches warmed |
+| PERF-P1-I-09 | `TestMigrate_000069_OverviewSeriesSnapshotsUpDownUp` | dedicated test DB: `up` -> `down 1` -> `up` | table exists, removed, recreated |
+| PERF-P1-I-10 | `TestRepo_List_FollowsBatchGroupNames` | 4 follows, 3 groups, overlap, no-group row, filters/search/sort/dir/page | `in_groups` sorted names for all rows, no-group `[]`, filters/search/page/total unchanged; exactly 1 batch group-name query and no per-follow query |
+| PERF-P1-I-11 | `TestRepo_Compare_ParallelRequestOrderAndOverlap` | 4 groups requested out of order, concurrent calls, foreign/missing groups | groups/series follow request order, same member counts/stats/overlap/warnings, concurrent `-race` clean, `GROUP-003`/404 unchanged |
+| PERF-P1-I-12 | `TestOverviewSeries_SnapshotHitReturnsIndependentClone` | fresh DB snapshot hit, mutate returned `PnlSeries`/`AccountSeries`, snapshot+source rows deleted, repeated memory hits | cached/returned rows unchanged vs live baseline; returned slice backing storage independent of cache |
+
+### Performance (k6, QA/orchestrator)
+
+| Case ID | Target | Scenario | Expected |
+|---------|--------|----------|----------|
+| PERF-P1-P-01 | `perf/k6/lib/thresholds.js`, `perf/README.md` | threshold table review | `overview_series` 500/1000, `follows_list` 300/600, `group_compare` 1000/2000; all other limits unchanged |
+| PERF-P1-P-02 | `smoke.js` / `all.js` on seeded perf DB | QA full run | 100% checks, 0 failed requests, all thresholds pass; baseline recorded in `docs/PERFORMANCE.md` |
+
+## Performance Phase 2 (`perf-phase2`, contract v1.0)
+
+Canonical: `plans/perf-phase2/contract.md`. Scope: group-list cash-flow decoupling —
+migration 000070 (`trader_wallet_daily_cashflow` + `trader_wallet_cashflow_state`),
+DB-only batch read in `Repository.List` (180-day lookback, 1h freshness, zero-transfer valid
+state, `period=ALL` partial/null and no enqueue), bounded background cash-flow worker
+(paginated 180-day fetch, 4 concurrency, 100-page cap, transactional replace, error backoff,
+15m repair sweep max 200, 24h orphan cleanup), add-member trigger, and k6 threshold update.
+No route/DTO/handler/swagger changes.
+
+### Unit
+
+| Case ID | Target | Input | Expected |
+|---------|--------|-------|----------|
+| PERF-P2-U-01 | `TestAggregateCashflows_FormulaAndUTCBucketing` | deposit/withdraw/internalTransfer, nil `IsDeposit` + withdraw, `UsdcValue` vs `Amount`, both missing, non-UTC timestamps, nil rows | signed cash flows summed per UTC day; `UsdcValue` preferred; withdraw negative; missing amount 0; empty map for nil rows |
+| PERF-P2-U-02 | `TestCashflowStateValid_FreshnessAndLookback` | ready + exactly 1h old, >1h stale, future timestamp, error status, nil state, nil `last_success_at`, insufficient lookback, requiredDays 0 | boundary 1h valid; stale/error/missing/nil/insufficient/0 invalid; future timestamp fresh |
+| PERF-P2-U-03 | `TestRequiredLookbackDays` | `1D/7D/30D/90D/ALL/bad` | 1/7/30/90; `ALL` and unknown -> 0 (never valid, no read/enqueue) |
+| PERF-P2-U-04 | `TestNormalizeWalletKeyAndTruncateError` | padded mixed-case address; long/nil errors | lower/trimmed key; error truncated to `maxCashflowErrorLen`; nil error empty |
+| PERF-P2-U-05 | `TestCashflowBackoff` | attempts 0,1,2,3,4,99 | 1m,1m,5m,15m,1h,1h (bounded exponential) |
+| PERF-P2-U-06 | `TestFetchAllTransferPages_Pagination` / `TestFetchAllTransferPages_EdgeErrors` | 3-page cursor walk; nil fetcher/page; has_more without cursor; fetch error; canceled ctx | follows `NextCursor` with days=180/limit=500; edge errors and context cancellation propagated |
+| PERF-P2-U-07 | `TestFetchAllTransferPages_PageCapFailsWithoutPartial` | endless `HasMore`/`NextCursor` pages | stops after 100 pages (50k rows), returns error and no partial rows |
+| PERF-P2-U-08 | `TestCashflowWorker_QueueCoalesceNonBlockingDrop` / `TestCashflowWorker_StartStopsOnContextCancel` | bounded queue capacity 1; duplicate/in-flight key; full queue; stale-read counter; Start+cancel | duplicate coalesces, full drop counted, enqueue non-blocking, counters queued/dropped/stale; Start stops on ctx cancel |
+
+### Integration (`//go:build integration`)
+
+| Case ID | Target | Scenario | Expected |
+|---------|--------|----------|----------|
+| PERF-P2-I-01 | `TestMigrate_000070_WalletCashflowUpDownUp` | dedicated DB `up` -> `down 1` -> `up` | both tables exist, dropped, recreated |
+| PERF-P2-I-02 | `TestRepo_List_CashflowDBOnlyBatchQueriesAndZeroRows` | ready member with daily rows; 7 members / zero daily rows | exactly 2 batch cash-flow queries regardless of member count; zero live fetcher calls; valid zero-row state partial=false + ROI non-null; no enqueue |
+| PERF-P2-I-03 | `TestRepo_List_CashflowMatchesLegacyFixture` | seeded state+daily rows vs legacy `walletCashFlows` fixture | identical TWR/ROI |
+| PERF-P2-I-04 | `TestRepo_List_CashflowInvalidStatesAndALL` | stale, error, insufficient lookback, missing state; `period=ALL` | invalid -> partial=true, ROI=null, state batch read (no daily query when no valid key) + 1 enqueue/stale read; ALL -> partial/ROI null, 0 queries/enqueues/stale reads |
+| PERF-P2-I-05 | `TestRepo_AddMembers_TriggersEnqueueOnce` | successful add then idempotent re-add | add enqueues once; skip does not enqueue |
+| PERF-P2-I-06 | `TestRepo_Worker_PaginationPersistAndListRoundTrip` | 2-page fake fetch; old >180d row seeded | transactional replace aggregates daily flow, deletes older rows, ready state 180d/attempts 0; subsequent List returns ROI; refreshed counter 1 |
+| PERF-P2-I-07 | `TestRepo_Worker_FailureBackoffPreservesLastSuccessAndSkipsNotDue` | fetch error twice, next_retry_at future/past | error state increments attempts, sets 1m then 5m backoff, keeps last_success/lookback/daily rows; not-due job returns nil without fetch; failed counter 2 |
+| PERF-P2-I-08 | `TestRepo_Worker_PageCapFailsWithoutPartialRows` | endless pagination | job fails, no daily rows persisted, error state attempts 1 |
+| PERF-P2-I-09 | `TestRepo_Worker_RepairSweepSelection` / `TestRepo_Worker_RepairSweepLimit200` | fresh/ready, stale/ready, error due, error not due, missing state, non-member; 205 missing members | selects only missing/error-due/stale member keys, excludes fresh/not-due/non-member, capped at 200 |
+| PERF-P2-I-10 | `TestRepo_Worker_CleanupOrphans` | current member, removed member, orphan wallet with state+daily rows | current rows retained; orphan/removed rows deleted |
+
+### Performance (k6, QA/orchestrator)
+
+| Case ID | Target | Scenario | Expected |
+|---------|--------|----------|----------|
+| PERF-P2-P-01 | `perf/k6/lib/thresholds.js`, `perf/README.md` | threshold table review | `watchlist_list` 500/1000; all other limits unchanged; README table updated |
+| PERF-P2-P-02 | `smoke.js` / `all.js` on seeded perf DB (list with missing/stale states) | QA full run | smoke 100% checks/0 failed; all.js 100% checks/0 failed and all thresholds pass; latency remains DB-only with async worker refresh |
+
+## Performance Phase 3 (`perf-phase3`, contract v1.0)
+
+Canonical: `plans/perf-phase3/contract.md`. Scope: group summary read model —
+migration 000071 (`trader_group_summaries` + `idx_group_summaries_computed_at` +
+equity covering index `idx_equity_wallet_date_perp`), DB-only fast path in
+`Repository.List` (15m freshness, live fallback + non-blocking enqueue),
+bounded deduplicating summary projector/worker (10m 30D sweep max 100 groups,
+concurrency 2, invalidation on member add/remove, no HL calls), cold overview
+series consolidation to one materialized SQL pass, bucket startup projector
+warm-up for active venues, and k6 threshold/cold script updates. No route/DTO/
+handler/swagger/FE changes.
+
+### Unit
+
+| Case ID | Target | Input | Expected |
+|---------|--------|-------|----------|
+| PERF-P3-U-01 | `TestSummaryUsable_FreshnessBoundary` | computed_at exactly 15m old, >15m stale, future, zero | exactly 15m usable; older/zero stale; future treated fresh |
+| PERF-P3-U-02 | `TestPeriodWindow_DaysAndBounds` | `1D/7D/30D/90D/ALL` | days 1/7/30/90/400; UTC day-truncated from/to bounds |
+| PERF-P3-U-03 | `TestGroupItemFromSummary_UsesLiveMetadataAndFollows` | summary metrics + live metadata/followed_count | live name/description/favorite/notify/updated_at/followed_count preserved; metric/status/partial/missing fields copied; returned pointers cloned |
+| PERF-P3-U-04 | `TestGroupSummaryWorker_QueueCoalesceNonBlockingDropAndCounters` | queue capacity 1; duplicate (group,period); full queue; nil group; stale reads | duplicate coalesces; full queue drops non-blocking; queued/dropped/stale counters match; nil group rejected |
+| PERF-P3-U-05 | `TestGroupSummaryWorker_StartStopsOnContextCancel` | Start + cancel | worker exits promptly on context cancellation |
+| PERF-P3-U-06 | `TestGroupSummaryWorker_RequiredEnqueueMarksPendingDirty` | same `(group_id, period)` already queued; required invalidation enqueue; clearPending | pending job marked dirty without duplicate queued/dropped; clearPending clears pending+dirty |
+
+### Integration (`//go:build integration`)
+
+| Case ID | Target | Scenario | Expected |
+|---------|--------|----------|----------|
+| PERF-P3-I-01 | `TestMigrate_000071_PerfPhase3UpDownUp` | dedicated DB `up` -> `down 1` -> `up` | summary table + persisted `trader_group_summary_versions` + `idx_group_summaries_computed_at` + `idx_equity_wallet_date_perp` created, dropped, recreated; existing `idx_equity_wallet_date` kept |
+| PERF-P3-I-02 | `TestRepo_List_SummaryParityAllPeriods` | seeded group with equity/positions/cashflow + empty group; `1D/7D/30D/90D/ALL`; sort/status/pagination variants | summary fast path equals live `List` for all metric fields, status, partial, missing_wallets, member_count, metadata, followed_count, ordering, total and pagination |
+| PERF-P3-I-03 | `TestRepo_List_SummaryFreshnessFastPathAndStaleFallback` | fresh synthetic summary (<15m), then aged >15m | fresh uses summary with no stale/enqueue; stale returns live fallback identically and increments stale_reads + queued non-blocking |
+| PERF-P3-I-04 | `TestRepo_SummaryWorker_FailureLeavesOldRowAndCountsFailure` | old summary row + failing worker DB | worker failure counted, existing row/computed_at untouched, List never fails because of projector |
+| PERF-P3-I-05 | `TestRepo_SummaryInvalidation_AddRemoveDeleteAndEnqueue` | successful add, no-op re-add, successful remove, group delete | add/remove delete all period rows and enqueue 30D; no-op add preserves rows/no enqueue; group delete cascades summary rows |
+| PERF-P3-I-06 | `TestRepo_SummaryWorker_SweepBoundedAndSkipsEmpty` | 105 non-empty groups + 5 empty groups; sweepLimit override 500 | sweep selects/enqueues at most 100 groups; empty groups never selected |
+| PERF-P3-I-07 | `TestRepo_AggregateOverviewSeries_SingleQueryAndParity` | seeded wallets with pnl buckets, COALESCE perp equity, null/zero exclusions, 40d-old daily rows, empty venue | pnl+account series consolidated into one parallel filter-aggregate pass plus one concurrent distinct wallet-count pass (verified via recorder; JIT locally off); pnl_series/account_series rows/order/values and series_wallets match legacy queries including reference dataset; empty returns zero rows/count |
+| PERF-P3-I-08 | `TestRepo_AggregateOverviewSeries_EquityPerpIndexUsed` | EXPLAIN consolidated series query with legacy equity index removed in tx | plan uses `idx_equity_wallet_date_perp` |
+| PERF-P3-I-09 | `TestBucketProjector_RefreshActiveWarmsVenue` | active venue with data; cold BucketDetail fallback; then RefreshActive | cold fallback returns correct detail; RefreshActive sets projector ready and warms bucket read model; warm read path returns same bucket |
+| PERF-P3-I-10 | `TestRepo_SummaryRefresh_InFlightInvalidationRejectedAndRetried` | worker paused after loading old memberships/computing; AddMembers commits atomic invalidation while job in-flight; List + release | version-guarded publish rejects stale result, invalidation deletes old row atomically, pending job marked dirty, List serves live 2-member fallback, retry publishes fresh 2-member summary without failed counter |
+| PERF-P3-I-11 | `TestRepo_SummaryRefresh_QueuedInvalidationNotLost` | same `(group_id, period)` job queued (not running); AddMembers invalidates; start worker | pending job marked dirty, version advances once, post-invalidation refresh runs and serves 2-member summary with refreshed counter |
+
+### Performance (k6, QA/orchestrator; local/manual only — no CI workflow changes)
+
+| Case ID | Target | Scenario | Expected |
+|---------|--------|----------|----------|
+| PERF-P3-P-01 | `perf/k6/lib/thresholds.js`, `perf/k6/cold.js`, `perf/README.md` | threshold/script/doc review | `watchlist_list` 300/600; `cold_overview` 1500/3000; `cold_bucket` 2000/4000; all other limits unchanged; cold script has no warm-up/discovery pass; cold procedure documented |
+| PERF-P3-P-02 | `cold.js` after clearing perf venue snapshot/bucket rows + BE restart | coordinator cold run | `cold_overview` p95<1500/p99<3000; `cold_bucket` p95<2000/p99<4000; checks pass, 0 failed requests |
+| PERF-P3-P-03 | `smoke.js` / `all.js` canonical seed (`100k/30k/10x50/500`) | coordinator baseline/acceptance run | smoke 100% checks/0 failed; all.js 100% checks/0 failed and all thresholds pass (`watchlist_list` p95<300, p99<600; `group_compare` p95<1000 no regression; warm overview series/bucket unchanged) |
+
+
+## Phase 3 — pg-write-optimization (Schema, Indexes, Partitions)
+
+### 3A Wallet-event dedup hash index (D5)
+
+| Case ID | Target | Scenario | Expected |
+|---------|--------|----------|----------|
+| PG3A-U-01 | `internal/trader/fills.go` | `upsertWalletEventsChunk` conflict target | uses `ON CONFLICT ((md5(dedup_key)), occurred_at) DO NOTHING` |
+| PG3A-I-01 | migration 000072 | up/down/up | expression unique index exists on parent + children + future partition |
+| PG3A-I-02 | `trader_wallet_event` | duplicate insert batch | no error, duplicate ignored |
+| PG3A-I-03 | `trader_wallet_event` | concurrent duplicate batches | no constraint violation, rows deduped |
+| PG3A-I-04 | collision pre-check SQL | run on parent/children | 0 rows |
+| PG3A-I-05 | migration 000073 | up/down | old unique index dropped / recreated |
+| PG3A-I-06 | rollback flow | revert BE before dropping old index | no conflict-target-without-index state |
+
+### 3B trader_fill_buffer weekly partitions (D8)
+
+| Case ID | Target | Scenario | Expected |
+|---------|--------|----------|----------|
+| PG3B-U-01 | `internal/trader/partitions.go` | `weekStartUTC` Monday boundary | Monday 00:00 UTC |
+| PG3B-U-02 | `internal/trader/partitions.go` | `weekKey` ISO week | `YYYYwWW` |
+| PG3B-I-01 | migration 000074 | up/down | weekly partitions + backfill parity + `_old` retained |
+| PG3B-I-02 | `EnsureTraderPartitions` | fill_buffer weekly mode | current + next week created |
+| PG3B-I-03 | `DropTraderPartitionsOlderThan` | weekly upper bound <= cutoff | partitions dropped, in-window rows kept |
+| PG3B-I-04 | `RunFullCleanup` | fill buffer | no row-level DELETE; partition drop only |
+| PG3B-I-05 | late/backfill insert | week older than cutoff | partition created then removable by next drop |
+
+### 3C Proof-gated index consolidation (D9)
+
+| Case ID | Target | Scenario | Expected |
+|---------|--------|----------|----------|
+| PG3C-D-01 | candidate indexes | pg_stat_statements + EXPLAIN + benchmark | documented; no drops without evidence (deferred pending DB) |

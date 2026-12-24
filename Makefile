@@ -187,3 +187,39 @@ swagger-gen: ## Generate swagger docs
 
 swagger-serve: ## Run app and access /swagger/index.html
 	@go run ./cmd/server
+
+# Performance suite (watchlist / trader scanner / overview)
+# See perf/README.md for the full runbook (perf DB, mock HL, BE flags).
+K6_IMAGE ?= grafana/k6:latest
+PERF_K6_DIR ?= $(CURDIR)/perf/k6
+PERF_BASE_URL ?= http://host.docker.internal:8080
+PERF_WALLETS ?= 100000
+PERF_DURATION ?= 60s
+K6_ENV ?= -e PERF_DURATION=$(PERF_DURATION)
+K6_DOCKER = docker run --rm --add-host=host.docker.internal:host-gateway -v "$(PERF_K6_DIR):/scripts" -e BASE_URL=$(PERF_BASE_URL) -e PERF_WALLETS=$(PERF_WALLETS) $(K6_ENV) $(K6_IMAGE)
+
+.PHONY: perf-seed perf-clean perf-mock perf-smoke perf-load perf-live perf-writes perf-stress
+
+perf-seed: ## Seed the isolated perf database (uses PERF_DB_URL / PERF_* env)
+	@go run ./perf/seed
+
+perf-clean: ## Remove all seeded perf rows from the isolated perf database
+	@go run ./perf/seed -clean
+
+perf-mock: ## Run the deterministic Hyperliquid mock on 127.0.0.1:18081
+	@go run ./perf/hlmock -addr 127.0.0.1:18081
+
+perf-smoke: ## One pass over every endpoint (correctness smoke; no latency gate)
+	$(K6_DOCKER) run --summary-export /scripts/results/smoke.json /scripts/smoke.js
+
+perf-load: ## All DB-backed read flows (add K6_ENV="-e PERF_DURATION=120s -e PERF_SCANNER_RATE=8 ...")
+	$(K6_DOCKER) run --summary-export /scripts/results/all.json /scripts/all.js
+
+perf-live: ## Wallet live-detail tabs through the mock HL client (warm + cold cache)
+	$(K6_DOCKER) run --summary-export /scripts/results/wallet-live.json /scripts/scenarios/wallet-live.js
+
+perf-writes: ## Watchlist mutation lifecycle (group/member/alert/follow CRUD)
+	$(K6_DOCKER) run --summary-export /scripts/results/watchlist-writes.json /scripts/scenarios/watchlist-writes.js
+
+perf-stress: ## Same suite as perf-load with caller-supplied K6_ENV rates/duration
+	$(K6_DOCKER) run --summary-export /scripts/results/stress.json /scripts/all.js

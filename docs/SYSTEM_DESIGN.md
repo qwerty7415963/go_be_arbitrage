@@ -466,8 +466,9 @@ TLS: Let's Encrypt via Traefik. HTTP redirects to HTTPS.
 
 - PostgreSQL 16, internal Docker service `arbitrage-postgres-mpxl0x`.
 - Migration version: **44**.
-- Current tuning: `shared_buffers=128MB`, `work_mem=4MB`, `effective_cache_size=4GB`.
-- No `pg_stat_statements` extension currently installed.
+- Current tuning (Phase 1 `ALTER SYSTEM`, persisted in PGDATA `postgresql.auto.conf`, 2026-12-24): `shared_buffers=2GB`, `effective_cache_size=5GB`, `maintenance_work_mem=512MB`, `effective_io_concurrency=200`, `random_page_cost=1.1`, `wal_compression=zstd`, `max_wal_size=4GB`, `min_wal_size=1GB`, `checkpoint_timeout=15min`, `wal_buffers=16MB`, `bgwriter_lru_maxpages=400`, `bgwriter_delay=100ms`, `autovacuum_naptime=30s`, `autovacuum_vacuum_scale_factor=0.05`, `autovacuum_vacuum_cost_limit=1500`, `idle_in_transaction_session_timeout=60s`; unchanged: `work_mem=4MB`, `synchronous_commit=on`.
+- `pg_stat_statements` 1.10 installed and preloaded (`shared_preload_libraries='pg_stat_statements'`). Temporary profiling logging: `track_io_timing=on`, `log_min_duration_statement=500ms`, `log_checkpoints=on`, `log_lock_waits=on`.
+- Ops artifacts: apply `scripts/pg_write_opt_phase1_tuning.sql`, then restart via the Swarm/Dokploy service (e.g. `docker service update --force arbitrage-postgres-mpxl0x`) — **never `docker restart` a Swarm task container** (it spawns a replacement task while the old container restarts → two postmasters on one PGDATA; incident recorded in `plans/pg-write-optimization/checkpoints.md`). Verify one running task/postmaster after restart. Sample with `scripts/pg_write_opt_sampler.sql`; evidence under `plans/pg-write-optimization/evidence/phase1/`. Rollback: `ALTER SYSTEM RESET <param>` (or `ALTER SYSTEM RESET ALL`) + restart via service; relax temporary logging at Phase 4.
 
 ---
 
@@ -546,7 +547,7 @@ Still open:
 4. Complete cycle-state backfill and verify event/trade/daily parity.
 5. Re-enable bucket projector after optimizing/rebuilding with the new account-value query.
 6. Partition `trader_wallet_event` / `trader_trades` by month; use detach/drop for retention.
-7. Add DB `pg_stat_statements` and tune `shared_buffers`/autovacuum.
+7. Use `pg_stat_statements` for index proof; monitor Phase 1 DB tuning (`shared_buffers`, autovacuum, zstd WAL) and relax temporary profiling logging at Phase 4.
 8. Configure Dokploy auto-deploy or a documented deploy pipeline.
 9. Add error/alert dashboards for sync duration, 429s, event projection lag, bucket freshness.
 10. Move admin SSH/Dokploy fully behind Tailscale and add MFA/SSO if the admin surface grows.

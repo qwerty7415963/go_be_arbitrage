@@ -1,0 +1,672 @@
+﻿671 /tmp/pg_write_opt_pre.txt
+============================================================
+SECTION 1: META + CURRENT SETTINGS
+============================================================
+          sampled_at           |       postmaster_start        |        wal_stats_reset        |                                        pg_version                                        
+-------------------------------+-------------------------------+-------------------------------+------------------------------------------------------------------------------------------
+ 2026-12-24 05:23:40.713469+00 | 2026-12-18 15:41:13.211125+00 | 2026-12-15 05:16:27.874992+00 | PostgreSQL 16.16 on x86_64-pc-linux-musl, compiled by gcc (Alpine 15.2.0) 15.2.0, 64-bit
+(1 row)
+
+ extname | extversion 
+---------+------------
+ pg_trgm | 1.6
+ plpgsql | 1.0
+(2 rows)
+
+                name                 | setting | unit 
+-------------------------------------+---------+------
+ autovacuum_naptime                  | 60      | s
+ autovacuum_vacuum_cost_limit        | -1      | 
+ autovacuum_vacuum_scale_factor      | 0.2     | 
+ bgwriter_delay                      | 200     | ms
+ bgwriter_lru_maxpages               | 100     | 
+ checkpoint_timeout                  | 300     | s
+ effective_cache_size                | 524288  | 8kB
+ effective_io_concurrency            | 1       | 
+ idle_in_transaction_session_timeout | 0       | ms
+ log_checkpoints                     | on      | 
+ log_lock_waits                      | off     | 
+ log_min_duration_statement          | -1      | ms
+ maintenance_work_mem                | 65536   | kB
+ max_wal_size                        | 1024    | MB
+ min_wal_size                        | 80      | MB
+ random_page_cost                    | 4       | 
+ shared_buffers                      | 16384   | 8kB
+ shared_preload_libraries            |         | 
+ synchronous_commit                  | on      | 
+ track_io_timing                     | off     | 
+ wal_buffers                         | 512     | 8kB
+ wal_compression                     | off     | 
+ work_mem                            | 4096    | kB
+(23 rows)
+
+============================================================
+SECTION 2: CUMULATIVE pg_stat_wal
+============================================================
+ wal_records | wal_fpi  |  wal_bytes   | wal_buffers_full | wal_write | wal_sync  | wal_write_time | wal_sync_time |          stats_reset          
+-------------+----------+--------------+------------------+-----------+-----------+----------------+---------------+-------------------------------
+  1280051265 | 79407749 | 572301204011 |            27051 | 168457722 | 168225554 |              0 |             0 | 2026-12-15 05:16:27.874992+00
+(1 row)
+
+============================================================
+SECTION 3: CUMULATIVE pg_stat_bgwriter (checkpointer + bgwriter)
+============================================================
+ checkpoints_timed | checkpoints_req | checkpoint_write_time | checkpoint_sync_time | buffers_checkpoint | buffers_clean | maxwritten_clean | buffers_backend | buffers_backend_fsync | buffers_alloc |          stats_reset          
+-------------------+-----------------+-----------------------+----------------------+--------------------+---------------+------------------+-----------------+-----------------------+---------------+-------------------------------
+              2530 |             155 |             127266687 |              2206059 |             179687 |      68513671 |           144844 |       154351382 |                     0 |   38763293586 | 2026-12-15 05:16:27.874992+00
+(1 row)
+
+============================================================
+SECTION 4: pg_stat_database hit ratio
+============================================================
+  datname  | numbackends | xact_commit | xact_rollback |  blks_read  |  blks_hit   | hit_ratio_pct | tup_returned | tup_fetched  | tup_inserted | tup_updated | tup_deleted | conflicts | temp_files |  temp_bytes  | deadlocks | stats_reset 
+-----------+-------------+-------------+---------------+-------------+-------------+---------------+--------------+--------------+--------------+-------------+-------------+-----------+------------+--------------+-----------+-------------
+ arbitrage |          26 |   444015156 |          5707 | 39182850478 | 18922141599 |       32.5654 | 207289525464 | 145310377604 |     81589129 |   139208169 |    41621785 |         0 |     138145 | 500933385243 |        42 | 
+(1 row)
+
+============================================================
+SECTION 5: pg_stat_io summary (cumulative)
+============================================================
+    backend_type     |    object     |  context  |    reads    | read_ms |  writes   | write_ms | writebacks | extends |    hits     |  evictions  |  reuses   | fsyncs | fsync_ms 
+---------------------+---------------+-----------+-------------+---------+-----------+----------+------------+---------+-------------+-------------+-----------+--------+----------
+ autovacuum launcher | relation      | bulkread  |           0 |     0.0 |         0 |      0.0 |          0 |         |           0 |           0 |         0 |        |         
+ autovacuum launcher | relation      | normal    |        4680 |     0.0 |        14 |      0.0 |          0 |         |         261 |        4679 |           |      0 |      0.0
+ autovacuum worker   | relation      | bulkread  |           0 |     0.0 |         0 |      0.0 |          0 |         |           0 |           0 |         0 |        |         
+ autovacuum worker   | relation      | normal    |     4452806 |     0.0 |     59487 |      0.0 |          0 |   15423 |    33264050 |     4450278 |           |      0 |      0.0
+ autovacuum worker   | relation      | vacuum    |    79495940 |     0.0 |  22931206 |      0.0 |          0 |       0 |     3502292 |      476795 |  79015984 |        |         
+ background worker   | relation      | bulkread  |    37612852 |     0.0 |    159470 |      0.0 |          0 |         |      279798 |      277245 |  37335717 |        |         
+ background worker   | relation      | bulkwrite |           0 |     0.0 |         0 |      0.0 |          0 |       0 |           0 |           0 |         0 |        |         
+ background worker   | relation      | normal    |     9046084 |     0.0 |     43081 |      0.0 |          0 |       0 |    12759122 |     9046268 |           |      0 |      0.0
+ background worker   | relation      | vacuum    |           0 |     0.0 |         0 |      0.0 |          0 |       0 |           0 |           0 |         0 |        |         
+ background worker   | temp relation | normal    |           0 |     0.0 |         0 |      0.0 |            |       0 |           0 |           0 |           |        |         
+ background writer   | relation      | normal    |             |         |  68513671 |      0.0 |   68513600 |         |             |             |           |      0 |      0.0
+ checkpointer        | relation      | normal    |             |         |    179686 |      0.0 |     179687 |         |             |             |           | 569492 |      0.0
+ client backend      | relation      | bulkread  |   330054000 |     0.0 |   4590709 |      0.0 |          0 |         |     5876750 |     5851749 | 324197623 |        |         
+ client backend      | relation      | bulkwrite |           0 |     0.0 |         0 |      0.0 |          0 |       0 |           0 |           0 |         0 |        |         
+ client backend      | relation      | normal    | 38723048393 |     0.0 | 122180394 |      0.0 |          0 | 4254763 | 18868787393 | 38727235666 |           |      0 |      0.0
+ client backend      | relation      | vacuum    |           0 |     0.0 |         0 |      0.0 |          0 |       0 |           0 |           0 |         0 |        |         
+ client backend      | temp relation | normal    |           0 |     0.0 |         0 |      0.0 |            |      51 |          98 |           0 |           |        |         
+ standalone backend  | relation      | bulkread  |           0 |     0.0 |         0 |      0.0 |          0 |         |           0 |           0 |         0 |        |         
+ standalone backend  | relation      | bulkwrite |           0 |     0.0 |         0 |      0.0 |          0 |       0 |           0 |           0 |         0 |        |         
+ standalone backend  | relation      | normal    |           0 |     0.0 |         0 |      0.0 |          0 |       0 |           0 |           0 |           |      0 |      0.0
+ standalone backend  | relation      | vacuum    |           0 |     0.0 |         0 |      0.0 |          0 |       0 |           0 |           0 |         0 |        |         
+ startup             | relation      | bulkread  |           0 |     0.0 |         0 |      0.0 |          0 |         |           0 |           0 |         0 |        |         
+ startup             | relation      | bulkwrite |           0 |     0.0 |         0 |      0.0 |          0 |       0 |           0 |           0 |         0 |        |         
+ startup             | relation      | normal    |        2471 |     0.0 |     72706 |      0.0 |          0 |       0 |      431023 |       77550 |           |      0 |      0.0
+ startup             | relation      | vacuum    |           0 |     0.0 |         0 |      0.0 |          0 |       0 |           0 |           0 |         0 |        |         
+ walsender           | relation      | bulkread  |           0 |     0.0 |         0 |      0.0 |          0 |         |           0 |           0 |         0 |        |         
+ walsender           | relation      | bulkwrite |           0 |     0.0 |         0 |      0.0 |          0 |       0 |           0 |           0 |         0 |        |         
+ walsender           | relation      | normal    |           0 |     0.0 |         0 |      0.0 |          0 |       0 |           0 |           0 |           |      0 |      0.0
+ walsender           | relation      | vacuum    |           0 |     0.0 |         0 |      0.0 |          0 |       0 |           0 |           0 |         0 |        |         
+ walsender           | temp relation | normal    |           0 |     0.0 |         0 |      0.0 |            |       0 |           0 |           0 |           |        |         
+(30 rows)
+
+============================================================
+SECTION 6: table/index sizes (hot tables + top relations)
+============================================================
+            relation            | heap_size | index_size | total_size | total_bytes 
+--------------------------------+-----------+------------+------------+-------------
+ trader_wallet_event_202612     | 12 GB     | 24 GB      | 36 GB      | 38614540288
+ trader_fill_buffer_202612      | 4835 MB   | 15 GB      | 20 GB      | 21398323200
+ trader_equity_intraday         | 2691 MB   | 7547 MB    | 10238 MB   | 10735214592
+ funding_rates                  | 3053 MB   | 2656 MB    | 5710 MB    |  5987123200
+ trader_equity_daily            | 1995 MB   | 3112 MB    | 5108 MB    |  5355986944
+ trader_trades_202612           | 1099 MB   | 2200 MB    | 3300 MB    |  3460546560
+ trader_market_daily_stats      | 771 MB    | 1881 MB    | 2652 MB    |  2780479488
+ trader_daily_stats             | 985 MB    | 1185 MB    | 2170 MB    |  2275319808
+ trader_trades_202611           | 802 MB    | 1242 MB    | 2044 MB    |  2143338496
+ trader_period_metrics          | 302 MB    | 1696 MB    | 1998 MB    |  2094833664
+ trader_position_snapshot_daily | 381 MB    | 303 MB     | 683 MB     |   716546048
+ trader_registry                | 54 MB     | 578 MB     | 633 MB     |   663240704
+ trader_wallet_event_state      | 89 MB     | 89 MB      | 179 MB     |   187351040
+ trader_sync_state              | 58 MB     | 104 MB     | 162 MB     |   170024960
+ trader_wallet_event_202611     | 41 MB     | 98 MB      | 140 MB     |   146284544
+ trader_positions               | 52 MB     | 79 MB      | 131 MB     |   137674752
+ trader_position_summary        | 33 MB     | 29 MB      | 62 MB      |    65085440
+ mark_snapshot                  | 27 MB     | 5064 kB    | 31 MB      |    33021952
+ trader_wallet_cycle_state      | 17 MB     | 11 MB      | 27 MB      |    28827648
+ trader_wallet_event_202607     | 8392 kB   | 17 MB      | 25 MB      |    26697728
+ trader_wallet_event_202605     | 8304 kB   | 17 MB      | 25 MB      |    26656768
+ trader_wallet_event_202610     | 7880 kB   | 17 MB      | 24 MB      |    25567232
+ telegram_outbox                | 14 MB     | 8312 kB    | 22 MB      |    23314432
+ trader_bucket_members          | 1200 kB   | 5216 kB    | 6456 kB    |     6610944
+ trader_bucket_markets          | 976 kB    | 3320 kB    | 4336 kB    |     4440064
+(25 rows)
+
+        hot_relation        | heap_size  | index_size | total_size | total_bytes 
+----------------------------+------------+------------+------------+-------------
+ trader_wallet_event_202612 | 12 GB      | 24 GB      | 36 GB      | 38614540288
+ trader_fill_buffer_202612  | 4835 MB    | 15 GB      | 20 GB      | 21398323200
+ trader_equity_intraday     | 2691 MB    | 7547 MB    | 10238 MB   | 10735214592
+ trader_equity_daily        | 1995 MB    | 3112 MB    | 5108 MB    |  5355986944
+ trader_trades_202612       | 1099 MB    | 2200 MB    | 3300 MB    |  3460546560
+ trader_trades_202611       | 802 MB     | 1242 MB    | 2044 MB    |  2143338496
+ trader_period_metrics      | 302 MB     | 1696 MB    | 1998 MB    |  2094833664
+ trader_registry            | 54 MB      | 578 MB     | 633 MB     |   663240704
+ trader_wallet_event_state  | 89 MB      | 89 MB      | 179 MB     |   187351040
+ trader_sync_state          | 58 MB      | 104 MB     | 162 MB     |   170024960
+ trader_wallet_event_202611 | 41 MB      | 98 MB      | 140 MB     |   146284544
+ mark_snapshot              | 27 MB      | 5064 kB    | 31 MB      |    33021952
+ trader_wallet_event_202607 | 8392 kB    | 17 MB      | 25 MB      |    26697728
+ trader_wallet_event_202605 | 8304 kB    | 17 MB      | 25 MB      |    26656768
+ trader_wallet_event_202610 | 7880 kB    | 17 MB      | 24 MB      |    25567232
+ trader_wallet_event_202609 | 1216 kB    | 2544 kB    | 3800 kB    |     3891200
+ trader_wallet_event_202608 | 992 kB     | 2144 kB    | 3176 kB    |     3252224
+ trader_wallet_event_202512 | 808 kB     | 1712 kB    | 2560 kB    |     2621440
+ trader_fill_buffer_202611  | 24 kB      | 2136 kB    | 2200 kB    |     2252800
+ trader_wallet_event_202602 | 424 kB     | 936 kB     | 1400 kB    |     1433600
+ trader_fill_buffer_202609  | 80 kB      | 1192 kB    | 1312 kB    |     1343488
+ trader_wallet_event_202603 | 384 kB     | 864 kB     | 1288 kB    |     1318912
+ trader_fill_buffer_202606  | 8192 bytes | 936 kB     | 968 kB     |      991232
+ trader_fill_buffer_202608  | 24 kB      | 888 kB     | 952 kB     |      974848
+ trader_wallet_event_202604 | 288 kB     | 584 kB     | 904 kB     |      925696
+ trader_fill_buffer_202601  | 32 kB      | 800 kB     | 872 kB     |      892928
+ trader_fill_buffer_202605  | 8192 bytes | 736 kB     | 768 kB     |      786432
+ trader_wallet_event_202601 | 224 kB     | 512 kB     | 768 kB     |      786432
+ trader_fill_buffer_202603  | 8192 bytes | 712 kB     | 744 kB     |      761856
+ trader_fill_buffer_202610  | 8192 bytes | 704 kB     | 736 kB     |      753664
+ trader_fill_buffer_202604  | 8192 bytes | 608 kB     | 640 kB     |      655360
+ trader_fill_buffer_202607  | 8192 bytes | 528 kB     | 576 kB     |      589824
+ trader_fill_buffer_202602  | 8192 bytes | 488 kB     | 520 kB     |      532480
+ trader_wallet_event_202606 | 136 kB     | 328 kB     | 496 kB     |      507904
+ trader_fill_buffer_202512  | 32 kB      | 184 kB     | 256 kB     |      262144
+ trader_wallet_event_202702 | 0 bytes    | 32 kB      | 40 kB      |       40960
+ trader_wallet_event_202701 | 0 bytes    | 32 kB      | 40 kB      |       40960
+ trader_fill_buffer_202702  | 0 bytes    | 24 kB      | 32 kB      |       32768
+ trader_fill_buffer_202701  | 0 bytes    | 24 kB      | 32 kB      |       32768
+ trader_trades_202701       | 0 bytes    | 24 kB      | 32 kB      |       32768
+ trader_trades_202702       | 0 bytes    | 24 kB      | 32 kB      |       32768
+ trader_fill_buffer         | 0 bytes    | 0 bytes    | 0 bytes    |           0
+ trader_trades              | 0 bytes    | 0 bytes    | 0 bytes    |           0
+ trader_wallet_event        | 0 bytes    | 0 bytes    | 0 bytes    |           0
+(44 rows)
+
+============================================================
+SECTION 7: pg_stat_user_indexes for hot tables (sizes/scans)
+============================================================
+         table_name         |                           index_name                            | index_size | index_bytes | idx_scan | idx_tup_read | idx_tup_fetch 
+----------------------------+-----------------------------------------------------------------+------------+-------------+----------+--------------+---------------
+ mark_snapshot              | mark_snapshot_pkey                                              | 5064 kB    |     5185536 | 97815314 |    361846337 |      97797273
+ trader_equity_daily        | idx_equity_wallet_date                                          | 1684 MB    |  1766080512 |  2934563 |  13433489641 |   13424906064
+ trader_equity_daily        | trader_equity_daily_pkey                                        | 1427 MB    |  1496276992 | 10765742 |      9300927 |       8548261
+ trader_equity_intraday     | idx_equity_intraday_wallet                                      | 3705 MB    |  3884777472 |     1412 |       117646 |        103978
+ trader_equity_intraday     | trader_equity_intraday_pkey                                     | 3840 MB    |  4026802176 | 15568675 |        14254 |         13188
+ trader_fill_buffer_202512  | trader_fill_buffer_202512_venue_id_wallet_address_filled_at_idx | 32 kB      |       32768 |        0 |            0 |             0
+ trader_fill_buffer_202512  | trader_fill_buffer_202512_venue_id_wallet_address_market_ex_key | 40 kB      |       40960 |      651 |            0 |             0
+ trader_fill_buffer_202512  | trader_fill_buffer_202512_venue_id_wallet_address_market_fi_idx | 40 kB      |       40960 |    42895 |          680 |           680
+ trader_fill_buffer_202601  | trader_fill_buffer_202601_venue_id_wallet_address_filled_at_idx | 208 kB     |      212992 |       18 |            0 |             0
+ trader_fill_buffer_202601  | trader_fill_buffer_202601_venue_id_wallet_address_market_ex_key | 224 kB     |      229376 |     6113 |            0 |             0
+ trader_fill_buffer_202601  | trader_fill_buffer_202601_venue_id_wallet_address_market_fi_idx | 296 kB     |      303104 |    43248 |        10792 |         10792
+ trader_fill_buffer_202602  | trader_fill_buffer_202602_venue_id_wallet_address_filled_at_idx | 88 kB      |       90112 |       15 |            0 |             0
+ trader_fill_buffer_202602  | trader_fill_buffer_202602_venue_id_wallet_address_market_ex_key | 152 kB     |      155648 |     5079 |          141 |           141
+ trader_fill_buffer_202602  | trader_fill_buffer_202602_venue_id_wallet_address_market_fi_idx | 176 kB     |      180224 |    43402 |         6900 |          6900
+ trader_fill_buffer_202603  | trader_fill_buffer_202603_venue_id_wallet_address_filled_at_idx | 208 kB     |      212992 |       24 |          288 |           288
+ trader_fill_buffer_202603  | trader_fill_buffer_202603_venue_id_wallet_address_market_ex_key | 216 kB     |      221184 |     7158 |          555 |           555
+ trader_fill_buffer_202603  | trader_fill_buffer_202603_venue_id_wallet_address_market_fi_idx | 216 kB     |      221184 |    44177 |        11090 |         11090
+ trader_fill_buffer_202604  | trader_fill_buffer_202604_venue_id_wallet_address_filled_at_idx | 144 kB     |      147456 |       33 |          704 |           704
+ trader_fill_buffer_202604  | trader_fill_buffer_202604_venue_id_wallet_address_market_ex_key | 200 kB     |      204800 |     5056 |          115 |           115
+ trader_fill_buffer_202604  | trader_fill_buffer_202604_venue_id_wallet_address_market_fi_idx | 192 kB     |      196608 |    44001 |         6818 |          6818
+ trader_fill_buffer_202605  | trader_fill_buffer_202605_venue_id_wallet_address_filled_at_idx | 232 kB     |      237568 |       47 |         1617 |          1617
+ trader_fill_buffer_202605  | trader_fill_buffer_202605_venue_id_wallet_address_market_ex_key | 200 kB     |      204800 |     7234 |            0 |             0
+ trader_fill_buffer_202605  | trader_fill_buffer_202605_venue_id_wallet_address_market_fi_idx | 232 kB     |      237568 |    44977 |        10054 |         10054
+ trader_fill_buffer_202606  | trader_fill_buffer_202606_venue_id_wallet_address_filled_at_idx | 288 kB     |      294912 |       24 |         1565 |          1565
+ trader_fill_buffer_202606  | trader_fill_buffer_202606_venue_id_wallet_address_market_ex_key | 264 kB     |      270336 |     8659 |          511 |           511
+ trader_fill_buffer_202606  | trader_fill_buffer_202606_venue_id_wallet_address_market_fi_idx | 312 kB     |      319488 |    44157 |        13941 |         13941
+ trader_fill_buffer_202607  | trader_fill_buffer_202607_venue_id_wallet_address_filled_at_idx | 136 kB     |      139264 |       11 |           38 |            38
+ trader_fill_buffer_202607  | trader_fill_buffer_202607_venue_id_wallet_address_market_ex_key | 152 kB     |      155648 |     6777 |           45 |            45
+ trader_fill_buffer_202607  | trader_fill_buffer_202607_venue_id_wallet_address_market_fi_idx | 168 kB     |      172032 |    43115 |         8919 |          8919
+ trader_fill_buffer_202608  | trader_fill_buffer_202608_venue_id_wallet_address_filled_at_idx | 280 kB     |      286720 |       84 |         1938 |          1938
+ trader_fill_buffer_202608  | trader_fill_buffer_202608_venue_id_wallet_address_market_ex_key | 232 kB     |      237568 |    14444 |          800 |           800
+ trader_fill_buffer_202608  | trader_fill_buffer_202608_venue_id_wallet_address_market_fi_idx | 304 kB     |      311296 |    45049 |        21118 |         20558
+ trader_fill_buffer_202609  | trader_fill_buffer_202609_venue_id_wallet_address_filled_at_idx | 328 kB     |      335872 |       75 |         1301 |          1301
+ trader_fill_buffer_202609  | trader_fill_buffer_202609_venue_id_wallet_address_market_ex_key | 360 kB     |      368640 |    22123 |          375 |           375
+ trader_fill_buffer_202609  | trader_fill_buffer_202609_venue_id_wallet_address_market_fi_idx | 432 kB     |      442368 |    45901 |        33397 |         32561
+ trader_fill_buffer_202610  | trader_fill_buffer_202610_venue_id_wallet_address_filled_at_idx | 176 kB     |      180224 |       62 |          785 |           785
+ trader_fill_buffer_202610  | trader_fill_buffer_202610_venue_id_wallet_address_market_ex_key | 216 kB     |      221184 |    12144 |            0 |             0
+ trader_fill_buffer_202610  | trader_fill_buffer_202610_venue_id_wallet_address_market_fi_idx | 240 kB     |      245760 |    45599 |        18977 |         18977
+ trader_fill_buffer_202611  | trader_fill_buffer_202611_venue_id_wallet_address_filled_at_idx | 664 kB     |      679936 |      104 |          139 |           139
+ trader_fill_buffer_202611  | trader_fill_buffer_202611_venue_id_wallet_address_market_ex_key | 600 kB     |      614400 |    30787 |         7852 |          7852
+ trader_fill_buffer_202611  | trader_fill_buffer_202611_venue_id_wallet_address_market_fi_idx | 800 kB     |      819200 |    44663 |        28587 |         28587
+ trader_fill_buffer_202612  | trader_fill_buffer_202612_venue_id_wallet_address_filled_at_idx | 4829 MB    |  5063385088 |  2877110 |    148581267 |     144672468
+ trader_fill_buffer_202612  | trader_fill_buffer_202612_venue_id_wallet_address_market_ex_key | 5069 MB    |  5314723840 | 19088139 |      5778060 |       5671030
+ trader_fill_buffer_202612  | trader_fill_buffer_202612_venue_id_wallet_address_market_fi_idx | 5669 MB    |  5944434688 |   515966 |     76575927 |      73424082
+ trader_fill_buffer_202701  | trader_fill_buffer_202701_venue_id_wallet_address_filled_at_idx | 8192 bytes |        8192 |        0 |            0 |             0
+ trader_fill_buffer_202701  | trader_fill_buffer_202701_venue_id_wallet_address_market_ex_key | 8192 bytes |        8192 |        0 |            0 |             0
+ trader_fill_buffer_202701  | trader_fill_buffer_202701_venue_id_wallet_address_market_fi_idx | 8192 bytes |        8192 |   551793 |            0 |             0
+ trader_fill_buffer_202702  | trader_fill_buffer_202702_venue_id_wallet_address_filled_at_idx | 8192 bytes |        8192 |        0 |            0 |             0
+ trader_fill_buffer_202702  | trader_fill_buffer_202702_venue_id_wallet_address_market_ex_key | 8192 bytes |        8192 |        0 |            0 |             0
+ trader_fill_buffer_202702  | trader_fill_buffer_202702_venue_id_wallet_address_market_fi_idx | 8192 bytes |        8192 |   551793 |            0 |             0
+ trader_period_metrics      | idx_period_metrics_cover                                        | 263 MB     |   275398656 |      973 |    137033147 |      45155298
+ trader_period_metrics      | idx_trader_metrics_last_trade                                   | 332 MB     |   348438528 |        8 |        59147 |         59122
+ trader_period_metrics      | idx_trader_metrics_pnl                                          | 191 MB     |   200630272 |      370 |     33866968 |      11529242
+ trader_period_metrics      | idx_trader_metrics_roi                                          | 194 MB     |   203595776 |        0 |            0 |             0
+ trader_period_metrics      | idx_trader_metrics_trade_count                                  | 188 MB     |   197353472 |       79 |      9528669 |       3826284
+ trader_period_metrics      | idx_trader_metrics_volume                                       | 198 MB     |   207273984 |        0 |            0 |             0
+ trader_period_metrics      | idx_trader_metrics_win_rate                                     | 191 MB     |   199868416 |       39 |      1832369 |       1816600
+ trader_period_metrics      | trader_period_metrics_pkey                                      | 139 MB     |   145522688 |  4608776 |      4890946 |       4461534
+ trader_registry            | idx_trader_registry_display_trgm                                | 2712 kB    |     2777088 |       24 |            0 |             0
+ trader_registry            | idx_trader_registry_last_seen                                   | 516 MB     |   540622848 |        0 |            0 |             0
+ trader_registry            | idx_trader_registry_wallet_prefix                               | 26 MB      |    27680768 | 77638114 |     93681627 |      77638090
+ trader_registry            | trader_registry_pkey                                            | 33 MB      |    34766848 | 21615303 |    126558508 |      21572900
+ trader_sync_state          | idx_trader_sync_state_error_due                                 | 4600 kB    |     4710400 |        0 |            0 |             0
+ trader_sync_state          | idx_trader_sync_state_scan                                      | 65 MB      |    68648960 |        0 |            0 |             0
+ trader_sync_state          | trader_sync_state_pkey                                          | 34 MB      |    35971072 |  6156712 |     12647868 |       6117323
+ trader_trades_202611       | trader_trades_202611_pkey                                       | 649 MB     |   680034304 |        0 |            0 |             0
+ trader_trades_202611       | trader_trades_202611_venue_id_market_closed_at_idx              | 193 MB     |   201932800 |        0 |            0 |             0
+ trader_trades_202611       | trader_trades_202611_venue_id_wallet_address_closed_at_idx      | 400 MB     |   419627008 |     1368 |           57 |            56
+ trader_trades_202612       | trader_trades_202612_pkey                                       | 1013 MB    |  1061928960 |  8076708 |      4716488 |          5965
+ trader_trades_202612       | trader_trades_202612_venue_id_market_closed_at_idx              | 356 MB     |   373776384 |        0 |            0 |             0
+ trader_trades_202612       | trader_trades_202612_venue_id_wallet_address_closed_at_idx      | 831 MB     |   871120896 |  3088653 |     19884504 |      13974761
+ trader_trades_202701       | trader_trades_202701_pkey                                       | 8192 bytes |        8192 |        0 |            0 |             0
+ trader_trades_202701       | trader_trades_202701_venue_id_market_closed_at_idx              | 8192 bytes |        8192 |       90 |            0 |             0
+ trader_trades_202701       | trader_trades_202701_venue_id_wallet_address_closed_at_idx      | 8192 bytes |        8192 |        0 |            0 |             0
+ trader_trades_202702       | trader_trades_202702_pkey                                       | 8192 bytes |        8192 |        0 |            0 |             0
+ trader_trades_202702       | trader_trades_202702_venue_id_market_closed_at_idx              | 8192 bytes |        8192 |       90 |            0 |             0
+ trader_trades_202702       | trader_trades_202702_venue_id_wallet_address_closed_at_idx      | 8192 bytes |        8192 |        0 |            0 |             0
+ trader_wallet_event_202512 | trader_wallet_event_202512_dedup_key_occurred_at_key            | 720 kB     |      737280 |     3073 |           82 |             0
+ trader_wallet_event_202512 | trader_wallet_event_202512_pkey                                 | 112 kB     |      114688 |        0 |            0 |             0
+ trader_wallet_event_202512 | trader_wallet_event_202512_venue_id_wallet_address_coin_occ_idx | 480 kB     |      491520 |     7113 |          328 |           237
+ trader_wallet_event_202512 | trader_wallet_event_202512_venue_id_wallet_address_occurred_idx | 400 kB     |      409600 |        0 |            0 |             0
+ trader_wallet_event_202601 | trader_wallet_event_202601_dedup_key_occurred_at_key            | 184 kB     |      188416 |      820 |           28 |             2
+ trader_wallet_event_202601 | trader_wallet_event_202601_pkey                                 | 48 kB      |       49152 |        0 |            0 |             0
+ trader_wallet_event_202601 | trader_wallet_event_202601_venue_id_wallet_address_coin_occ_idx | 144 kB     |      147456 |     1153 |          104 |            78
+ trader_wallet_event_202601 | trader_wallet_event_202601_venue_id_wallet_address_occurred_idx | 136 kB     |      139264 |        0 |            0 |             0
+ trader_wallet_event_202602 | trader_wallet_event_202602_dedup_key_occurred_at_key            | 368 kB     |      376832 |     1597 |           58 |            31
+ trader_wallet_event_202602 | trader_wallet_event_202602_pkey                                 | 64 kB      |       65536 |        0 |            0 |             0
+ trader_wallet_event_202602 | trader_wallet_event_202602_venue_id_wallet_address_coin_occ_idx | 272 kB     |      278528 |     1173 |          108 |            81
+ trader_wallet_event_202602 | trader_wallet_event_202602_venue_id_wallet_address_occurred_idx | 232 kB     |      237568 |        0 |            0 |             0
+ trader_wallet_event_202603 | trader_wallet_event_202603_dedup_key_occurred_at_key            | 296 kB     |      303104 |     1467 |           60 |             5
+ trader_wallet_event_202603 | trader_wallet_event_202603_pkey                                 | 64 kB      |       65536 |        0 |            0 |             0
+ trader_wallet_event_202603 | trader_wallet_event_202603_venue_id_wallet_address_coin_occ_idx | 264 kB     |      270336 |     1975 |          112 |            79
+ trader_wallet_event_202603 | trader_wallet_event_202603_venue_id_wallet_address_occurred_idx | 240 kB     |      245760 |        1 |          110 |            55
+ trader_wallet_event_202604 | trader_wallet_event_202604_dedup_key_occurred_at_key            | 232 kB     |      237568 |     1002 |            5 |             0
+ trader_wallet_event_202604 | trader_wallet_event_202604_pkey                                 | 48 kB      |       49152 |        0 |            0 |             0
+ trader_wallet_event_202604 | trader_wallet_event_202604_venue_id_wallet_address_coin_occ_idx | 152 kB     |      155648 |     3088 |           20 |             3
+ trader_wallet_event_202604 | trader_wallet_event_202604_venue_id_wallet_address_occurred_idx | 152 kB     |      155648 |        0 |            0 |             0
+ trader_wallet_event_202605 | trader_wallet_event_202605_dedup_key_occurred_at_key            | 7048 kB    |     7217152 |    31868 |         1110 |             0
+ trader_wallet_event_202605 | trader_wallet_event_202605_pkey                                 | 992 kB     |     1015808 |        0 |            0 |             0
+ trader_wallet_event_202605 | trader_wallet_event_202605_venue_id_wallet_address_coin_occ_idx | 5480 kB    |     5611520 |     7054 |         4745 |          3582
+ trader_wallet_event_202605 | trader_wallet_event_202605_venue_id_wallet_address_occurred_idx | 4168 kB    |     4268032 |       16 |          443 |           296
+ trader_wallet_event_202606 | trader_wallet_event_202606_dedup_key_occurred_at_key            | 136 kB     |      139264 |      493 |            2 |             0
+ trader_wallet_event_202606 | trader_wallet_event_202606_pkey                                 | 32 kB      |       32768 |        0 |            0 |             0
+ trader_wallet_event_202606 | trader_wallet_event_202606_venue_id_wallet_address_coin_occ_idx | 88 kB      |       90112 |      499 |            8 |             6
+ trader_wallet_event_202606 | trader_wallet_event_202606_venue_id_wallet_address_occurred_idx | 72 kB      |       73728 |        0 |            0 |             0
+ trader_wallet_event_202607 | trader_wallet_event_202607_dedup_key_occurred_at_key            | 7256 kB    |     7430144 |    31660 |          928 |             0
+ trader_wallet_event_202607 | trader_wallet_event_202607_pkey                                 | 984 kB     |     1007616 |        0 |            0 |             0
+ trader_wallet_event_202607 | trader_wallet_event_202607_venue_id_wallet_address_coin_occ_idx | 5280 kB    |     5406720 |     7068 |         4146 |          3132
+ trader_wallet_event_202607 | trader_wallet_event_202607_venue_id_wallet_address_occurred_idx | 4120 kB    |     4218880 |       41 |            0 |             0
+ trader_wallet_event_202608 | trader_wallet_event_202608_dedup_key_occurred_at_key            | 848 kB     |      868352 |     3699 |           47 |             2
+ trader_wallet_event_202608 | trader_wallet_event_202608_pkey                                 | 136 kB     |      139264 |        0 |            0 |             0
+ trader_wallet_event_202608 | trader_wallet_event_202608_venue_id_wallet_address_coin_occ_idx | 624 kB     |      638976 |     1178 |          180 |           135
+ trader_wallet_event_202608 | trader_wallet_event_202608_venue_id_wallet_address_occurred_idx | 536 kB     |      548864 |        0 |            0 |             0
+ trader_wallet_event_202609 | trader_wallet_event_202609_dedup_key_occurred_at_key            | 1032 kB    |     1056768 |     4468 |           87 |            47
+ trader_wallet_event_202609 | trader_wallet_event_202609_pkey                                 | 152 kB     |      155648 |        0 |            0 |             0
+ trader_wallet_event_202609 | trader_wallet_event_202609_venue_id_wallet_address_coin_occ_idx | 736 kB     |      753664 |     1163 |          144 |           108
+ trader_wallet_event_202609 | trader_wallet_event_202609_venue_id_wallet_address_occurred_idx | 624 kB     |      638976 |        0 |            0 |             0
+ trader_wallet_event_202610 | trader_wallet_event_202610_dedup_key_occurred_at_key            | 6848 kB    |     7012352 |    32072 |         2643 |            25
+ trader_wallet_event_202610 | trader_wallet_event_202610_pkey                                 | 1000 kB    |     1024000 |        0 |            0 |             0
+ trader_wallet_event_202610 | trader_wallet_event_202610_venue_id_wallet_address_coin_occ_idx | 5304 kB    |     5431296 |     4048 |        11780 |          8838
+ trader_wallet_event_202610 | trader_wallet_event_202610_venue_id_wallet_address_occurred_idx | 3896 kB    |     3989504 |       41 |            0 |             0
+ trader_wallet_event_202611 | trader_wallet_event_202611_dedup_key_occurred_at_key            | 41 MB      |    43507712 |   439811 |       111815 |        102822
+ trader_wallet_event_202611 | trader_wallet_event_202611_pkey                                 | 8224 kB    |     8421376 |        1 |         6281 |            72
+ trader_wallet_event_202611 | trader_wallet_event_202611_venue_id_wallet_address_coin_occ_idx | 28 MB      |    29483008 |    28245 |        33190 |         24955
+ trader_wallet_event_202611 | trader_wallet_event_202611_venue_id_wallet_address_occurred_idx | 21 MB      |    21749760 |      154 |           98 |            78
+ trader_wallet_event_202612 | trader_wallet_event_202612_dedup_key_occurred_at_key            | 9865 MB    | 10344235008 | 72982906 |     50585470 |      50552290
+ trader_wallet_event_202612 | trader_wallet_event_202612_pkey                                 | 1488 MB    |  1560248320 |        3 |     47628977 |        550649
+ trader_wallet_event_202612 | trader_wallet_event_202612_venue_id_wallet_address_coin_occ_idx | 7607 MB    |  7976738816 |    27031 |        98989 |         76697
+ trader_wallet_event_202612 | trader_wallet_event_202612_venue_id_wallet_address_occurred_idx | 5315 MB    |  5572829184 |     1368 |         1236 |          1236
+ trader_wallet_event_202701 | trader_wallet_event_202701_dedup_key_occurred_at_key            | 8192 bytes |        8192 |        0 |            0 |             0
+ trader_wallet_event_202701 | trader_wallet_event_202701_pkey                                 | 8192 bytes |        8192 |        0 |            0 |             0
+ trader_wallet_event_202701 | trader_wallet_event_202701_venue_id_wallet_address_coin_occ_idx | 8192 bytes |        8192 |    20063 |            0 |             0
+ trader_wallet_event_202701 | trader_wallet_event_202701_venue_id_wallet_address_occurred_idx | 8192 bytes |        8192 |        0 |            0 |             0
+ trader_wallet_event_202702 | trader_wallet_event_202702_dedup_key_occurred_at_key            | 8192 bytes |        8192 |        0 |            0 |             0
+ trader_wallet_event_202702 | trader_wallet_event_202702_pkey                                 | 8192 bytes |        8192 |        0 |            0 |             0
+ trader_wallet_event_202702 | trader_wallet_event_202702_venue_id_wallet_address_coin_occ_idx | 8192 bytes |        8192 |    20063 |            0 |             0
+ trader_wallet_event_202702 | trader_wallet_event_202702_venue_id_wallet_address_occurred_idx | 8192 bytes |        8192 |        0 |            0 |             0
+ trader_wallet_event_state  | trader_wallet_event_state_pkey                                  | 89 MB      |    93765632 |    28175 |        16109 |         15925
+(138 rows)
+
+============================================================
+SECTION 8: active counts (mark_snapshot, trader_registry)
+============================================================
+ mark_snapshot_total | mark_snapshot_active_1m | mark_snapshot_active_5m |     mark_snapshot_max_at      
+---------------------+-------------------------+-------------------------+-------------------------------
+               18041 |                    1547 |                    1555 | 2026-12-24 05:23:37.627984+00
+(1 row)
+
+ status | count  
+--------+--------
+ active | 292966
+(1 row)
+
+ registry_total | registry_status_active | registry_seen_1m | registry_seen_10m | registry_seen_1h | registry_seen_24h | registry_traded_24h 
+----------------+------------------------+------------------+-------------------+------------------+-------------------+---------------------
+         292966 |                 292966 |              889 |              2198 |             4970 |             46124 |               45323
+(1 row)
+
+============================================================
+SECTION 9: pg_stat_activity waits (arbitrage db)
+============================================================
+ state  | wait_event_type |  wait_event  | sessions | max_state_seconds 
+--------+-----------------+--------------+----------+-------------------
+ idle   | Client          | ClientRead   |       19 |               103
+ active | IO              | DataFileRead |        2 |               320
+ active | IPC             | BufferIO     |        1 |                 1
+ active |                 |              |        1 |                 0
+ idle   |                 |              |        1 |                 0
+ active | LWLock          | WALWrite     |        1 |                 0
+ active | IO              | WALSync      |        1 |                 0
+(7 rows)
+
+ total_sessions | active_sessions | idle_in_tx | lock_waiters | walsync_waiters 
+----------------+-----------------+------------+--------------+-----------------
+             26 |               6 |          0 |            0 |               0
+(1 row)
+
+============================================================
+SECTION 10: 60s RATE SAMPLE (session-local temp snapshots)
+============================================================
+ pg_sleep 
+----------
+ 
+(1 row)
+
+       rate_window_start       |        rate_window_end        | elapsed_seconds 
+-------------------------------+-------------------------------+-----------------
+ 2026-12-24 05:23:42.105933+00 | 2026-12-24 05:24:42.180953+00 |           60.08
+(1 row)
+
+--- 60s delta: pg_stat_wal (totals + per second) ---
+ wal_records_delta | wal_records_per_s | wal_fpi_delta | wal_fpi_per_s | wal_bytes_delta | wal_mb_per_s | wal_buffers_full_delta | wal_write_delta | wal_write_per_s | wal_sync_delta | wal_sync_per_s 
+-------------------+-------------------+---------------+---------------+-----------------+--------------+------------------------+-----------------+-----------------+----------------+----------------
+            147695 |            2458.5 |          8558 |        142.46 |        67380831 |          1.1 |                      0 |           17659 |           293.9 |          17650 |          293.8
+(1 row)
+
+--- 60s delta: pg_stat_bgwriter ---
+ buffers_backend_delta | buffers_backend_per_s | buffers_clean_delta | buffers_checkpoint_delta | buffers_alloc_delta | buffers_alloc_per_s | maxwritten_clean_delta | checkpoints_timed_delta | checkpoints_req_delta 
+-----------------------+-----------------------+---------------------+--------------------------+---------------------+---------------------+------------------------+-------------------------+-----------------------
+                 16460 |                 274.0 |               12482 |                        0 |             3841151 |             63939.2 |                     22 |                       0 |                     0
+(1 row)
+
+--- 60s delta: pg_stat_database (arbitrage) ---
+ xact_commit_delta | commits_per_s | xact_rollback_delta | blks_read_delta | blks_hit_delta | window_hit_ratio_pct | tup_inserted_delta | tup_updated_delta | tup_deleted_delta | tup_writes_per_s | temp_files_delta | temp_bytes_delta | deadlocks_delta 
+-------------------+---------------+---------------------+-----------------+----------------+----------------------+--------------------+-------------------+-------------------+------------------+------------------+------------------+-----------------
+             62711 |        1043.9 |                   0 |         4975009 |        6149718 |              55.2797 |               8728 |             14480 |               704 |            398.0 |               15 |         38321449 |               0
+(1 row)
+
+--- 60s delta: pg_stat_io by backend_type/object/context ---
+   backend_type    |    object     | context  | reads_delta | writes_delta | writes_per_s | writebacks_delta | extends_delta | hits_delta | evictions_delta | fsyncs_delta | fsyncs_per_s 
+-------------------+---------------+----------+-------------+--------------+--------------+------------------+---------------+------------+-----------------+--------------+--------------
+ autovacuum worker | relation      | normal   |         825 |            8 |          0.1 |                0 |             0 |       5051 |             825 |            0 |          0.0
+ autovacuum worker | relation      | vacuum   |       13187 |         2256 |         37.6 |                0 |             0 |        581 |              64 |              |             
+ background writer | relation      | normal   |             |        12482 |        207.8 |            12480 |               |            |                 |            0 |          0.0
+ client backend    | relation      | bulkread |       40088 |          583 |          9.7 |                0 |               |        212 |            2471 |              |             
+ client backend    | relation      | normal   |     4827944 |        17498 |        291.3 |                0 |           409 |    6101050 |         4828182 |            0 |          0.0
+ client backend    | temp relation | normal   |           0 |            0 |          0.0 |                  |            17 |          5 |               0 |              |             
+(6 rows)
+
+--- 60s delta: pg_stat_user_tables (DML + scans; sorted by write delta) ---
+              table_name              | ins_delta | ins_per_s | upd_delta | upd_per_s | del_delta | del_per_s | hot_upd_delta | n_live_tup | n_dead_tup | seq_scan_delta | idx_scan_delta | autovacuum_delta 
+--------------------------------------+-----------+-----------+-----------+-----------+-----------+-----------+---------------+------------+------------+----------------+----------------+------------------
+ mark_snapshot                        |         0 |      0.00 |     11783 |    196.14 |         0 |      0.00 |           857 |      18027 |      11748 |              0 |          11783 |                1
+ trader_wallet_event_202612           |      3776 |     62.85 |         0 |      0.00 |         0 |      0.00 |             0 |   47321884 |         10 |              0 |          18210 |                0
+ trader_fill_buffer_202612            |      1753 |     29.18 |         0 |      0.00 |       158 |      2.63 |             0 |   25302499 |    3818859 |              0 |           2049 |                0
+ trader_registry                      |         1 |      0.02 |      1333 |     22.19 |         0 |      0.00 |             0 |     292972 |       7421 |              1 |           9171 |                0
+ trader_equity_intraday               |      1285 |     21.39 |         0 |      0.00 |         0 |      0.00 |             0 |   20392532 |    1774499 |              0 |           1285 |                0
+ trader_equity_daily                  |       226 |      3.76 |       592 |      9.85 |         0 |      0.00 |           209 |   12069641 |    1468835 |              0 |            993 |                0
+ trader_trades_202612                 |       373 |      6.21 |         0 |      0.00 |       309 |      5.14 |             0 |    5436063 |     718224 |              0 |            583 |                0
+ trader_market_daily_stats            |       211 |      3.51 |         0 |      0.00 |       174 |      2.90 |             0 |    4364883 |     171491 |              0 |            316 |                0
+ trader_sync_state                    |         0 |      0.00 |       308 |      5.13 |         0 |      0.00 |            22 |     292966 |      43093 |              0 |            418 |                0
+ trader_period_metrics                |         0 |      0.00 |       280 |      4.66 |         0 |      0.00 |           134 |    1171710 |     205252 |              1 |            280 |                0
+ funding_rates                        |       228 |      3.80 |         0 |      0.00 |         0 |      0.00 |             0 |   20368702 |          0 |              0 |           3715 |                0
+ trader_daily_stats                   |        35 |      0.58 |        70 |      1.17 |         0 |      0.00 |            23 |    4053571 |     104269 |              0 |            385 |                0
+ trader_position_snapshot_daily       |        58 |      0.97 |         0 |      0.00 |         0 |      0.00 |             0 |    2567943 |      17068 |              0 |             58 |                0
+ trader_fill_buffer_202611            |        27 |      0.45 |         0 |      0.00 |        27 |      0.45 |             0 |          0 |         27 |             58 |             72 |                1
+ trader_positions                     |         8 |      0.13 |        14 |      0.23 |        10 |      0.17 |             0 |     229428 |      23674 |              0 |            105 |                0
+ trader_position_summary              |         6 |      0.10 |        19 |      0.32 |         0 |      0.00 |            15 |     257644 |      10293 |              0 |             83 |                0
+ trader_wallet_event_202611           |        24 |      0.40 |         0 |      0.00 |         0 |      0.00 |             0 |     103787 |       3880 |              0 |             27 |                0
+ trader_wallet_event_202601           |         0 |      0.00 |         0 |      0.00 |         0 |      0.00 |             0 |        792 |         26 |              0 |              0 |                0
+ audit_events                         |         0 |      0.00 |         0 |      0.00 |         0 |      0.00 |             0 |          0 |          0 |              0 |              0 |                0
+ trader_wallet_event_202609           |         0 |      0.00 |         0 |      0.00 |         0 |      0.00 |             0 |       4381 |         30 |              0 |              0 |                0
+ group_membership_events              |         0 |      0.00 |         0 |      0.00 |         0 |      0.00 |             0 |          0 |          0 |              0 |              0 |                0
+ trader_wallet_event_202607           |         0 |      0.00 |         0 |      0.00 |         0 |      0.00 |             0 |      30616 |        247 |              0 |              0 |                0
+ trader_wallet_event_202610           |         0 |      0.00 |         0 |      0.00 |         0 |      0.00 |             0 |      29102 |         56 |              0 |              0 |                0
+ group_alerts                         |         0 |      0.00 |         0 |      0.00 |         0 |      0.00 |             0 |          0 |          0 |              2 |              0 |                0
+ telegram_outbox                      |         0 |      0.00 |         0 |      0.00 |         0 |      0.00 |             0 |      29074 |       4680 |              1 |            122 |                0
+ reconciliation_runs                  |         0 |      0.00 |         0 |      0.00 |         0 |      0.00 |             0 |          0 |          0 |              0 |              0 |                0
+ trader_fill_buffer_202606            |         0 |      0.00 |         0 |      0.00 |         0 |      0.00 |             0 |          0 |          2 |             58 |             45 |                0
+ group_alert_events                   |         0 |      0.00 |         0 |      0.00 |         0 |      0.00 |             0 |          0 |          0 |              0 |              0 |                0
+ config_versions                      |         0 |      0.00 |         0 |      0.00 |         0 |      0.00 |             0 |          0 |          0 |              0 |              0 |                0
+ paper_accounts                       |         0 |      0.00 |         0 |      0.00 |         0 |      0.00 |             0 |          0 |          0 |              0 |              0 |                0
+ trader_wallet_event_202702           |         0 |      0.00 |         0 |      0.00 |         0 |      0.00 |             0 |          0 |          0 |              0 |              0 |                0
+ opportunities                        |         0 |      0.00 |         0 |      0.00 |         0 |      0.00 |             0 |          0 |          0 |              0 |              0 |                0
+ raw_market_events                    |         0 |      0.00 |         0 |      0.00 |         0 |      0.00 |             0 |          0 |          0 |              0 |              0 |                0
+ user_notification_preferences        |         0 |      0.00 |         0 |      0.00 |         0 |      0.00 |             0 |          1 |          0 |              0 |              0 |                0
+ refresh_tokens                       |         0 |      0.00 |         0 |      0.00 |         0 |      0.00 |             0 |          0 |         26 |              0 |              0 |                0
+ trader_groups                        |         0 |      0.00 |         0 |      0.00 |         0 |      0.00 |             0 |          1 |          0 |              4 |              0 |                0
+ app_settings                         |         0 |      0.00 |         0 |      0.00 |         0 |      0.00 |             0 |         13 |          0 |              0 |              0 |                0
+ trader_fill_buffer_202601            |         0 |      0.00 |         0 |      0.00 |         0 |      0.00 |             0 |          0 |          0 |             58 |             45 |                1
+ risk_checks                          |         0 |      0.00 |         0 |      0.00 |         0 |      0.00 |             0 |          0 |          0 |              0 |              0 |                0
+ schema_migrations                    |         0 |      0.00 |         0 |      0.00 |         0 |      0.00 |             0 |          1 |          0 |              0 |              0 |                0
+ paper_account_resets                 |         0 |      0.00 |         0 |      0.00 |         0 |      0.00 |             0 |          0 |          0 |              0 |              0 |                0
+ trader_fill_buffer_202610            |         0 |      0.00 |         0 |      0.00 |         0 |      0.00 |             0 |          0 |         29 |             58 |             45 |                0
+ trader_fill_buffer_202608            |         0 |      0.00 |         0 |      0.00 |         0 |      0.00 |             0 |          0 |          0 |             58 |             45 |                1
+ executions                           |         0 |      0.00 |         0 |      0.00 |         0 |      0.00 |             0 |          0 |          0 |              0 |              0 |                0
+ trader_bucket_members                |         0 |      0.00 |         0 |      0.00 |         0 |      0.00 |             0 |       3620 |          0 |              0 |              0 |                0
+ trader_wallet_event_202605           |         0 |      0.00 |         0 |      0.00 |         0 |      0.00 |             0 |      30637 |         21 |              0 |              0 |                0
+ copy_watch_slots                     |         0 |      0.00 |         0 |      0.00 |         0 |      0.00 |             0 |          0 |          0 |              0 |              0 |                0
+ copy_signal_fills                    |         0 |      0.00 |         0 |      0.00 |         0 |      0.00 |             0 |          0 |          0 |              0 |              0 |                0
+ telegram_link_codes                  |         0 |      0.00 |         0 |      0.00 |         0 |      0.00 |             0 |          2 |          0 |              0 |              0 |                0
+ trader_group_members                 |         0 |      0.00 |         0 |      0.00 |         0 |      0.00 |             0 |          2 |          0 |              0 |              0 |                0
+ wallet_addresses                     |         0 |      0.00 |         0 |      0.00 |         0 |      0.00 |             0 |          2 |          0 |              0 |              0 |                0
+ asset_aliases                        |         0 |      0.00 |         0 |      0.00 |         0 |      0.00 |             0 |          0 |          0 |              0 |              0 |                0
+ strategy_instances                   |         0 |      0.00 |         0 |      0.00 |         0 |      0.00 |             0 |          0 |          0 |              0 |              0 |                0
+ assets                               |         0 |      0.00 |         0 |      0.00 |         0 |      0.00 |             0 |         72 |         48 |              0 |              0 |                0
+ trader_wallet_event_202608           |         0 |      0.00 |         0 |      0.00 |         0 |      0.00 |             0 |       3652 |         19 |              0 |              0 |                0
+ fills                                |         0 |      0.00 |         0 |      0.00 |         0 |      0.00 |             0 |          0 |          0 |              0 |              0 |                0
+ users                                |         0 |      0.00 |         0 |      0.00 |         0 |      0.00 |             0 |          3 |          2 |              0 |              0 |                0
+ trader_wallet_event_202701           |         0 |      0.00 |         0 |      0.00 |         0 |      0.00 |             0 |          0 |          0 |              0 |              0 |                0
+ strategy_decisions                   |         0 |      0.00 |         0 |      0.00 |         0 |      0.00 |             0 |          0 |          0 |              0 |              0 |                0
+ trader_fill_buffer_202512            |         0 |      0.00 |         0 |      0.00 |         0 |      0.00 |             0 |          0 |          0 |             58 |             45 |                1
+ trader_trades_202702                 |         0 |      0.00 |         0 |      0.00 |         0 |      0.00 |             0 |          0 |          0 |              0 |              0 |                0
+ trader_fill_buffer_202609            |         0 |      0.00 |         0 |      0.00 |         0 |      0.00 |             0 |          0 |          0 |             14 |             89 |                1
+ fee_schedule                         |         0 |      0.00 |         0 |      0.00 |         0 |      0.00 |             0 |          0 |          0 |              0 |              0 |                0
+ execution_legs                       |         0 |      0.00 |         0 |      0.00 |         0 |      0.00 |             0 |          0 |          0 |              0 |              0 |                0
+ trader_wallet_event_state            |         0 |      0.00 |         0 |      0.00 |         0 |      0.00 |             0 |     755169 |       1548 |              0 |              0 |                0
+ trader_incremental_backfill_progress |         0 |      0.00 |         0 |      0.00 |         0 |      0.00 |             0 |      24207 |          0 |              0 |              0 |                0
+ paper_positions                      |         0 |      0.00 |         0 |      0.00 |         0 |      0.00 |             0 |          0 |          0 |              0 |              0 |                0
+ risk_decisions                       |         0 |      0.00 |         0 |      0.00 |         0 |      0.00 |             0 |          0 |          0 |              0 |              0 |                0
+ trader_fill_buffer_202702            |         0 |      0.00 |         0 |      0.00 |         0 |      0.00 |             0 |          0 |          0 |              0 |             45 |                0
+ wallet_nonces                        |         0 |      0.00 |         0 |      0.00 |         0 |      0.00 |             0 |          8 |          2 |              0 |              0 |                0
+ venues                               |         0 |      0.00 |         0 |      0.00 |         0 |      0.00 |             0 |          4 |          0 |           5389 |              0 |                0
+ copy_signals                         |         0 |      0.00 |         0 |      0.00 |         0 |      0.00 |             0 |          0 |          0 |              4 |              0 |                0
+ trader_wallet_event_202512           |         0 |      0.00 |         0 |      0.00 |         0 |      0.00 |             0 |       2991 |          0 |              0 |              0 |                0
+ trader_fill_buffer_202607            |         0 |      0.00 |         0 |      0.00 |         0 |      0.00 |             0 |          0 |          4 |             58 |             45 |                0
+ telegram_bindings                    |         0 |      0.00 |         0 |      0.00 |         0 |      0.00 |             0 |          1 |          0 |              4 |              0 |                0
+ instruments                          |         0 |      0.00 |         0 |      0.00 |         0 |      0.00 |             0 |       1045 |          0 |              0 |            282 |                0
+ tenants                              |         0 |      0.00 |         0 |      0.00 |         0 |      0.00 |             0 |          0 |          0 |              0 |              0 |                0
+ trader_wallet_cycle_state            |         0 |      0.00 |         0 |      0.00 |         0 |      0.00 |             0 |      91960 |       1470 |              0 |              0 |                0
+ trader_trades                        |         0 |      0.00 |         0 |      0.00 |         0 |      0.00 |             0 |          0 |          0 |              0 |              0 |                0
+ position_contributions               |         0 |      0.00 |         0 |      0.00 |         0 |      0.00 |             0 |          0 |          0 |              0 |              0 |                0
+ trader_fill_buffer                   |         0 |      0.00 |         0 |      0.00 |         0 |      0.00 |             0 |          0 |          0 |              0 |              0 |                0
+ venue_instruments                    |         0 |      0.00 |         0 |      0.00 |         0 |      0.00 |             0 |       1876 |          0 |              0 |           3875 |                0
+ trader_fill_buffer_202603            |         0 |      0.00 |         0 |      0.00 |         0 |      0.00 |             0 |          0 |          1 |             58 |             45 |                0
+ trader_leaderboard_ref               |         0 |      0.00 |         0 |      0.00 |         0 |      0.00 |             0 |       6224 |          0 |              0 |            348 |                0
+ trader_wallet_event_202602           |         0 |      0.00 |         0 |      0.00 |         0 |      0.00 |             0 |       1539 |          0 |              0 |              0 |                0
+ orders                               |         0 |      0.00 |         0 |      0.00 |         0 |      0.00 |             0 |          0 |          0 |              0 |              0 |                0
+ trader_follows                       |         0 |      0.00 |         0 |      0.00 |         0 |      0.00 |             0 |          1 |          0 |              4 |              0 |                0
+ trader_bucket_markets                |         0 |      0.00 |         0 |      0.00 |         0 |      0.00 |             0 |       3608 |          0 |              0 |              0 |                0
+ trader_fill_buffer_202602            |         0 |      0.00 |         0 |      0.00 |         0 |      0.00 |             0 |          0 |          9 |             58 |             45 |                0
+ market_trades                        |         0 |      0.00 |         0 |      0.00 |         0 |      0.00 |             0 |          0 |          0 |              0 |              0 |                0
+ venue_accounts                       |         0 |      0.00 |         0 |      0.00 |         0 |      0.00 |             0 |          0 |          0 |              0 |              0 |                0
+ trader_bucket_detail                 |         0 |      0.00 |         0 |      0.00 |         0 |      0.00 |             0 |         44 |          0 |              0 |              0 |                0
+ watched_markets                      |         0 |      0.00 |         0 |      0.00 |         0 |      0.00 |             0 |          0 |          0 |              0 |              0 |                0
+ unified_instrument_states            |         0 |      0.00 |         0 |      0.00 |         0 |      0.00 |             0 |          0 |          0 |              0 |              0 |                0
+ trader_wallet_event_202603           |         0 |      0.00 |         0 |      0.00 |         0 |      0.00 |             0 |       1407 |          0 |              0 |              0 |                0
+ trader_trades_202611                 |         0 |      0.00 |         0 |      0.00 |         0 |      0.00 |             0 |    1526624 |     241494 |              0 |              0 |                0
+ copy_configs                         |         0 |      0.00 |         0 |      0.00 |         0 |      0.00 |             0 |          0 |          0 |              0 |              0 |                0
+ idempotency_keys                     |         0 |      0.00 |         0 |      0.00 |         0 |      0.00 |             0 |          0 |          0 |              0 |              0 |                0
+ market_tickers                       |         0 |      0.00 |         0 |      0.00 |         0 |      0.00 |             0 |          0 |          0 |              0 |              0 |                0
+ trader_wallet_event_202606           |         0 |      0.00 |         0 |      0.00 |         0 |      0.00 |             0 |        491 |          2 |              0 |              0 |                0
+ asset_logos                          |         0 |      0.00 |         0 |      0.00 |         0 |      0.00 |             0 |        121 |          0 |              0 |              0 |                0
+ trader_wallet_event                  |         0 |      0.00 |         0 |      0.00 |         0 |      0.00 |             0 |          0 |          0 |              0 |              0 |                0
+ asset_provider_refs                  |         0 |      0.00 |         0 |      0.00 |         0 |      0.00 |             0 |         72 |         31 |              0 |              0 |                0
+ trader_trades_202701                 |         0 |      0.00 |         0 |      0.00 |         0 |      0.00 |             0 |          0 |          0 |              0 |              0 |                0
+ paper_fills                          |         0 |      0.00 |         0 |      0.00 |         0 |      0.00 |             0 |          0 |          0 |              0 |              0 |                0
+ reconciliation_items                 |         0 |      0.00 |         0 |      0.00 |         0 |      0.00 |             0 |          0 |          0 |              0 |              0 |                0
+ trader_bucket_projector_state        |         0 |      0.00 |         0 |      0.00 |         0 |      0.00 |             0 |          0 |          0 |              0 |              0 |                0
+ trader_overview_snapshots            |         0 |      0.00 |         0 |      0.00 |         0 |      0.00 |             0 |          1 |          1 |              0 |              0 |                0
+ trader_wallet_event_202604           |         0 |      0.00 |         0 |      0.00 |         0 |      0.00 |             0 |        997 |          5 |              0 |              0 |                0
+ strategy_types                       |         0 |      0.00 |         0 |      0.00 |         0 |      0.00 |             0 |          0 |          0 |              0 |              0 |                0
+ system_events                        |         0 |      0.00 |         0 |      0.00 |         0 |      0.00 |             0 |          0 |          0 |              0 |              0 |                0
+ opportunity_legs                     |         0 |      0.00 |         0 |      0.00 |         0 |      0.00 |             0 |          0 |          0 |              0 |              0 |                0
+ trader_fill_buffer_202701            |         0 |      0.00 |         0 |      0.00 |         0 |      0.00 |             0 |          0 |          0 |              0 |             45 |                0
+ migration_state                      |         0 |      0.00 |         0 |      0.00 |         0 |      0.00 |             0 |          0 |          0 |              0 |              0 |                0
+ risk_policies                        |         0 |      0.00 |         0 |      0.00 |         0 |      0.00 |             0 |          0 |          0 |              0 |              0 |                0
+ trader_fill_buffer_202604            |         0 |      0.00 |         0 |      0.00 |         0 |      0.00 |             0 |          0 |          8 |             58 |             45 |                0
+ trader_fill_buffer_202605            |         0 |      0.00 |         0 |      0.00 |         0 |      0.00 |             0 |          0 |         27 |             58 |             45 |                0
+ trader_bucket_counts                 |         0 |      0.00 |         0 |      0.00 |         0 |      0.00 |             0 |         44 |          0 |              0 |              0 |                0
+(118 rows)
+
+--- 60s delta: pg_stat_user_indexes (hot tables, scan delta) ---
+         table_name         |                           index_name                            | idx_scan_delta | idx_tup_read_delta | idx_tup_fetch_delta 
+----------------------------+-----------------------------------------------------------------+----------------+--------------------+---------------------
+ trader_wallet_event_202612 | trader_wallet_event_202612_dedup_key_occurred_at_key            |          18210 |              14434 |               14434
+ mark_snapshot              | mark_snapshot_pkey                                              |          11783 |             130231 |               11783
+ trader_registry            | idx_trader_registry_wallet_prefix                               |           7837 |               7837 |                7837
+ trader_fill_buffer_202612  | trader_fill_buffer_202612_venue_id_wallet_address_market_ex_key |           1797 |                 46 |                  44
+ trader_registry            | trader_registry_pkey                                            |           1334 |              22291 |                1333
+ trader_equity_intraday     | trader_equity_intraday_pkey                                     |           1285 |                  0 |                   0
+ trader_sync_state          | trader_sync_state_pkey                                          |            418 |               1099 |                 418
+ trader_trades_202612       | trader_trades_202612_pkey                                       |            373 |                276 |                   0
+ trader_period_metrics      | trader_period_metrics_pkey                                      |            280 |                295 |                 280
+ trader_trades_202612       | trader_trades_202612_venue_id_wallet_address_closed_at_idx      |            210 |                991 |                 682
+ trader_fill_buffer_202612  | trader_fill_buffer_202612_venue_id_wallet_address_filled_at_idx |            207 |               6781 |                6258
+ trader_fill_buffer_202609  | trader_fill_buffer_202609_venue_id_wallet_address_market_fi_idx |             89 |                  0 |                   0
+ trader_fill_buffer_202512  | trader_fill_buffer_202512_venue_id_wallet_address_market_fi_idx |             45 |                  0 |                   0
+ trader_fill_buffer_202601  | trader_fill_buffer_202601_venue_id_wallet_address_market_fi_idx |             45 |                  0 |                   0
+ trader_fill_buffer_202602  | trader_fill_buffer_202602_venue_id_wallet_address_market_fi_idx |             45 |                  0 |                   0
+ trader_fill_buffer_202603  | trader_fill_buffer_202603_venue_id_wallet_address_market_fi_idx |             45 |                  0 |                   0
+ trader_fill_buffer_202604  | trader_fill_buffer_202604_venue_id_wallet_address_market_fi_idx |             45 |                  0 |                   0
+ trader_fill_buffer_202605  | trader_fill_buffer_202605_venue_id_wallet_address_market_fi_idx |             45 |                  0 |                   0
+ trader_fill_buffer_202606  | trader_fill_buffer_202606_venue_id_wallet_address_market_fi_idx |             45 |                  0 |                   0
+ trader_fill_buffer_202607  | trader_fill_buffer_202607_venue_id_wallet_address_market_fi_idx |             45 |                  0 |                   0
+ trader_fill_buffer_202608  | trader_fill_buffer_202608_venue_id_wallet_address_market_fi_idx |             45 |                  0 |                   0
+ trader_fill_buffer_202610  | trader_fill_buffer_202610_venue_id_wallet_address_market_fi_idx |             45 |                  0 |                   0
+ trader_fill_buffer_202611  | trader_fill_buffer_202611_venue_id_wallet_address_market_fi_idx |             45 |                 28 |                  28
+ trader_fill_buffer_202612  | trader_fill_buffer_202612_venue_id_wallet_address_market_fi_idx |             45 |              29245 |               28893
+ trader_fill_buffer_202701  | trader_fill_buffer_202701_venue_id_wallet_address_market_fi_idx |             45 |                  0 |                   0
+ trader_fill_buffer_202702  | trader_fill_buffer_202702_venue_id_wallet_address_market_fi_idx |             45 |                  0 |                   0
+ trader_fill_buffer_202611  | trader_fill_buffer_202611_venue_id_wallet_address_market_ex_key |             27 |                  0 |                   0
+ trader_wallet_event_202611 | trader_wallet_event_202611_dedup_key_occurred_at_key            |             27 |                  3 |                   3
+ trader_equity_intraday     | idx_equity_intraday_wallet                                      |              0 |                  0 |                   0
+ trader_fill_buffer_202512  | trader_fill_buffer_202512_venue_id_wallet_address_filled_at_idx |              0 |                  0 |                   0
+ trader_fill_buffer_202512  | trader_fill_buffer_202512_venue_id_wallet_address_market_ex_key |              0 |                  0 |                   0
+ trader_fill_buffer_202601  | trader_fill_buffer_202601_venue_id_wallet_address_filled_at_idx |              0 |                  0 |                   0
+ trader_fill_buffer_202601  | trader_fill_buffer_202601_venue_id_wallet_address_market_ex_key |              0 |                  0 |                   0
+ trader_fill_buffer_202602  | trader_fill_buffer_202602_venue_id_wallet_address_filled_at_idx |              0 |                  0 |                   0
+ trader_fill_buffer_202602  | trader_fill_buffer_202602_venue_id_wallet_address_market_ex_key |              0 |                  0 |                   0
+ trader_fill_buffer_202603  | trader_fill_buffer_202603_venue_id_wallet_address_filled_at_idx |              0 |                  0 |                   0
+ trader_fill_buffer_202603  | trader_fill_buffer_202603_venue_id_wallet_address_market_ex_key |              0 |                  0 |                   0
+ trader_fill_buffer_202604  | trader_fill_buffer_202604_venue_id_wallet_address_filled_at_idx |              0 |                  0 |                   0
+ trader_fill_buffer_202604  | trader_fill_buffer_202604_venue_id_wallet_address_market_ex_key |              0 |                  0 |                   0
+ trader_fill_buffer_202605  | trader_fill_buffer_202605_venue_id_wallet_address_filled_at_idx |              0 |                  0 |                   0
+ trader_fill_buffer_202605  | trader_fill_buffer_202605_venue_id_wallet_address_market_ex_key |              0 |                  0 |                   0
+ trader_fill_buffer_202606  | trader_fill_buffer_202606_venue_id_wallet_address_filled_at_idx |              0 |                  0 |                   0
+ trader_fill_buffer_202606  | trader_fill_buffer_202606_venue_id_wallet_address_market_ex_key |              0 |                  0 |                   0
+ trader_fill_buffer_202607  | trader_fill_buffer_202607_venue_id_wallet_address_filled_at_idx |              0 |                  0 |                   0
+ trader_fill_buffer_202607  | trader_fill_buffer_202607_venue_id_wallet_address_market_ex_key |              0 |                  0 |                   0
+ trader_fill_buffer_202608  | trader_fill_buffer_202608_venue_id_wallet_address_filled_at_idx |              0 |                  0 |                   0
+ trader_fill_buffer_202608  | trader_fill_buffer_202608_venue_id_wallet_address_market_ex_key |              0 |                  0 |                   0
+ trader_fill_buffer_202609  | trader_fill_buffer_202609_venue_id_wallet_address_filled_at_idx |              0 |                  0 |                   0
+ trader_fill_buffer_202609  | trader_fill_buffer_202609_venue_id_wallet_address_market_ex_key |              0 |                  0 |                   0
+ trader_fill_buffer_202610  | trader_fill_buffer_202610_venue_id_wallet_address_filled_at_idx |              0 |                  0 |                   0
+ trader_fill_buffer_202610  | trader_fill_buffer_202610_venue_id_wallet_address_market_ex_key |              0 |                  0 |                   0
+ trader_fill_buffer_202611  | trader_fill_buffer_202611_venue_id_wallet_address_filled_at_idx |              0 |                  0 |                   0
+ trader_fill_buffer_202701  | trader_fill_buffer_202701_venue_id_wallet_address_filled_at_idx |              0 |                  0 |                   0
+ trader_fill_buffer_202701  | trader_fill_buffer_202701_venue_id_wallet_address_market_ex_key |              0 |                  0 |                   0
+ trader_fill_buffer_202702  | trader_fill_buffer_202702_venue_id_wallet_address_filled_at_idx |              0 |                  0 |                   0
+ trader_fill_buffer_202702  | trader_fill_buffer_202702_venue_id_wallet_address_market_ex_key |              0 |                  0 |                   0
+ trader_period_metrics      | idx_period_metrics_cover                                        |              0 |                  0 |                   0
+ trader_period_metrics      | idx_trader_metrics_last_trade                                   |              0 |                  0 |                   0
+ trader_period_metrics      | idx_trader_metrics_pnl                                          |              0 |                  0 |                   0
+ trader_period_metrics      | idx_trader_metrics_roi                                          |              0 |                  0 |                   0
+ trader_period_metrics      | idx_trader_metrics_trade_count                                  |              0 |                  0 |                   0
+ trader_period_metrics      | idx_trader_metrics_volume                                       |              0 |                  0 |                   0
+ trader_period_metrics      | idx_trader_metrics_win_rate                                     |              0 |                  0 |                   0
+ trader_registry            | idx_trader_registry_display_trgm                                |              0 |                  0 |                   0
+ trader_registry            | idx_trader_registry_last_seen                                   |              0 |                  0 |                   0
+ trader_sync_state          | idx_trader_sync_state_error_due                                 |              0 |                  0 |                   0
+ trader_sync_state          | idx_trader_sync_state_scan                                      |              0 |                  0 |                   0
+ trader_trades_202611       | trader_trades_202611_pkey                                       |              0 |                  0 |                   0
+ trader_trades_202611       | trader_trades_202611_venue_id_market_closed_at_idx              |              0 |                  0 |                   0
+ trader_trades_202611       | trader_trades_202611_venue_id_wallet_address_closed_at_idx      |              0 |                  0 |                   0
+ trader_trades_202612       | trader_trades_202612_venue_id_market_closed_at_idx              |              0 |                  0 |                   0
+ trader_trades_202701       | trader_trades_202701_pkey                                       |              0 |                  0 |                   0
+ trader_trades_202701       | trader_trades_202701_venue_id_market_closed_at_idx              |              0 |                  0 |                   0
+ trader_trades_202701       | trader_trades_202701_venue_id_wallet_address_closed_at_idx      |              0 |                  0 |                   0
+ trader_trades_202702       | trader_trades_202702_pkey                                       |              0 |                  0 |                   0
+ trader_trades_202702       | trader_trades_202702_venue_id_market_closed_at_idx              |              0 |                  0 |                   0
+ trader_trades_202702       | trader_trades_202702_venue_id_wallet_address_closed_at_idx      |              0 |                  0 |                   0
+ trader_wallet_event_202512 | trader_wallet_event_202512_dedup_key_occurred_at_key            |              0 |                  0 |                   0
+ trader_wallet_event_202512 | trader_wallet_event_202512_pkey                                 |              0 |                  0 |                   0
+ trader_wallet_event_202512 | trader_wallet_event_202512_venue_id_wallet_address_coin_occ_idx |              0 |                  0 |                   0
+ trader_wallet_event_202512 | trader_wallet_event_202512_venue_id_wallet_address_occurred_idx |              0 |                  0 |                   0
+ trader_wallet_event_202601 | trader_wallet_event_202601_dedup_key_occurred_at_key            |              0 |                  0 |                   0
+ trader_wallet_event_202601 | trader_wallet_event_202601_pkey                                 |              0 |                  0 |                   0
+ trader_wallet_event_202601 | trader_wallet_event_202601_venue_id_wallet_address_coin_occ_idx |              0 |                  0 |                   0
+ trader_wallet_event_202601 | trader_wallet_event_202601_venue_id_wallet_address_occurred_idx |              0 |                  0 |                   0
+ trader_wallet_event_202602 | trader_wallet_event_202602_dedup_key_occurred_at_key            |              0 |                  0 |                   0
+ trader_wallet_event_202602 | trader_wallet_event_202602_pkey                                 |              0 |                  0 |                   0
+ trader_wallet_event_202602 | trader_wallet_event_202602_venue_id_wallet_address_coin_occ_idx |              0 |                  0 |                   0
+ trader_wallet_event_202602 | trader_wallet_event_202602_venue_id_wallet_address_occurred_idx |              0 |                  0 |                   0
+ trader_wallet_event_202603 | trader_wallet_event_202603_dedup_key_occurred_at_key            |              0 |                  0 |                   0
+ trader_wallet_event_202603 | trader_wallet_event_202603_pkey                                 |              0 |                  0 |                   0
+ trader_wallet_event_202603 | trader_wallet_event_202603_venue_id_wallet_address_coin_occ_idx |              0 |                  0 |                   0
+ trader_wallet_event_202603 | trader_wallet_event_202603_venue_id_wallet_address_occurred_idx |              0 |                  0 |                   0
+ trader_wallet_event_202604 | trader_wallet_event_202604_dedup_key_occurred_at_key            |              0 |                  0 |                   0
+ trader_wallet_event_202604 | trader_wallet_event_202604_pkey                                 |              0 |                  0 |                   0
+ trader_wallet_event_202604 | trader_wallet_event_202604_venue_id_wallet_address_coin_occ_idx |              0 |                  0 |                   0
+ trader_wallet_event_202604 | trader_wallet_event_202604_venue_id_wallet_address_occurred_idx |              0 |                  0 |                   0
+ trader_wallet_event_202605 | trader_wallet_event_202605_dedup_key_occurred_at_key            |              0 |                  0 |                   0
+ trader_wallet_event_202605 | trader_wallet_event_202605_pkey                                 |              0 |                  0 |                   0
+ trader_wallet_event_202605 | trader_wallet_event_202605_venue_id_wallet_address_coin_occ_idx |              0 |                  0 |                   0
+ trader_wallet_event_202605 | trader_wallet_event_202605_venue_id_wallet_address_occurred_idx |              0 |                  0 |                   0
+ trader_wallet_event_202606 | trader_wallet_event_202606_dedup_key_occurred_at_key            |              0 |                  0 |                   0
+ trader_wallet_event_202606 | trader_wallet_event_202606_pkey                                 |              0 |                  0 |                   0
+ trader_wallet_event_202606 | trader_wallet_event_202606_venue_id_wallet_address_coin_occ_idx |              0 |                  0 |                   0
+ trader_wallet_event_202606 | trader_wallet_event_202606_venue_id_wallet_address_occurred_idx |              0 |                  0 |                   0
+ trader_wallet_event_202607 | trader_wallet_event_202607_dedup_key_occurred_at_key            |              0 |                  0 |                   0
+ trader_wallet_event_202607 | trader_wallet_event_202607_pkey                                 |              0 |                  0 |                   0
+ trader_wallet_event_202607 | trader_wallet_event_202607_venue_id_wallet_address_coin_occ_idx |              0 |                  0 |                   0
+ trader_wallet_event_202607 | trader_wallet_event_202607_venue_id_wallet_address_occurred_idx |              0 |                  0 |                   0
+ trader_wallet_event_202608 | trader_wallet_event_202608_dedup_key_occurred_at_key            |              0 |                  0 |                   0
+ trader_wallet_event_202608 | trader_wallet_event_202608_pkey                                 |              0 |                  0 |                   0
+ trader_wallet_event_202608 | trader_wallet_event_202608_venue_id_wallet_address_coin_occ_idx |              0 |                  0 |                   0
+ trader_wallet_event_202608 | trader_wallet_event_202608_venue_id_wallet_address_occurred_idx |              0 |                  0 |                   0
+ trader_wallet_event_202609 | trader_wallet_event_202609_dedup_key_occurred_at_key            |              0 |                  0 |                   0
+ trader_wallet_event_202609 | trader_wallet_event_202609_pkey                                 |              0 |                  0 |                   0
+ trader_wallet_event_202609 | trader_wallet_event_202609_venue_id_wallet_address_coin_occ_idx |              0 |                  0 |                   0
+ trader_wallet_event_202609 | trader_wallet_event_202609_venue_id_wallet_address_occurred_idx |              0 |                  0 |                   0
+ trader_wallet_event_202610 | trader_wallet_event_202610_dedup_key_occurred_at_key            |              0 |                  0 |                   0
+ trader_wallet_event_202610 | trader_wallet_event_202610_pkey                                 |              0 |                  0 |                   0
+ trader_wallet_event_202610 | trader_wallet_event_202610_venue_id_wallet_address_coin_occ_idx |              0 |                  0 |                   0
+ trader_wallet_event_202610 | trader_wallet_event_202610_venue_id_wallet_address_occurred_idx |              0 |                  0 |                   0
+ trader_wallet_event_202611 | trader_wallet_event_202611_pkey                                 |              0 |                  0 |                   0
+ trader_wallet_event_202611 | trader_wallet_event_202611_venue_id_wallet_address_coin_occ_idx |              0 |                  0 |                   0
+ trader_wallet_event_202611 | trader_wallet_event_202611_venue_id_wallet_address_occurred_idx |              0 |                  0 |                   0
+ trader_wallet_event_202612 | trader_wallet_event_202612_pkey                                 |              0 |                  0 |                   0
+ trader_wallet_event_202612 | trader_wallet_event_202612_venue_id_wallet_address_coin_occ_idx |              0 |                  0 |                   0
+ trader_wallet_event_202612 | trader_wallet_event_202612_venue_id_wallet_address_occurred_idx |              0 |                  0 |                   0
+ trader_wallet_event_202701 | trader_wallet_event_202701_dedup_key_occurred_at_key            |              0 |                  0 |                   0
+ trader_wallet_event_202701 | trader_wallet_event_202701_pkey                                 |              0 |                  0 |                   0
+ trader_wallet_event_202701 | trader_wallet_event_202701_venue_id_wallet_address_coin_occ_idx |              0 |                  0 |                   0
+ trader_wallet_event_202701 | trader_wallet_event_202701_venue_id_wallet_address_occurred_idx |              0 |                  0 |                   0
+ trader_wallet_event_202702 | trader_wallet_event_202702_dedup_key_occurred_at_key            |              0 |                  0 |                   0
+ trader_wallet_event_202702 | trader_wallet_event_202702_pkey                                 |              0 |                  0 |                   0
+ trader_wallet_event_202702 | trader_wallet_event_202702_venue_id_wallet_address_coin_occ_idx |              0 |                  0 |                   0
+ trader_wallet_event_202702 | trader_wallet_event_202702_venue_id_wallet_address_occurred_idx |              0 |                  0 |                   0
+ trader_wallet_event_state  | trader_wallet_event_state_pkey                                  |              0 |                  0 |                   0
+(136 rows)
+
+--- END OF SAMPLER ---

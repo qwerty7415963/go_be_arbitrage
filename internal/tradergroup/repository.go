@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
@@ -34,6 +35,12 @@ type Repository struct {
 	transferCache   sync.Map
 	fundingFetcher  func(ctx context.Context, venueCode, addr string, startMs, endMs int64) ([]hyperliquid.FundingUpdate, error)
 	notifyRepo      *notify.Repository
+	cashflowWorker  *cashflowWorker
+	cashflowQueries atomic.Int64
+	summaryWorker   *groupSummaryWorker
+	// summaryBeforePublish is a test seam invoked after a summary is computed
+	// and before the version-guarded publish transaction.
+	summaryBeforePublish func(groupID uuid.UUID, period string)
 }
 
 func NewRepository(pool *pgxpool.Pool, capProviders ...WalletCapProvider) *Repository {
@@ -41,6 +48,7 @@ func NewRepository(pool *pgxpool.Pool, capProviders ...WalletCapProvider) *Repos
 	if len(capProviders) > 0 {
 		r.capProvider = capProviders[0]
 	}
+	r.summaryWorker = newGroupSummaryWorker(r)
 	return r
 }
 
@@ -167,47 +175,11 @@ func (r *Repository) List(ctx context.Context, userID uuid.UUID, params ListGrou
 		}
 	}
 
-	// base groups
-	q := `SELECT id, name, description, is_favorite, notify_enabled, created_at, updated_at
-		FROM trader_groups WHERE user_id = $1`
-	args := []interface{}{userID}
-	if params.Search != "" {
-		q += ` AND (name ILIKE $2 OR description ILIKE $2)`
-		args = append(args, "%"+params.Search+"%")
-	}
-	if params.Favorite != nil {
-		idx := len(args) + 1
-		q += fmt.Sprintf(` AND is_favorite = $%d`, idx)
-		args = append(args, *params.Favorite)
-	}
-	q += ` ORDER BY name ASC`
-	rows, err := r.pool.Query(ctx, q, args...)
+	now := time.Now().UTC()
+	groups, err := r.loadGroupBases(ctx, userID, params)
 	if err != nil {
 		return nil, 0, err
 	}
-	type baseGroup struct {
-		id            uuid.UUID
-		name          string
-		description   string
-		isFavorite    bool
-		notifyEnabled bool
-		createdAt     time.Time
-		updatedAt     time.Time
-	}
-	var groups []baseGroup
-	for rows.Next() {
-		var g baseGroup
-		if err := rows.Scan(&g.id, &g.name, &g.description, &g.isFavorite, &g.notifyEnabled, &g.createdAt, &g.updatedAt); err != nil {
-			rows.Close()
-			return nil, 0, err
-		}
-		groups = append(groups, g)
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
-		return nil, 0, err
-	}
-
 	if len(groups) == 0 {
 		return []*GroupListItem{}, 0, nil
 	}
@@ -216,488 +188,52 @@ func (r *Repository) List(ctx context.Context, userID uuid.UUID, params ListGrou
 	for _, g := range groups {
 		groupIDs = append(groupIDs, g.id)
 	}
+	groupFollowedCount := r.loadGroupFollowedCounts(ctx, groupIDs, userID)
 
-	// batch followed counts
-	groupFollowedCount := map[uuid.UUID]int{}
-	if len(groupIDs) > 0 {
-		frows, err := r.pool.Query(ctx, `
-			SELECT m.group_id, COUNT(DISTINCT f.wallet_address)::int
-			FROM trader_group_members m
-			LEFT JOIN trader_follows f
-			  ON f.venue_id = m.venue_id AND f.wallet_address = m.wallet_address AND f.user_id = $2
-			WHERE m.group_id = ANY($1)
-			GROUP BY m.group_id`, groupIDs, userID)
-		if err == nil {
-			for frows.Next() {
-				var gid uuid.UUID
-				var n int
-				if err := frows.Scan(&gid, &n); err == nil {
-					groupFollowedCount[gid] = n
-				}
-			}
-			frows.Close()
+	summaries, serr := r.loadGroupSummaries(ctx, groupIDs, params.Period)
+	if serr != nil {
+		summaries = map[uuid.UUID]groupSummary{}
+	}
+
+	itemsByGroup := make(map[uuid.UUID]*GroupListItem, len(groups))
+	var fallback []groupBase
+	var staleCount int64
+	for _, g := range groups {
+		s, ok := summaries[g.id]
+		if ok && summaryUsable(s, now) {
+			itemsByGroup[g.id] = groupItemFromSummary(g, s, groupFollowedCount[g.id])
+			continue
+		}
+		fallback = append(fallback, g)
+		staleCount++
+	}
+	if staleCount > 0 && r.summaryWorker != nil {
+		r.summaryWorker.recordStaleReads(staleCount)
+		for _, g := range fallback {
+			r.summaryWorker.enqueue(groupSummaryJob{groupID: g.id, period: params.Period})
 		}
 	}
-
-	// batch membership
-	mrows, err := r.pool.Query(ctx, `
-		SELECT group_id, venue_id, wallet_address
-		FROM trader_group_members
-		WHERE group_id = ANY($1)`, groupIDs)
-	if err != nil {
-		return nil, 0, err
-	}
-	groupWallets := map[uuid.UUID][]walletKey{}
-	allKeys := []walletKey{}
-	for mrows.Next() {
-		var gid uuid.UUID
-		var vid uuid.UUID
-		var addr string
-		if err := mrows.Scan(&gid, &vid, &addr); err != nil {
-			mrows.Close()
+	if len(fallback) > 0 {
+		liveItems, err := r.computeGroupItemsLive(ctx, fallback, params.Period, now)
+		if err != nil {
 			return nil, 0, err
 		}
-		k := walletKey{venueID: vid, addr: strings.ToLower(strings.TrimSpace(addr))}
-		groupWallets[gid] = append(groupWallets[gid], k)
-		allKeys = append(allKeys, k)
-	}
-	mrows.Close()
-	if err := mrows.Err(); err != nil {
-		return nil, 0, err
-	}
-	allKeys = uniqueKeys(allKeys)
-
-	// batch fetch wallet data
-	summaryAV := map[walletKey]*float64{}
-	positionsUPNL := map[walletKey]*float64{}
-	positionsCount := map[walletKey]int{}
-	syncStatus := map[walletKey]string{}
-	syncLast := map[walletKey]*time.Time{}
-	periodMetrics := map[walletKey]*trader.PeriodMetrics{}
-	equityDays := map[walletKey][]struct {
-		date  time.Time
-		start *float64
-		end   *float64
-	}{}
-	latestEquityEnd := map[walletKey]*float64{}
-	equityInWindow := map[walletKey]bool{}
-
-	if len(allKeys) > 0 {
-		vids, addrs := splitKeys(allKeys)
-
-		// summary
-		srows, err := r.pool.Query(ctx, `
-			SELECT venue_id, wallet_address, account_value
-			FROM trader_position_summary
-			WHERE (venue_id, wallet_address) IN (SELECT unnest($1::uuid[]), unnest($2::text[]))`, vids, addrs)
-		if err == nil {
-			for srows.Next() {
-				var vid uuid.UUID
-				var addr string
-				var av *float64
-				if err := srows.Scan(&vid, &addr, &av); err != nil {
-					continue
-				}
-				summaryAV[walletKey{venueID: vid, addr: strings.ToLower(strings.TrimSpace(addr))}] = av
-			}
-			srows.Close()
-		}
-
-		// positions aggregate
-		prows, err := r.pool.Query(ctx, `
-			SELECT venue_id, wallet_address, SUM(unrealized_pnl), COUNT(*)::int
-			FROM trader_positions
-			WHERE (venue_id, wallet_address) IN (SELECT unnest($1::uuid[]), unnest($2::text[]))
-			GROUP BY venue_id, wallet_address`, vids, addrs)
-		if err == nil {
-			for prows.Next() {
-				var vid uuid.UUID
-				var addr string
-				var upnl *float64
-				var cnt int
-				if err := prows.Scan(&vid, &addr, &upnl, &cnt); err != nil {
-					continue
-				}
-				k := walletKey{venueID: vid, addr: strings.ToLower(strings.TrimSpace(addr))}
-				positionsUPNL[k] = upnl
-				positionsCount[k] = cnt
-			}
-			prows.Close()
-		}
-
-		// sync state
-		ssrows, err := r.pool.Query(ctx, `
-			SELECT venue_id, wallet_address, sync_status, last_positions_sync_at
-			FROM trader_sync_state
-			WHERE (venue_id, wallet_address) IN (SELECT unnest($1::uuid[]), unnest($2::text[]))`, vids, addrs)
-		if err == nil {
-			for ssrows.Next() {
-				var vid uuid.UUID
-				var addr string
-				var status string
-				var last *time.Time
-				if err := ssrows.Scan(&vid, &addr, &status, &last); err != nil {
-					continue
-				}
-				k := walletKey{venueID: vid, addr: strings.ToLower(strings.TrimSpace(addr))}
-				syncStatus[k] = status
-				syncLast[k] = last
-			}
-			ssrows.Close()
-		}
-
-		// period metrics
-		pmrows, err := r.pool.Query(ctx, `
-			SELECT venue_id, wallet_address, period, as_of, pnl, realized_pnl, roi, win_rate, trade_count, volume, gross_profit, gross_loss,
-				profit_factor, avg_trade_pnl, long_count, long_wins, short_count, short_wins,
-				max_drawdown_pct, avg_holding_time_sec, last_trade_at, data_status, is_partial, calculation_version
-			FROM trader_period_metrics
-			WHERE period = $1 AND (venue_id, wallet_address) IN (SELECT unnest($2::uuid[]), unnest($3::text[]))`, params.Period, vids, addrs)
-		if err == nil {
-			for pmrows.Next() {
-				var prow periodRow
-				var vid uuid.UUID
-				var addr string
-				// scan into temp variables with vid/addr first
-				var period *string
-				var asOf *time.Time
-				var pnl, realizedPnL, roi, winRate, volume, grossProfit, grossLoss, profitFactor, avgTradePnL, maxDD, avgHold *float64
-				var tradeCount, longCount, longWins, shortCount, shortWins *int64
-				var lastTradeAt *time.Time
-				var dataStatus *string
-				var isPartial *bool
-				var calcVer *int
-				if err := pmrows.Scan(&vid, &addr, &period, &asOf, &pnl, &realizedPnL, &roi, &winRate, &tradeCount, &volume, &grossProfit, &grossLoss,
-					&profitFactor, &avgTradePnL, &longCount, &longWins, &shortCount, &shortWins,
-					&maxDD, &avgHold, &lastTradeAt, &dataStatus, &isPartial, &calcVer); err != nil {
-					continue
-				}
-				prow.Period = period
-				prow.AsOf = asOf
-				prow.PnL = pnl
-				prow.RealizedPnL = realizedPnL
-				prow.ROI = roi
-				prow.WinRate = winRate
-				prow.TradeCount = tradeCount
-				prow.Volume = volume
-				prow.GrossProfit = grossProfit
-				prow.GrossLoss = grossLoss
-				prow.ProfitFactor = profitFactor
-				prow.AvgTradePnL = avgTradePnL
-				prow.LongCount = longCount
-				prow.LongWins = longWins
-				prow.ShortCount = shortCount
-				prow.ShortWins = shortWins
-				prow.MaxDrawdownPct = maxDD
-				prow.AvgHoldingTimeSec = avgHold
-				prow.LastTradeAt = lastTradeAt
-				prow.DataStatus = dataStatus
-				prow.IsPartial = isPartial
-				prow.CalculationVersion = calcVer
-				pm := prow.toMetrics(vid, "", strings.ToLower(strings.TrimSpace(addr)), nil)
-				periodMetrics[walletKey{venueID: vid, addr: strings.ToLower(strings.TrimSpace(addr))}] = pm
-			}
-			pmrows.Close()
-		}
-
-		// equity days
-		erows, err := r.pool.Query(ctx, `
-			SELECT venue_id, wallet_address, stat_date,
-			       COALESCE(start_equity_perp, start_equity) AS start_equity,
-			       COALESCE(end_equity_perp, end_equity) AS end_equity
-			FROM trader_equity_daily
-			WHERE (venue_id, wallet_address) IN (SELECT unnest($1::uuid[]), unnest($2::text[]))`, vids, addrs)
-		if err == nil {
-			for erows.Next() {
-				var vid uuid.UUID
-				var addr string
-				var d time.Time
-				var s, e *float64
-				if err := erows.Scan(&vid, &addr, &d, &s, &e); err != nil {
-					continue
-				}
-				k := walletKey{venueID: vid, addr: strings.ToLower(strings.TrimSpace(addr))}
-				equityDays[k] = append(equityDays[k], struct {
-					date  time.Time
-					start *float64
-					end   *float64
-				}{date: d, start: s, end: e})
-				// latest end equity fallback
-				if e != nil {
-					if cur, ok := latestEquityEnd[k]; !ok || cur == nil {
-						v := *e
-						latestEquityEnd[k] = &v
-					}
-				}
-			}
-			erows.Close()
-		}
-		// fix latestEquityEnd to max date
-		latestEquityEnd = map[walletKey]*float64{}
-		for k, days := range equityDays {
-			var latest time.Time
-			var val *float64
-			for _, d := range days {
-				if d.end != nil && (val == nil || d.date.After(latest)) {
-					v := *d.end
-					val = &v
-					latest = d.date
-				}
-			}
-			latestEquityEnd[k] = val
-		}
-	}
-
-	// period from date
-	now := time.Now().UTC()
-	days := 30
-	var fromDate time.Time
-	switch params.Period {
-	case trader.Period1D:
-		days = 1
-		fromDate = now.AddDate(0, 0, -1)
-	case trader.Period7D:
-		days = 7
-		fromDate = now.AddDate(0, 0, -7)
-	case trader.Period30D:
-		days = 30
-		fromDate = now.AddDate(0, 0, -30)
-	case "90D":
-		days = 90
-		fromDate = now.AddDate(0, 0, -90)
-	case trader.PeriodALL:
-		days = 400
-		fromDate = now.AddDate(0, 0, -400)
-	}
-	fromDay := fromDate.Truncate(24 * time.Hour)
-	toDay := now.Truncate(24 * time.Hour)
-
-	for k, days := range equityDays {
-		for _, d := range days {
-			if d.start != nil && d.end != nil && !d.date.Before(fromDay) && !d.date.After(toDay) {
-				equityInWindow[k] = true
-			}
+		for _, it := range liveItems {
+			it.FollowedCount = groupFollowedCount[it.ID]
+			itemsByGroup[it.ID] = it
 		}
 	}
 
 	items := make([]*GroupListItem, 0, len(groups))
 	for _, g := range groups {
-		wallets := groupWallets[g.id]
-		memberCount := len(wallets)
-
-		item := &GroupListItem{
-			ID:            g.id,
-			Name:          g.name,
-			Description:   g.description,
-			IsFavorite:    g.isFavorite,
-			NotifyEnabled: g.notifyEnabled,
-			MemberCount:   memberCount,
-			FollowedCount: groupFollowedCount[g.id],
-			UpdatedAt:     g.updatedAt,
-			OpenPositions: 0,
-		}
-
-		if memberCount == 0 {
-			item.DataStatus = "empty"
-			item.Partial = false
-			item.MissingWallets = 0
-			items = append(items, item)
+		it := itemsByGroup[g.id]
+		if it == nil {
 			continue
 		}
-
-		var (
-			accountValueSum float64
-			hasAccountValue bool
-			unrealizedSum   float64
-			hasUnrealized   bool
-			openPosSum      int
-			missing         int
-			membersWithData int
-			allReady        = true
-			newest          time.Time
-			hasTS           bool
-		)
-		var (
-			volumeSum float64
-			hasVolume bool
-			winSum    int64
-			totalCnt  int64
-			hasWinDen bool
-		)
-
-		// TWR aggregation per day
-		dayAgg := map[time.Time]struct {
-			start float64
-			end   float64
-			has   bool
-		}{}
-		dayFlow := map[time.Time]float64{}
-		flowsOK := true
-
-		for _, wl := range wallets {
-			k := wl
-			// account value
-			av := summaryAV[k]
-			if av == nil {
-				av = latestEquityEnd[k]
-			}
-			hasWalletData := false
-			if av != nil {
-				accountValueSum += *av
-				hasAccountValue = true
-				hasWalletData = true
-			}
-
-			// unrealized pnl
-			upnl := positionsUPNL[k]
-			posCount := positionsCount[k]
-			if upnl != nil {
-				unrealizedSum += *upnl
-				hasUnrealized = true
-				hasWalletData = true
-			}
-			openPosSum += posCount
-			if posCount > 0 {
-				hasWalletData = true
-			}
-
-			// sync status
-			ss := syncStatus[k]
-			last := syncLast[k]
-			ready := ss == "ready"
-			if last != nil {
-				if time.Since(*last) > 15*time.Minute {
-					ready = false
-				}
-			} else if ss == "ready" {
-				ready = false
-			}
-			if ss != "ready" {
-				ready = false
-			}
-			if !ready {
-				allReady = false
-			}
-			staleWallet := false
-			if hasWalletData {
-				if last != nil {
-					if time.Since(*last) > 24*time.Hour {
-						staleWallet = true
-					}
-					if !hasTS || last.After(newest) {
-						newest = *last
-						hasTS = true
-					}
-				} else {
-					staleWallet = true
-				}
-			}
-			_ = staleWallet
-
-			if !hasWalletData {
-				missing++
-			} else {
-				membersWithData++
-			}
-
-			// period metrics
-			pm := periodMetrics[k]
-			if pm != nil {
-				if pm.Volume != nil {
-					volumeSum += *pm.Volume
-					hasVolume = true
-				}
-				if pm.LongCount != nil {
-					winSum += int64Or(pm.LongWins) + int64Or(pm.ShortWins)
-					totalCnt += int64Or(pm.LongCount) + int64Or(pm.ShortCount)
-					hasWinDen = true
-				}
-			}
-
-			// TWR equity days
-			for _, d := range equityDays[k] {
-				if d.start != nil && d.end != nil {
-					entry := dayAgg[d.date]
-					entry.start += *d.start
-					entry.end += *d.end
-					entry.has = true
-					dayAgg[d.date] = entry
-				}
-			}
-			// ledger cash flows
-			if r.transferFetcher != nil {
-				cf, ok := r.walletCashFlows(ctx, k, days)
-				if !ok {
-					flowsOK = false
-				} else {
-					for d, v := range cf {
-						dayFlow[d] += v
-					}
-				}
-			}
-		}
-
-		// anyStale: newest member data >24h
-		anyStale := false
-		if membersWithData > 0 {
-			if !hasTS || time.Since(newest) > 24*time.Hour {
-				anyStale = true
-			}
-		}
-		allHaveEquity := true
-		for _, wl := range wallets {
-			if !equityInWindow[wl] {
-				allHaveEquity = false
-				break
-			}
-		}
-
-		// build points
-		var points []TWREquityPoint
-		for d, v := range dayAgg {
-			if d.Before(fromDay) || d.After(toDay) {
-				continue
-			}
-			if !v.has {
-				continue
-			}
-			end := v.end - dayFlow[d]
-			pt := TWREquityPoint{Date: d, Start: v.start, End: end, Valid: v.start > 0}
-			points = append(points, pt)
-		}
-		roi := TWRChain(points)
-
-		if hasAccountValue {
-			v := accountValueSum
-			item.AccountValue = &v
-		}
-		if hasUnrealized {
-			v := unrealizedSum
-			item.UnrealizedPnL = &v
-		}
-		item.OpenPositions = openPosSum
-		item.MissingWallets = missing
-		item.Partial = missing > 0 || !allReady || anyStale
-		if hasVolume {
-			v := volumeSum
-			item.Volume = &v
-		}
-		if hasWinDen && totalCnt > 0 {
-			v := float64(winSum) / float64(totalCnt)
-			item.WinRate = &v
-		}
-		if allHaveEquity && flowsOK {
-			item.ROI = roi
-		} else {
-			item.ROI = nil
-		}
-		item.DataStatus = DeriveGroupStatus(memberCount, membersWithData, allReady, anyStale)
-		item.WindowDays = days
-
-		if params.Status != "" && item.DataStatus != params.Status {
+		if params.Status != "" && it.DataStatus != params.Status {
 			continue
 		}
-		items = append(items, item)
+		items = append(items, it)
 	}
 
 	SortGroupListItems(items, params.Sort, params.Dir)
@@ -844,6 +380,7 @@ func (r *Repository) AddMembers(ctx context.Context, groupID, userID uuid.UUID, 
 	}
 	defer tx.Rollback(ctx)
 	var added, skipped int64
+	var addedKeys []walletKey
 	for _, it := range items {
 		var venueID uuid.UUID
 		if err := tx.QueryRow(ctx,
@@ -881,6 +418,7 @@ func (r *Repository) AddMembers(ctx context.Context, groupID, userID uuid.UUID, 
 		}
 		if tag.RowsAffected() == 1 {
 			added++
+			addedKeys = append(addedKeys, normalizeWalletKey(venueID, it.WalletAddress))
 			_, _ = tx.Exec(ctx, `
 				INSERT INTO group_membership_events (group_id, venue_id, wallet_address, event_type, actor_user_id)
 				VALUES ($1, $2, $3, 'added', $4)`, groupID, venueID, it.WalletAddress, userID)
@@ -888,8 +426,21 @@ func (r *Repository) AddMembers(ctx context.Context, groupID, userID uuid.UUID, 
 			skipped++
 		}
 	}
+	if added > 0 {
+		if err := r.invalidateGroupSummariesTx(ctx, tx, groupID); err != nil {
+			return 0, 0, err
+		}
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return 0, 0, err
+	}
+	if r.cashflowWorker != nil {
+		for _, k := range addedKeys {
+			r.cashflowWorker.enqueue(k)
+		}
+	}
+	if added > 0 {
+		r.scheduleRequiredSummaryRefresh(groupID, trader.Period30D)
 	}
 	return added, skipped, nil
 }
@@ -955,8 +506,16 @@ func (r *Repository) RemoveMembers(ctx context.Context, groupID, userID uuid.UUI
 			return 0, err
 		}
 	}
+	if len(removedRows) > 0 {
+		if err := r.invalidateGroupSummariesTx(ctx, tx, groupID); err != nil {
+			return 0, err
+		}
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return 0, err
+	}
+	if len(removedRows) > 0 {
+		r.scheduleRequiredSummaryRefresh(groupID, trader.Period30D)
 	}
 	return int64(len(removedRows)), nil
 }
@@ -2902,7 +2461,51 @@ func (r *Repository) Performance(ctx context.Context, groupID, userID uuid.UUID,
 	return resp, nil
 }
 
-// Compare computes comparison across groups (contract A6.8).
+const compareGroupConcurrency = 4
+
+// runCompareGroupWork runs per-group work with bounded concurrency and returns
+// results in request order. Errors are chosen by lowest request index after
+// all in-flight work finishes so error precedence is deterministic.
+func runCompareGroupWork(
+	ctx context.Context,
+	groupIDs []uuid.UUID,
+	work func(context.Context, uuid.UUID) (CompareGroup, CompareSeries, error),
+) ([]CompareGroup, []CompareSeries, error) {
+	type result struct {
+		group  CompareGroup
+		series CompareSeries
+		err    error
+	}
+	results := make([]result, len(groupIDs))
+	sem := make(chan struct{}, compareGroupConcurrency)
+	var wg sync.WaitGroup
+	for i, gid := range groupIDs {
+		sem <- struct{}{}
+		wg.Add(1)
+		go func(i int, gid uuid.UUID) {
+			defer wg.Done()
+			defer func() { <-sem }()
+			group, series, err := work(ctx, gid)
+			results[i] = result{group: group, series: series, err: err}
+		}(i, gid)
+	}
+	wg.Wait()
+
+	for i := range results {
+		if results[i].err != nil {
+			return nil, nil, results[i].err
+		}
+	}
+	groups := make([]CompareGroup, len(groupIDs))
+	series := make([]CompareSeries, len(groupIDs))
+	for i := range results {
+		groups[i] = results[i].group
+		series[i] = results[i].series
+	}
+	return groups, series, nil
+}
+
+// Compare computes comparison across groups (contract A6.8).
 func (r *Repository) Compare(ctx context.Context, userID uuid.UUID, groupIDs []uuid.UUID, period string) (*CompareResponse, error) {
 	if len(groupIDs) < 2 {
 		return nil, domain.NewError(domain.ErrCodeCompareTooFew, "compare requires at least 2 groups")
@@ -2959,29 +2562,32 @@ func (r *Repository) Compare(ctx context.Context, userID uuid.UUID, groupIDs []u
 		AsOf:     now,
 	}
 
-	// stats + series per group
-	for _, gid := range groupIDs {
+	// stats + series per group (bounded parallel, deterministic request order)
+	groups, series, err := runCompareGroupWork(ctx, groupIDs, func(ctx context.Context, gid uuid.UUID) (CompareGroup, CompareSeries, error) {
 		st, err := r.Stats(ctx, gid, userID, period)
 		if err != nil {
-			return nil, err
+			return CompareGroup{}, CompareSeries{}, err
 		}
-		resp.Groups = append(resp.Groups, CompareGroup{
-			ID:          gid,
-			Name:        groupName[gid],
-			MemberCount: groupMemberCount[gid],
-			Stats:       *st,
-		})
-		// series from performance
 		perf, err := r.Performance(ctx, gid, userID, period)
 		if err != nil {
-			return nil, err
+			return CompareGroup{}, CompareSeries{}, err
 		}
 		pts := []ComparePoint{}
 		for _, p := range perf.Points {
 			pts = append(pts, ComparePoint{T: p.T, ROIIndex: p.ROIIndex})
 		}
-		resp.Series = append(resp.Series, CompareSeries{GroupID: gid, Points: pts})
+		return CompareGroup{
+			ID:          gid,
+			Name:        groupName[gid],
+			MemberCount: groupMemberCount[gid],
+			Stats:       *st,
+		}, CompareSeries{GroupID: gid, Points: pts}, nil
+	})
+	if err != nil {
+		return nil, err
 	}
+	resp.Groups = groups
+	resp.Series = series
 
 	// overlap pairwise
 	sharedAny := false
@@ -3114,6 +2720,35 @@ func (r *Repository) WithCursorSecret(secret []byte) *Repository {
 func (r *Repository) WithTransferFetcher(fn func(ctx context.Context, venueCode, addr string, days int) (*trader.TransfersPage, error)) *Repository {
 	r.transferFetcher = fn
 	return r
+}
+
+// WithCashflowFetcher configures the paginated transfer fetcher used by the
+// DB-backed cash-flow worker and creates the bounded worker queue.
+func (r *Repository) WithCashflowFetcher(fn CashflowFetcher) *Repository {
+	if r.cashflowWorker == nil {
+		r.cashflowWorker = newCashflowWorker(r.pool, fn)
+	} else {
+		r.cashflowWorker.setFetcher(fn)
+	}
+	return r
+}
+
+// StartCashflowWorker runs the cash-flow refresh worker until ctx is canceled.
+func (r *Repository) StartCashflowWorker(ctx context.Context) {
+	if r.cashflowWorker != nil {
+		r.cashflowWorker.Start(ctx)
+	}
+}
+
+// CashflowCounters returns worker/list cash-flow counters.
+func (r *Repository) CashflowCounters() CashflowCounters {
+	return r.cashflowWorker.counters()
+}
+
+// CashflowReadQueries returns the cumulative number of batch cash-flow read
+// queries issued by List (observability/tests).
+func (r *Repository) CashflowReadQueries() int64 {
+	return r.cashflowQueries.Load()
 }
 
 // WithFundingFetcher configures the on-demand funding fetcher.

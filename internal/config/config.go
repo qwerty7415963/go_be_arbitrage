@@ -45,6 +45,13 @@ type Config struct {
 	Cookie  CookieConfig  `yaml:"cookie"`
 	Captcha CaptchaConfig `yaml:"captcha"`
 
+	// HLBaseURL optionally overrides the Hyperliquid REST base URL (server
+	// -hl-base-url flag). Empty keeps the mainnet default.
+	HLBaseURL string `yaml:"hl_base_url"`
+	// HLLivePacerFloor overrides the interactive HL client pacer floor
+	// (server -hl-live-pacer flag). Zero keeps the 200ms contract default.
+	HLLivePacerFloor time.Duration `yaml:"hl_live_pacer_floor"`
+
 	// HL rate budget & data reuse (contract hl-rate-budget v1.0 §4).
 	HLBudgetEnforce                  bool          `yaml:"hl_budget_enforce"`
 	HLBudgetWeightPerMin             int           `yaml:"hl_budget_weight_per_min"`
@@ -301,6 +308,20 @@ func Load() (*Config, error) {
 	return cfg, nil
 }
 
+// NormalizeHLBaseURL validates an explicit Hyperliquid base URL override and
+// trims trailing slashes. An empty string is valid and means "use default".
+func NormalizeHLBaseURL(raw string) (string, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return "", nil
+	}
+	u, err := url.Parse(raw)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return "", fmt.Errorf("invalid hl base url: %q", raw)
+	}
+	return strings.TrimRight(u.String(), "/"), nil
+}
+
 func (c *Config) Validate() error {
 	if c.Server.Port < 1 || c.Server.Port > 65535 {
 		return fmt.Errorf("invalid server port: %d", c.Server.Port)
@@ -323,6 +344,19 @@ func (c *Config) Validate() error {
 	}
 	if c.Auth.JWTSecret == "" {
 		return fmt.Errorf("JWT secret is required")
+	}
+	if c.HLBaseURL != "" {
+		u, err := NormalizeHLBaseURL(c.HLBaseURL)
+		if err != nil {
+			return err
+		}
+		c.HLBaseURL = u
+	}
+	if c.HLLivePacerFloor == 0 {
+		c.HLLivePacerFloor = 200 * time.Millisecond
+	}
+	if c.HLLivePacerFloor < time.Millisecond || c.HLLivePacerFloor > 10*time.Second {
+		return fmt.Errorf("invalid hl live pacer floor: %s (want 1ms..10s)", c.HLLivePacerFloor)
 	}
 	// secret length
 	minSecret := 32

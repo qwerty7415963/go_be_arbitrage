@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	"io"
 	"os"
 	"time"
 
@@ -133,6 +134,14 @@ func main() {
 		return
 	}
 
+	opts, err := parseServerOptions(os.Args[1:])
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "server flags:", err)
+		os.Exit(2)
+	}
+	cfg.HLBaseURL = opts.HLBaseURL
+	cfg.HLLivePacerFloor = opts.HLLivePacer
+
 	application, err := app.New(cfg)
 	if err != nil {
 		panic(err)
@@ -141,4 +150,32 @@ func main() {
 	if err := application.Run(); err != nil {
 		os.Exit(1)
 	}
+}
+
+type serverOptions struct {
+	HLBaseURL   string
+	HLLivePacer time.Duration
+}
+
+// parseServerOptions parses flags for the HTTP server mode. Subcommands
+// (migrate, copy-cutover, admin, trader) are dispatched before this runs.
+func parseServerOptions(args []string) (serverOptions, error) {
+	fs := flag.NewFlagSet("server", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	hlBaseURL := fs.String("hl-base-url", "", "override the Hyperliquid REST base URL (default: mainnet)")
+	hlLivePacer := fs.Duration("hl-live-pacer", 200*time.Millisecond, "interactive Hyperliquid pacer floor (default: 200ms)")
+	if err := fs.Parse(args); err != nil {
+		return serverOptions{}, err
+	}
+	if fs.NArg() > 0 {
+		return serverOptions{}, fmt.Errorf("unexpected arguments: %v", fs.Args())
+	}
+	normalized, err := config.NormalizeHLBaseURL(*hlBaseURL)
+	if err != nil {
+		return serverOptions{}, err
+	}
+	if *hlLivePacer < time.Millisecond || *hlLivePacer > 10*time.Second {
+		return serverOptions{}, fmt.Errorf("hl-live-pacer must be between 1ms and 10s, got %s", *hlLivePacer)
+	}
+	return serverOptions{HLBaseURL: normalized, HLLivePacer: *hlLivePacer}, nil
 }

@@ -68,6 +68,15 @@ func (l *LiveClient) WithBudget(b *Budget) *LiveClient {
 	return l
 }
 
+// WithStatsBaseURL overrides the stats/leaderboard API base URL on the inner
+// client. Empty keeps the default.
+func (l *LiveClient) WithStatsBaseURL(baseURL string) *LiveClient {
+	if l != nil && l.inner != nil {
+		l.inner.WithStatsBaseURL(baseURL)
+	}
+	return l
+}
+
 // WithWindowTimeout overrides the window-fetch bound (tests).
 func (l *LiveClient) WithWindowTimeout(d time.Duration) *LiveClient {
 	if d > 0 {

@@ -7,12 +7,13 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 // Fill is one normalized venue fill (venue-agnostic). Buy adds to the signed
 // position, sell subtracts; closedPnl is the venue-reported realized PnL of
-// this fill (funding excluded upstream — tracked separately, never decides
-// win/loss per spec §10). Raw payloads are never stored.
+// this fill (funding excluded upstream Ã¢â‚¬â€ tracked separately, never decides
+// win/loss per spec Ã‚Â§10). Raw payloads are never stored.
 type Fill struct {
 	Market    string
 	Tid       int64
@@ -31,46 +32,137 @@ type FillFetcher interface {
 	FetchTraderFills(ctx context.Context, address string, startMs, endMs int64) ([]Fill, bool, error)
 }
 
+const batchChunkSize = 500
+
+// sqlQueryer is satisfied by both *pgxpool.Pool and pgx.Tx.
+type sqlQueryer interface {
+	Exec(ctx context.Context, sql string, arguments ...any) (pgconn.CommandTag, error)
+	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
+	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
+}
+
+type bufferFillKey struct {
+	market string
+	tid    int64
+	at     time.Time
+}
+
+func makeBufferFillKey(f Fill) bufferFillKey {
+	return bufferFillKey{market: f.Market, tid: f.Tid, at: f.FilledAt.UTC().Truncate(time.Microsecond)}
+}
+
 // UpsertBufferFills stages fills idempotently; returns only newly inserted fills.
 func (r *Repository) UpsertBufferFills(ctx context.Context, venueID uuid.UUID, addr string, fills []Fill) ([]Fill, error) {
 	if len(fills) == 0 {
 		return nil, nil
 	}
 	// A historical backfill can target months that retention already pruned;
-	// ensure each distinct month exists before inserting.
+	// ensure each distinct month exists before inserting (cached in-process).
 	seen := make(map[string]struct{})
 	for _, f := range fills {
-		key := f.FilledAt.UTC().Format("200601")
+		key := weekKey(f.FilledAt)
 		if _, ok := seen[key]; ok {
 			continue
 		}
-		if err := r.ensureTraderPartition(ctx, "trader_fill_buffer", f.FilledAt); err != nil {
+		if err := r.ensureTraderWeeklyPartition(ctx, "trader_fill_buffer", f.FilledAt); err != nil {
 			return nil, err
 		}
 		seen[key] = struct{}{}
 	}
+
 	var inserted []Fill
-	for _, f := range fills {
-		var tid int64
-		err := r.pool.QueryRow(ctx, `
-			INSERT INTO trader_fill_buffer
-				(venue_id, wallet_address, market, exchange_tid, filled_at, side,
-				 quantity, price, closed_pnl, fee)
-			VALUES ($1,$2,$3,$4,$5, CASE WHEN $6 THEN 'BUY' ELSE 'SELL' END, $7,$8,$9,$10)
-			ON CONFLICT (venue_id, wallet_address, market, exchange_tid, filled_at) DO NOTHING
-			RETURNING exchange_tid`,
-			venueID, addr, f.Market, f.Tid, f.FilledAt.UTC(), f.Buy,
-			f.Quantity, f.Price, f.ClosedPnL, f.Fee).Scan(&tid)
+	for start := 0; start < len(fills); start += batchChunkSize {
+		end := start + batchChunkSize
+		if end > len(fills) {
+			end = len(fills)
+		}
+		chunk := fills[start:end]
+		chunkInserted, err := r.upsertBufferFillsChunk(ctx, venueID, addr, chunk)
 		if err != nil {
-			if err == pgx.ErrNoRows {
-				// conflict, not inserted
-				continue
-			}
 			return inserted, err
 		}
-		inserted = append(inserted, f)
+		inserted = append(inserted, chunkInserted...)
 	}
 	return inserted, nil
+}
+
+func (r *Repository) upsertBufferFillsChunk(ctx context.Context, venueID uuid.UUID, addr string, chunk []Fill) ([]Fill, error) {
+	tx, err := r.pool.Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	n := len(chunk)
+	markets := make([]string, n)
+	tids := make([]int64, n)
+	filledAt := make([]time.Time, n)
+	buys := make([]bool, n)
+	quantities := make([]float64, n)
+	prices := make([]float64, n)
+	closedPnLs := make([]float64, n)
+	fees := make([]float64, n)
+	for i, f := range chunk {
+		markets[i] = f.Market
+		tids[i] = f.Tid
+		filledAt[i] = f.FilledAt.UTC().Truncate(time.Microsecond)
+		buys[i] = f.Buy
+		quantities[i] = f.Quantity
+		prices[i] = f.Price
+		closedPnLs[i] = f.ClosedPnL
+		fees[i] = f.Fee
+	}
+
+	rows, err := tx.Query(ctx, `
+		INSERT INTO trader_fill_buffer
+			(venue_id, wallet_address, market, exchange_tid, filled_at, side,
+			 quantity, price, closed_pnl, fee)
+		SELECT $1, $2, t.market, t.exchange_tid, t.filled_at,
+		       CASE WHEN t.buy THEN 'BUY' ELSE 'SELL' END,
+		       t.quantity::numeric, t.price::numeric, t.closed_pnl::numeric, t.fee::numeric
+		FROM UNNEST($3::text[], $4::bigint[], $5::timestamptz[], $6::bool[],
+		            $7::float8[], $8::float8[], $9::float8[], $10::float8[])
+			AS t(market, exchange_tid, filled_at, buy, quantity, price, closed_pnl, fee)
+		ON CONFLICT (venue_id, wallet_address, market, exchange_tid, filled_at) DO NOTHING
+		RETURNING market, exchange_tid, filled_at`,
+		venueID, addr, markets, tids, filledAt, buys,
+		quantities, prices, closedPnLs, fees)
+	if err != nil {
+		return nil, err
+	}
+	returned := make(map[bufferFillKey]struct{}, n)
+	for rows.Next() {
+		var k bufferFillKey
+		var at time.Time
+		if err := rows.Scan(&k.market, &k.tid, &at); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		k.at = at.UTC().Truncate(time.Microsecond)
+		returned[k] = struct{}{}
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return nil, err
+	}
+	rows.Close()
+	if err := tx.Commit(ctx); err != nil {
+		return nil, err
+	}
+	var out []Fill
+	used := make(map[bufferFillKey]struct{}, len(returned))
+	for _, f := range chunk {
+		k := makeBufferFillKey(f)
+		if _, ok := returned[k]; !ok {
+			continue
+		}
+		if _, ok := used[k]; ok {
+			continue
+		}
+		used[k] = struct{}{}
+		out = append(out, f)
+	}
+	return out, nil
 }
 
 // LoadBufferFills returns staged fills in [start, end] oldest-first.
@@ -113,23 +205,72 @@ func (r *Repository) PurgeBuffer(ctx context.Context, venueID uuid.UUID, addr st
 	return tag.RowsAffected(), nil
 }
 
-// UpsertWalletEvent inserts a trader_wallet_event row, ignoring duplicates by
-// dedup_key (ON CONFLICT DO NOTHING). price and realizedPnl may be nil.
+// UpsertWalletEvent inserts a single trader_wallet_event row, ignoring
+// duplicates by (dedup_key, occurred_at). price and realizedPnl may be nil.
 func (r *Repository) UpsertWalletEvent(ctx context.Context, venueID uuid.UUID, addr, market, eventType string, sizeDelta, price, realizedPnl any, occurredAt time.Time, dedupKey string) error {
 	sd, err := toFloat64(sizeDelta)
 	if err != nil {
 		return err
 	}
-	if err := r.ensureTraderPartition(ctx, "trader_wallet_event", occurredAt); err != nil {
+	ev := WalletEventInput{
+		VenueID: venueID, Addr: addr, Market: market, EventType: eventType,
+		SizeDelta: sd, OccurredAt: occurredAt, DedupKey: dedupKey,
+	}
+	p, err := toOptionalFloatPtr(price)
+	if err != nil {
 		return err
 	}
-	_, err = r.pool.Exec(ctx, `
-		INSERT INTO trader_wallet_event
-			(venue_id, wallet_address, coin, event_type, size_delta, price, realized_pnl, occurred_at, dedup_key)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)
-		ON CONFLICT (dedup_key, occurred_at) DO NOTHING`,
-		venueID, addr, market, eventType, sd, toNullableFloat(price), toNullableFloat(realizedPnl), occurredAt.UTC(), dedupKey)
-	return err
+	if p == nil {
+		ev.PriceNull = true
+	} else {
+		ev.Price = *p
+	}
+	rp, err := toOptionalFloatPtr(realizedPnl)
+	if err != nil {
+		return err
+	}
+	if rp == nil {
+		ev.RealizedNull = true
+	} else {
+		ev.RealizedPnl = *rp
+	}
+	return r.UpsertWalletEventsBatch(ctx, venueID, addr, []WalletEventInput{ev})
+}
+
+func toOptionalFloatPtr(v any) (*float64, error) {
+	if v == nil {
+		return nil, nil
+	}
+	switch x := v.(type) {
+	case *float64:
+		if x == nil {
+			return nil, nil
+		}
+		return x, nil
+	case *float32:
+		if x == nil {
+			return nil, nil
+		}
+		f := float64(*x)
+		return &f, nil
+	case *int:
+		if x == nil {
+			return nil, nil
+		}
+		f := float64(*x)
+		return &f, nil
+	case *int64:
+		if x == nil {
+			return nil, nil
+		}
+		f := float64(*x)
+		return &f, nil
+	}
+	f, err := toFloat64(v)
+	if err != nil {
+		return nil, err
+	}
+	return &f, nil
 }
 
 func toFloat64(v any) (float64, error) {
@@ -312,7 +453,8 @@ func (r *Repository) UpdateWalletEventState(ctx context.Context, args ...any) er
 	return err
 }
 
-// UpsertWalletEventsBatch inserts events ignoring duplicates.
+// UpsertWalletEventsBatch inserts events in chunks (max 500) with one
+// multi-row UNNEST statement per chunk transaction, ignoring duplicates.
 func (r *Repository) UpsertWalletEventsBatch(ctx context.Context, args ...any) error {
 	venueID, addr, events := parseUpsertWalletEventsBatchArgs(args)
 	// resolve venue/addr from events if not provided
@@ -322,13 +464,89 @@ func (r *Repository) UpsertWalletEventsBatch(ctx context.Context, args ...any) e
 	if addr == "" && len(events) > 0 {
 		addr = events[0].Addr
 	}
-	for _, ev := range events {
-		if err := r.UpsertWalletEvent(ctx, venueID, addr, ev.Market, ev.EventType,
-			ev.SizeDelta, ev.Price, ev.RealizedPnl, ev.OccurredAt, ev.DedupKey); err != nil {
+	if len(events) == 0 {
+		return nil
+	}
+	if err := r.ensureWalletEventPartitions(ctx, r.pool, events); err != nil {
+		return err
+	}
+	for start := 0; start < len(events); start += batchChunkSize {
+		end := start + batchChunkSize
+		if end > len(events) {
+			end = len(events)
+		}
+		if err := r.upsertWalletEventsChunkTx(ctx, venueID, addr, events[start:end]); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+func (r *Repository) ensureWalletEventPartitions(ctx context.Context, q sqlQueryer, events []WalletEventInput) error {
+	seen := make(map[string]struct{})
+	for _, ev := range events {
+		key := ev.OccurredAt.UTC().Format("200601")
+		if _, ok := seen[key]; ok {
+			continue
+		}
+		if err := r.ensureTraderPartitionWith(ctx, q, "trader_wallet_event", ev.OccurredAt); err != nil {
+			return err
+		}
+		seen[key] = struct{}{}
+	}
+	return nil
+}
+
+func (r *Repository) upsertWalletEventsChunkTx(ctx context.Context, venueID uuid.UUID, addr string, events []WalletEventInput) error {
+	tx, err := r.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if err := r.upsertWalletEventsChunk(ctx, tx, venueID, addr, events); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
+func (r *Repository) upsertWalletEventsChunk(ctx context.Context, q sqlQueryer, venueID uuid.UUID, addr string, events []WalletEventInput) error {
+	if len(events) == 0 {
+		return nil
+	}
+	n := len(events)
+	markets := make([]string, n)
+	eventTypes := make([]string, n)
+	sizeDeltas := make([]float64, n)
+	prices := make([]*float64, n)
+	realized := make([]*float64, n)
+	occurredAt := make([]time.Time, n)
+	dedupKeys := make([]string, n)
+	for i, ev := range events {
+		markets[i] = ev.Market
+		eventTypes[i] = ev.EventType
+		sizeDeltas[i] = ev.SizeDelta
+		if !ev.PriceNull {
+			v := ev.Price
+			prices[i] = &v
+		}
+		if !ev.RealizedNull {
+			v := ev.RealizedPnl
+			realized[i] = &v
+		}
+		occurredAt[i] = ev.OccurredAt.UTC().Truncate(time.Microsecond)
+		dedupKeys[i] = ev.DedupKey
+	}
+	_, err := q.Exec(ctx, `
+		INSERT INTO trader_wallet_event
+			(venue_id, wallet_address, coin, event_type, size_delta, price, realized_pnl, occurred_at, dedup_key)
+		SELECT $1, $2, t.coin, t.event_type, t.size_delta::numeric,
+		       t.price::numeric, t.realized_pnl::numeric, t.occurred_at, t.dedup_key
+		FROM UNNEST($3::text[], $4::text[], $5::float8[], $6::float8[], $7::float8[],
+		            $8::timestamptz[], $9::text[])
+			AS t(coin, event_type, size_delta, price, realized_pnl, occurred_at, dedup_key)
+		ON CONFLICT ((md5(dedup_key)), occurred_at) DO NOTHING`,
+		venueID, addr, markets, eventTypes, sizeDeltas, prices, realized, occurredAt, dedupKeys)
+	return err
 }
 
 // DeleteWalletEventsForMarket deletes events for a market.

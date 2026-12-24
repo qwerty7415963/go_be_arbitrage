@@ -243,6 +243,9 @@ func New(cfg *config.Config) (*App, error) {
 	traderGroupRepo.WithTransferFetcher(func(ctx context.Context, venueCode, addr string, days int) (*trader.TransfersPage, error) {
 		return traderService.Transfers(ctx, venueCode, addr, days, 100, "")
 	})
+	traderGroupRepo.WithCashflowFetcher(func(ctx context.Context, venueCode, addr string, days, limit int, cursor string) (*trader.TransfersPage, error) {
+		return traderService.Transfers(ctx, venueCode, addr, days, limit, cursor)
+	})
 	bucketProjector := trader.NewBucketProjector(traderRepo, traderService)
 	bucketProjector.Enabled = cfg.BucketProjectorEnabled
 	traderService.WithBucketProjector(bucketProjector)
@@ -294,13 +297,19 @@ func New(cfg *config.Config) (*App, error) {
 		log.Warn("hyperliquid venue missing; trader discovery/sync disabled", "error", verr)
 	} else {
 		hyperliquidVenueID = venueID
-		hlClient = hyperliquid.NewClient("", 30*time.Second, 2*time.Second)
+		hlClient = hyperliquid.NewClient(cfg.HLBaseURL, 30*time.Second, 2*time.Second)
 		// LIVE-CONTRACT v1.2 Â§3 (WS-A): interactive reads use a SEPARATE HL
 		// client (hlLive) with its OWN pacer (floor 200ms), own 429 backoff,
 		// bounded concurrency (~4) and per-request ctx timeouts. Sync's
 		// 2s-floor pacer is untouched. TTL 12s cache + single-flight behind
 		// it; graceful degradation on HL error.
-		hlLive = hyperliquid.NewLiveClient("", 12*time.Second, 200*time.Millisecond, 4)
+		hlLive = hyperliquid.NewLiveClient(cfg.HLBaseURL, 12*time.Second, cfg.HLLivePacerFloor, 4)
+		if cfg.HLBaseURL != "" {
+			// Perf/mock override: keep leaderboard/discovery traffic on the
+			// same fake upstream instead of the real stats API.
+			hlClient.WithStatsBaseURL(cfg.HLBaseURL)
+			hlLive.WithStatsBaseURL(cfg.HLBaseURL)
+		}
 		// Global weighted budget (contract hl-rate-budget v1.0 W4): one Budget
 		// shared by sync (background) and live (interactive); disabled keeps
 		// the legacy AdaptivePacer behavior.
@@ -767,6 +776,8 @@ func (a *App) Run() error {
 		go a.traderSyncService.Start(ctx, traderSyncInterval)
 	}
 	if a.traderGroupRepo != nil {
+		go a.traderGroupRepo.StartCashflowWorker(ctx)
+		go a.traderGroupRepo.StartGroupSummaryWorker(ctx)
 		go func() {
 			ticker := time.NewTicker(60 * time.Second)
 			defer ticker.Stop()
@@ -791,9 +802,9 @@ func (a *App) Run() error {
 	if a.traderService != nil && a.traderVenueID != uuid.Nil {
 		go runOverviewSnapshotWorker(ctx, a.logger, a.traderService, a.traderVenueID, a.appSettingsService)
 	}
-	if a.bucketProjector != nil && a.traderVenueID != uuid.Nil {
+	if a.bucketProjector != nil {
 		go func() {
-			a.bucketProjector.Refresh(ctx, a.traderVenueID)
+			a.bucketProjector.RefreshActive(ctx, a.traderVenueID)
 			ticker := time.NewTicker(30 * time.Minute)
 			defer ticker.Stop()
 			for {
@@ -801,7 +812,7 @@ func (a *App) Run() error {
 				case <-ctx.Done():
 					return
 				case <-ticker.C:
-					a.bucketProjector.Refresh(ctx, a.traderVenueID)
+					a.bucketProjector.RefreshActive(ctx, a.traderVenueID)
 				}
 			}
 		}()

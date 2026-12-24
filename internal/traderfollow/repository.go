@@ -357,10 +357,20 @@ func (r *Repository) Keys(ctx context.Context, userID uuid.UUID) ([]FollowKey, e
 	return out, rows.Err()
 }
 
-// inGroupsMap returns set of "venueID|addr" that are in any user group.
-func (r *Repository) inGroupsSet(ctx context.Context, userID uuid.UUID) (map[string]bool, error) {
+func groupNamesKey(venueID uuid.UUID, addr string) string {
+	return venueID.String() + "|" + strings.ToLower(strings.TrimSpace(addr))
+}
+
+func sortGroupNames(in map[string][]string) {
+	for key := range in {
+		sort.Strings(in[key])
+	}
+}
+
+// inGroupsNames returns the caller's group names per "venueID|addr" in one query.
+func (r *Repository) inGroupsNames(ctx context.Context, userID uuid.UUID) (map[string][]string, error) {
 	rows, err := r.pool.Query(ctx, `
-		SELECT m.venue_id, m.wallet_address
+		SELECT m.venue_id, m.wallet_address, g.name
 		FROM trader_group_members m
 		JOIN trader_groups g ON g.id = m.group_id
 		WHERE g.user_id = $1`, userID)
@@ -368,16 +378,21 @@ func (r *Repository) inGroupsSet(ctx context.Context, userID uuid.UUID) (map[str
 		return nil, err
 	}
 	defer rows.Close()
-	out := map[string]bool{}
+	out := map[string][]string{}
 	for rows.Next() {
 		var vid uuid.UUID
-		var addr string
-		if err := rows.Scan(&vid, &addr); err != nil {
+		var addr, name string
+		if err := rows.Scan(&vid, &addr, &name); err != nil {
 			return nil, err
 		}
-		out[vid.String()+"|"+strings.ToLower(strings.TrimSpace(addr))] = true
+		key := groupNamesKey(vid, addr)
+		out[key] = append(out[key], name)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	sortGroupNames(out)
+	return out, nil
 }
 
 func (r *Repository) List(ctx context.Context, userID uuid.UUID, params ListFollowsParams) ([]*FollowListItem, int, error) {
@@ -447,7 +462,7 @@ func (r *Repository) List(ctx context.Context, userID uuid.UUID, params ListFoll
 		bases = filtered
 	}
 
-	inGroups, err := r.inGroupsSet(ctx, userID)
+	groupNames, err := r.inGroupsNames(ctx, userID)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -456,8 +471,8 @@ func (r *Repository) List(ctx context.Context, userID uuid.UUID, params ListFoll
 	if params.Filter == "in_groups" || params.Filter == "not_in_groups" {
 		filtered := bases[:0]
 		for _, b := range bases {
-			key := b.venueID.String() + "|" + strings.ToLower(strings.TrimSpace(b.addr))
-			isIn := inGroups[key]
+			key := groupNamesKey(b.venueID, b.addr)
+			_, isIn := groupNames[key]
 			if params.Filter == "in_groups" && isIn {
 				filtered = append(filtered, b)
 			}
@@ -551,7 +566,7 @@ func (r *Repository) List(ctx context.Context, userID uuid.UUID, params ListFoll
 
 	items := make([]*FollowListItem, 0, len(bases))
 	for _, b := range bases {
-		key := b.venueID.String() + "|" + strings.ToLower(strings.TrimSpace(b.addr))
+		key := groupNamesKey(b.venueID, b.addr)
 		item := &FollowListItem{
 			VenueID:       b.venueID,
 			Venue:         b.venue,
@@ -581,21 +596,9 @@ func (r *Repository) List(ctx context.Context, userID uuid.UUID, params ListFoll
 		item.UnrealizedPnL = positionsUPNL[key]
 		item.OpenPositions = positionsCount[key]
 
-		// in_groups names
-		// fetch group names for this wallet
-		grows, err := r.pool.Query(ctx, `
-			SELECT g.name
-			FROM trader_group_members m
-			JOIN trader_groups g ON g.id = m.group_id
-			WHERE g.user_id = $1 AND m.venue_id = $2 AND m.wallet_address = $3`, userID, b.venueID, b.addr)
-		if err == nil {
-			for grows.Next() {
-				var name string
-				if err := grows.Scan(&name); err == nil {
-					item.InGroups = append(item.InGroups, name)
-				}
-			}
-			grows.Close()
+		// in_groups names from the batch membership lookup
+		if names := groupNames[key]; len(names) > 0 {
+			item.InGroups = append(item.InGroups, names...)
 		}
 
 		// filter missing/stale
