@@ -1,6 +1,6 @@
 # Phase 3 Contract — pg-write-optimization (Schema, Indexes, Partitions)
 
-> **Status:** Draft v1.0 (2026-12-24) — awaiting human approval; no worker dispatch until approved.
+> **Status:** Approved v1.0 (2026-12-24) - human approved; BE worker may dispatch.
 > **Master contract:** `plans/pg-write-optimization/contract.md` v1.0 (§5, §7, §8, D5, D8, D9, D10, D11). If this draft conflicts with the master contract, the master contract wins.
 > **Canonical:** `go_be_arbitrage/plans/pg-write-optimization/phase3-contract.md`
 > **Mirror:** none (BE + DB ops only; no API/DTO/FE changes)
