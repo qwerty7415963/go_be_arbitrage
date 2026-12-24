@@ -5,7 +5,7 @@
 - Feature: `pg-write-optimization`
 - Contract version: v1.0
 - Branch: `dev` (working tree has unrelated uncommitted strategy-bot work; untouched)
-- Commit SHA: pending at authoring (committed immediately after — see git log)
+- Commit SHA: `804692a` (`perf(db): apply phase 1 postgres tuning and baseline`)
 - Files changed/added:
   - `docs/SYSTEM_DESIGN.md`, `docs/BE_ARCHITECTURE.md` (Phase 1 tuning + observability/ops note)
   - `scripts/pg_write_opt_phase1_tuning.sql`
