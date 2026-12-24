@@ -2652,8 +2652,8 @@ Current DB size/tuning (approx.):
 - `trader_trades` ~6.3M rows.
 - `trader_equity_daily` ~4.8M rows.
 - `trader_registry` ~150k active wallets.
-- `shared_buffers=128MB`, `work_mem=4MB`, `effective_cache_size=4GB`.
-- `pg_stat_statements` is not installed.
+- Phase 1 tuning (`ALTER SYSTEM`, 2026-12-24): `shared_buffers=2GB`, `effective_cache_size=5GB`, `maintenance_work_mem=512MB`, `effective_io_concurrency=200`, `random_page_cost=1.1`, `wal_compression=zstd`, `max_wal_size=4GB`, `min_wal_size=1GB`, `checkpoint_timeout=15min`, `wal_buffers=16MB`, `bgwriter_lru_maxpages=400`, `bgwriter_delay=100ms`, `autovacuum_naptime=30s`, `autovacuum_vacuum_scale_factor=0.05`, `autovacuum_vacuum_cost_limit=1500`, `idle_in_transaction_session_timeout=60s`; unchanged: `work_mem=4MB`, `synchronous_commit=on`.
+- `pg_stat_statements` 1.10 installed/preloaded (`shared_preload_libraries='pg_stat_statements'`). Profiling logging: `track_io_timing=on`, `log_min_duration_statement=500ms`, `log_checkpoints=on`, `log_lock_waits=on`. Rollback: `ALTER SYSTEM RESET <param>` + restart; see `scripts/pg_write_opt_phase1_tuning.sql` and `plans/pg-write-optimization/`.
 
 ### 9.5 `trader_period_metrics` lifecycle and migrations
 
@@ -2870,7 +2870,8 @@ No shared cache between replicas.
 - `/ready` checks registered dependencies.
 - Sync counters: done/failed/latency (internal).
 - Trader observability counters (`internal/trader/observe.go`).
-- Missing: Prometheus metrics, distributed tracing, `pg_stat_statements`.
+- DB profiling: `pg_stat_statements` (preloaded) with `track_io_timing=on` and temporary slow-query logging (`log_min_duration_statement=500ms`).
+- Missing: Prometheus metrics, distributed tracing.
 
 ---
 
