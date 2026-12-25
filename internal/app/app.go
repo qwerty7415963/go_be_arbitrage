@@ -35,6 +35,8 @@ import (
 	"github.com/qwerty7415963/go_be_arbitrage/internal/search"
 	"github.com/qwerty7415963/go_be_arbitrage/internal/storage"
 	"github.com/qwerty7415963/go_be_arbitrage/internal/strategy"
+	"github.com/qwerty7415963/go_be_arbitrage/internal/strategybot"
+	strategybotcompile "github.com/qwerty7415963/go_be_arbitrage/internal/strategybot/compile"
 	"github.com/qwerty7415963/go_be_arbitrage/internal/telegram"
 	"github.com/qwerty7415963/go_be_arbitrage/internal/trader"
 	"github.com/qwerty7415963/go_be_arbitrage/internal/traderfollow"
@@ -503,8 +505,12 @@ func New(cfg *config.Config) (*App, error) {
 	searchService := search.NewService(searchRepo)
 	searchHandler := search.NewHandler(searchService)
 
+	strategyBotHandler := strategybot.NewHandler(
+		strategybot.NewService(strategybot.NewRepository(db.Pool()), strategybotcompile.NewNodeCompiler()),
+	)
+
 	httpServer := httpserver.New(cfg, log)
-	httpServer.SetupPublicRoutes(healthHandler, instrumentHandler, marketHandler, orderbookHandler, unifiedHandler, authService, authHandler, web3Handler, fundingArbitrageHandler, opportunityHandler, traderHandler, traderGroupHandler, traderFollowHandler, telegramHandler, assetLogoHandler, searchHandler, notificationPrefHandler, appSettingsHandler, copyTradeHandler)
+	httpServer.SetupPublicRoutes(healthHandler, instrumentHandler, marketHandler, orderbookHandler, unifiedHandler, authService, authHandler, web3Handler, fundingArbitrageHandler, opportunityHandler, traderHandler, traderGroupHandler, traderFollowHandler, telegramHandler, assetLogoHandler, searchHandler, notificationPrefHandler, appSettingsHandler, copyTradeHandler, strategyBotHandler)
 	httpServer.SetupAdminRoutes(healthHandler, venueHandler, instrumentHandler, marketHandler, orderbookHandler, storageHandler, authService, strategyHandler, riskHandler, executionHandler, reconciliationHandler, traderHandler, appSettingsHandler, assetLogoHandler, realtimeHandler, copyTradeHandler)
 
 	// W1 read policy: sync=1/search are DB-only; live=1 is the explicit

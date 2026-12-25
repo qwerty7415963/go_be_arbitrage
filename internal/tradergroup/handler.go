@@ -89,15 +89,15 @@ func (h *Handler) RegisterRoutes(router *gin.RouterGroup, jwtMiddleware ...gin.H
 	if len(jwtMiddleware) > 0 {
 		alerts.Use(jwtMiddleware[0])
 	}
-	alerts.PATCH("/:alertId", h.UpdateAlert)
-	alerts.DELETE("/:alertId", h.DeleteAlert)
-	alerts.GET("/unread-count", h.UnreadAlertCount)
+	alerts.PATCH("/:alertId", h.UpdateAlertAlias)
+	alerts.DELETE("/:alertId", h.DeleteAlertAlias)
+	alerts.GET("/unread-count", h.UnreadAlertCountAlias)
 
 	events := router.Group("/trader-alert-events")
 	if len(jwtMiddleware) > 0 {
 		events.Use(jwtMiddleware[0])
 	}
-	events.POST("/:eventId/read", h.MarkAlertEventRead)
+	events.POST("/:eventId/read", h.MarkAlertEventReadAlias)
 }
 
 // getUserID requires an authenticated caller (AUTH-005 anonymous, AUTH-003
@@ -115,6 +115,50 @@ func (h *Handler) getUserID(c *gin.Context) (uuid.UUID, bool) {
 	}
 	return id, true
 }
+
+// UpdateAlertAlias godoc
+// @Summary      Update alert (alias)
+// @Tags         trader-groups
+// @Accept       json
+// @Produce      json
+// @Security     BearerAuth
+// @Param        alertId  path  string  true  "Alert ID"
+// @Success      200  {object}  api.Response
+// @Failure      401  {object}  api.Response{error=api.ErrorBody}
+// @Router       /v1/trader-alerts/{alertId} [patch]
+func (h *Handler) UpdateAlertAlias(c *gin.Context) { h.UpdateAlert(c) }
+
+// DeleteAlertAlias godoc
+// @Summary      Delete alert (alias)
+// @Tags         trader-groups
+// @Produce      json
+// @Security     BearerAuth
+// @Param        alertId  path  string  true  "Alert ID"
+// @Success      204
+// @Failure      401  {object}  api.Response{error=api.ErrorBody}
+// @Router       /v1/trader-alerts/{alertId} [delete]
+func (h *Handler) DeleteAlertAlias(c *gin.Context) { h.DeleteAlert(c) }
+
+// UnreadAlertCountAlias godoc
+// @Summary      Unread alert count (alias)
+// @Tags         trader-groups
+// @Produce      json
+// @Security     BearerAuth
+// @Success      200  {object}  api.Response
+// @Failure      401  {object}  api.Response{error=api.ErrorBody}
+// @Router       /v1/trader-alerts/unread-count [get]
+func (h *Handler) UnreadAlertCountAlias(c *gin.Context) { h.UnreadAlertCount(c) }
+
+// MarkAlertEventReadAlias godoc
+// @Summary      Mark alert event read (alias)
+// @Tags         trader-groups
+// @Produce      json
+// @Security     BearerAuth
+// @Param        eventId  path  string  true  "Event ID"
+// @Success      200  {object}  api.Response
+// @Failure      401  {object}  api.Response{error=api.ErrorBody}
+// @Router       /v1/trader-alert-events/{eventId}/read [post]
+func (h *Handler) MarkAlertEventReadAlias(c *gin.Context) { h.MarkAlertEventRead(c) }
 
 func appErr(err error) *domain.AppError {
 	var appErr *domain.AppError
@@ -368,6 +412,14 @@ func (h *Handler) Update(c *gin.Context) {
 }
 
 // Overview godoc
+// @Summary      Trader groups overview
+// @Tags         trader-groups
+// @Produce      json
+// @Security     BearerAuth
+// @Param        period  query  string  false  "period"
+// @Success      200  {object}  api.Response
+// @Failure      401  {object}  api.Response{error=api.ErrorBody}
+// @Router       /v1/trader-groups/overview [get]
 func (h *Handler) Overview(c *gin.Context) {
 	userID, ok := h.getUserID(c)
 	if !ok {
@@ -383,6 +435,16 @@ func (h *Handler) Overview(c *gin.Context) {
 }
 
 // Favorite godoc
+// @Summary      Toggle group favorite
+// @Tags         trader-groups
+// @Accept       json
+// @Produce      json
+// @Security     BearerAuth
+// @Param        id   path  string  true  "Group ID"
+// @Param        request  body  FavoriteRequest  true  "favorite"
+// @Success      200  {object}  api.Response
+// @Failure      401  {object}  api.Response{error=api.ErrorBody}
+// @Router       /v1/trader-groups/{id}/favorite [patch]
 func (h *Handler) Favorite(c *gin.Context) {
 	userID, ok := h.getUserID(c)
 	if !ok {
@@ -406,6 +468,16 @@ func (h *Handler) Favorite(c *gin.Context) {
 }
 
 // Duplicate godoc
+// @Summary      Duplicate trader group
+// @Tags         trader-groups
+// @Accept       json
+// @Produce      json
+// @Security     BearerAuth
+// @Param        id   path  string  true  "Group ID"
+// @Param        request  body  DuplicateGroupRequest  false  "name"
+// @Success      201  {object}  api.Response
+// @Failure      401  {object}  api.Response{error=api.ErrorBody}
+// @Router       /v1/trader-groups/{id}/duplicate [post]
 func (h *Handler) Duplicate(c *gin.Context) {
 	userID, ok := h.getUserID(c)
 	if !ok {

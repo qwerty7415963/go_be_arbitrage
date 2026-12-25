@@ -1,0 +1,106 @@
+{
+  "strategy": "sma_cross.asc",
+  "dataset": "ohlcv_btcusdt_1h.json",
+  "params": {
+    "qty": 0.1
+  },
+  "compiler_version": "0.28.21",
+  "intents": [
+    {
+      "bar_index": 58,
+      "ts": 1700208800000,
+      "intent": {
+        "type": "market",
+        "side": "sell",
+        "symbol": "BTCUSDT",
+        "quantity": 0.1,
+        "limit_price": 0,
+        "client_ref": "s-1"
+      }
+    },
+    {
+      "bar_index": 73,
+      "ts": 1700262800000,
+      "intent": {
+        "type": "market",
+        "side": "buy",
+        "symbol": "BTCUSDT",
+        "quantity": 0.1,
+        "limit_price": 0,
+        "client_ref": "s-2"
+      }
+    },
+    {
+      "bar_index": 90,
+      "ts": 1700324000000,
+      "intent": {
+        "type": "market",
+        "side": "sell",
+        "symbol": "BTCUSDT",
+        "quantity": 0.1,
+        "limit_price": 0,
+        "client_ref": "s-3"
+      }
+    },
+    {
+      "bar_index": 104,
+      "ts": 1700374400000,
+      "intent": {
+        "type": "market",
+        "side": "buy",
+        "symbol": "BTCUSDT",
+        "quantity": 0.1,
+        "limit_price": 0,
+        "client_ref": "s-4"
+      }
+    },
+    {
+      "bar_index": 121,
+      "ts": 1700435600000,
+      "intent": {
+        "type": "market",
+        "side": "sell",
+        "symbol": "BTCUSDT",
+        "quantity": 0.1,
+        "limit_price": 0,
+        "client_ref": "s-5"
+      }
+    },
+    {
+      "bar_index": 135,
+      "ts": 1700486000000,
+      "intent": {
+        "type": "market",
+        "side": "buy",
+        "symbol": "BTCUSDT",
+        "quantity": 0.1,
+        "limit_price": 0,
+        "client_ref": "s-6"
+      }
+    },
+    {
+      "bar_index": 153,
+      "ts": 1700550800000,
+      "intent": {
+        "type": "market",
+        "side": "sell",
+        "symbol": "BTCUSDT",
+        "quantity": 0.1,
+        "limit_price": 0,
+        "client_ref": "s-7"
+      }
+    },
+    {
+      "bar_index": 167,
+      "ts": 1700601200000,
+      "intent": {
+        "type": "market",
+        "side": "buy",
+        "symbol": "BTCUSDT",
+        "quantity": 0.1,
+        "limit_price": 0,
+        "client_ref": "s-8"
+      }
+    }
+  ]
+}

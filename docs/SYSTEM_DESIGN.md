@@ -1,6 +1,6 @@
 # HyperScan AI — System Design (Current State)
 
-> **Last verified:** 2026-11-29  
+> **Last verified:** 2026-12-25 (BE 322644f, FE 6d2fcdb)  
 > **Canonical:** `go_be_arbitrage/docs/SYSTEM_DESIGN.md`  
 > **Mirror:** `FE_arbitrage/docs/SYSTEM_DESIGN.md`  
 > **Production refs:** BE `7fd1d08`, FE `a2be3ce`  
@@ -93,6 +93,21 @@ Key packages:
 - `internal/fundingarbitrage`: funding spread API.
 - `internal/assetlogo`: logo resolution/cache.
 - `internal/appsettings`: admin-configurable settings.
+- `internal/copytrade`: copy-trade configs, signals, fills, watch slots, mark store.
+- `internal/strategybot`: strategy bots, artifacts, sessions, backtests.
+- `internal/search`: search suggestions.
+- `internal/notificationpref`: notification preferences.
+- `internal/realtime`: realtime status/fill matching.
+- `internal/notify`: notify supervisor/dispatcher/worker.
+- `internal/unifiedstate`: unified state reads.
+- `internal/orderbook`: orderbook reads.
+- `internal/opportunity`: opportunities.
+- `internal/strategy`: strategy logic.
+- `internal/risk`: risk checks.
+- `internal/execution`: execution engine.
+- `internal/reconciliation`: reconciliation.
+- `internal/market`: market reads.
+- `internal/collector`: data collector.
 
 ### 3.2 Two HTTP listeners
 
@@ -110,6 +125,13 @@ Purpose: public and user-facing API.
 - `/v1/unified/*` reads + WebSocket
 - `/v1/traders/*` search/detail/read + activity WebSocket
 - `/v1/trader-groups/*`
+- `/v1/copy/*` (JWT; gated by `copy_trade_enabled` flag; callback HMAC no JWT)
+- `/v1/bot/*` (JWT)
+- `/v1/opportunities/*` (note: `POST /v1/opportunities/scan` and `DELETE /v1/opportunities/:id` are currently unauthenticated)
+- `/v1/notification-preferences`
+- `/v1/search/suggest`
+- `/v1/instruments`, `/v1/instruments/tradable`, `/v1/instruments/:id`
+- `/v1/venue-instruments`
 - `/v1/trader-follows/*`
 - `/v1/telegram/*`
 - `/v1/assets/logos/:assetId`
@@ -120,7 +142,7 @@ Admin/trading routes are **not registered** on this listener; they return 404.
 
 Purpose: admin/trading operations only.
 
-- `/v1/admin/*`
+- `/v1/admin/*` (JWT+admin at engine level), including `/v1/admin/traders/*` watched markets, `/v1/admin/realtime/status`, `/v1/admin/copy/watch-slots`, `/v1/admin/assets/logos*`, `/v1/admin/settings`, `/v1/admin/telegram/settings`, `/v1/admin/perp-dexes`
 - `/v1/venues`
 - instrument/venue-instrument writes
 - `/v1/orderbook/resync`
@@ -202,6 +224,12 @@ Admin endpoints are also network-restricted to Tailscale; app-level JWT+role is 
 | `wallet_addresses` | linked wallets per user |
 | `wallet_nonces` | SIWE nonces (single-use, TTL) |
 | `refresh_tokens` | hashed refresh tokens, family/rotation fields |
+| `app_settings` | admin-configurable settings |
+| `telegram_bindings` | Telegram link bindings |
+| `user_notification_preferences` | notification prefs |
+| `asset_logo_registry` | logo cache registry |
+| `history_events` | history events |
+| `market_watchlist` | market watchlist |
 
 ### 5.2 Market/trading core
 
@@ -222,6 +250,7 @@ Admin endpoints are also network-restricted to Tailscale; app-level JWT+role is 
 | `trader_sync_state` | per-wallet sync cursor/status, `needs_reprocess` |
 | `trader_fill_buffer` | raw fills staging (short retention) |
 | `trader_daily_stats` | per-wallet/day stats |
+| `trader_market_daily_stats` | per-market daily stats |
 | `trader_trades` | reconstructed completed trades |
 | `trader_period_metrics` | 1D/7D/30D/ALL metrics |
 | `trader_positions` | current open positions |
@@ -244,6 +273,10 @@ Admin endpoints are also network-restricted to Tailscale; app-level JWT+role is 
 | `group_alerts` | alert definitions |
 | `group_alert_events` | triggered alerts + read state |
 | `trader_follows` | independent follow list + alias + notify flag |
+| `trader_group_summaries` | group summary read model |
+| `trader_overview_series_snapshots` | overview series snapshots |
+| `trader_wallet_cashflow_state` | cashflow projection state |
+| `trader_wallet_daily_cashflow` | daily cashflow |
 
 ### 5.5 Read models
 
@@ -255,6 +288,18 @@ Admin endpoints are also network-restricted to Tailscale; app-level JWT+role is 
 | `trader_bucket_counts` | bucket counts |
 | `trader_bucket_projector_state` | projector watermark/status |
 | `trader_overview_snapshots` | overview snapshots |
+
+### 5.5b Copy trade (tables)
+
+`copy_configs`, `copy_signals`, `copy_signal_fills`, `copy_watch_slots`, `fee_schedule`, `mark_snapshot`, `paper_accounts`, `paper_positions`, `paper_fills`, `paper_account_resets`, `position_contributions`, `migration_state`
+
+### 5.5c Strategy bot (tables)
+
+`strategy_bots`, `strategy_artifacts`, `strategy_sessions`, `strategy_events`, `strategy_checkpoints`, `strategy_intent_outbox`, `backtest_runs`, `backtest_equity`, `backtest_trades`, `ohlcv`, `instrument_liquidity`, `venue_fee_schedule`, `ob_snapshots`, `trade_tape`
+
+### 5.5d Partitioned tables
+
+`trader_fill_buffer`, `trader_wallet_event`, `trader_trades` (monthly/weekly RANGE partitions per migrations 054/074).
 
 ### 5.6 Current data volume (approx.)
 
@@ -285,7 +330,7 @@ Venue leaderboard / WS discovery
 
 ### 6.2 Sync workers
 
-`SyncService` runs every **3 hours** with **4 workers**:
+`SyncService` runs on a **1m** scheduler tick (hot interval from admin setting `trader_sync_hot_interval_seconds`, default **1800s**; cold `trader_portfolio_cold_interval_seconds`, default **259200s**; batch `trader_sync_batch_size`, default **100**) with **4 workers**:
 
 - Fetch new fills (with overlap).
 - Upsert fills into `trader_fill_buffer`.
@@ -352,7 +397,7 @@ arbitrage-be trader backfill-incremental-state --batch-size 500 --workers 4
 | Worker | Cadence | Notes |
 |---|---|---|
 | Trader discovery | 15 min | Leaderboard refresh |
-| Trader sync | 3 h / 4 workers | Fills, stats, events, equity/positions |
+| Trader sync | 1m scheduler tick / 4 workers | Hot `trader_sync_hot_interval_seconds` (default 1800s), cold `trader_portfolio_cold_interval_seconds` (default 259200s), batch `trader_sync_batch_size` (default 100) |
 | Trader WS refresh | 1 h | Hyperliquid trade stream refresh |
 | Funding collector | ~30 s | Hyperliquid/Binance/Variational/Extended |
 | Funding arbitrage cache | 30 s | API read cache |
@@ -363,6 +408,17 @@ arbitrage-be trader backfill-incremental-state --batch-size 500 --workers 4
 | Retention cleanup | 24 h | Deletes old market/trader data |
 | Refresh-token cleanup | 1 h | Expired/revoked tokens |
 | Asset-logo cleanup/prewarm | 24 h | Logo cache/storage |
+| Realtime fill matcher | continuous | Realtime fills |
+| Notify supervisor/dispatcher/worker | continuous | Notification delivery |
+| Telegram bot | continuous | Telegram bot |
+| Copy-trade mark store | continuous | Mark store |
+| Copy-trade service + signal expiry | continuous | Copy trade |
+| Group cashflow worker | continuous | Group cashflow |
+| Group summary worker | continuous | Group summary |
+| Group alert evaluator | 60 s | In-app + Telegram alerts |
+| Group event alerts | 60 s | Event alerts |
+| Bucket projector | 30 min | Flag-gated |
+| Logo prewarm | 24 h | Asset logos |
 
 Redis is deployed in the arbitrage stack but **not used by the current Go application**. It is reserved for future distributed rate limiting/session work.
 
@@ -396,6 +452,22 @@ Redis is deployed in the arbitrage stack but **not used by the current Go applic
 | `/[locale]/groups/[groupId]` | Group detail |
 | `/[locale]/groups/compare` | Group comparison |
 | `/[locale]/settings` | Telegram/settings |
+| `/[locale]/copy-trade` | Copy trade |
+| `/[locale]/copy-trade/[accountId]` | Copy trade account |
+| `/[locale]/strategy-bot` | Strategy bot |
+| `/[locale]/strategy-bot/[id]` | Strategy bot detail |
+| `/[locale]/strategy-bot/[id]/backtests/[runId]` | Backtest results |
+| `/[locale]/strategy-bot/sessions/[sessionId]` | Session monitor |
+| `/[locale]/strategy-bot/workspace` | Strategy workspace |
+| `/[locale]/admin` | Admin dashboard |
+| `/[locale]/admin/config` | Admin config |
+| `/[locale]/admin/traders` | Admin traders |
+| `/[locale]/admin/market-data` | Admin market data |
+| `/[locale]/admin/assets` | Admin assets |
+| `/[locale]/admin/engines` | Admin engines |
+| `/[locale]/admin/audit` | Admin audit |
+| `/[locale]/admin/login` | Admin login |
+| `/[locale]/maintenance` | Maintenance |
 
 ### 8.3 API access
 
@@ -408,6 +480,8 @@ Redis is deployed in the arbitrage stack but **not used by the current Go applic
   - Adds `X-Request-ID`
   - Handles 401 → refresh cookie → retry once.
 - No access/refresh tokens in localStorage.
+- Admin UI uses `NEXT_PUBLIC_ADMIN_API_BASE_URL` (admin listener `:8081`, Tailscale-only) for `/v1/admin/*`; public calls same-origin `/api/*`.
+- Admin auth login/refresh go through public auth endpoints; access token stays in memory.
 
 ### 8.4 Auth UX
 
@@ -465,7 +539,7 @@ TLS: Let's Encrypt via Traefik. HTTP redirects to HTTPS.
 ### 9.5 Database
 
 - PostgreSQL 16, internal Docker service `arbitrage-postgres-mpxl0x`.
-- Migration version: **44**.
+- Migration version: **74**.
 - Current tuning (Phase 1 `ALTER SYSTEM`, persisted in PGDATA `postgresql.auto.conf`, 2026-12-24): `shared_buffers=2GB`, `effective_cache_size=5GB`, `maintenance_work_mem=512MB`, `effective_io_concurrency=200`, `random_page_cost=1.1`, `wal_compression=zstd`, `max_wal_size=4GB`, `min_wal_size=1GB`, `checkpoint_timeout=15min`, `wal_buffers=16MB`, `bgwriter_lru_maxpages=400`, `bgwriter_delay=100ms`, `autovacuum_naptime=30s`, `autovacuum_vacuum_scale_factor=0.05`, `autovacuum_vacuum_cost_limit=1500`, `idle_in_transaction_session_timeout=60s`; unchanged: `work_mem=4MB`, `synchronous_commit=on`.
 - `pg_stat_statements` 1.10 installed and preloaded (`shared_preload_libraries='pg_stat_statements'`). Temporary profiling logging: `track_io_timing=on`, `log_min_duration_statement=500ms`, `log_checkpoints=on`, `log_lock_waits=on`.
 - Ops artifacts: apply `scripts/pg_write_opt_phase1_tuning.sql`, then restart via the Swarm/Dokploy service (e.g. `docker service update --force arbitrage-postgres-mpxl0x`) — **never `docker restart` a Swarm task container** (it spawns a replacement task while the old container restarts → two postmasters on one PGDATA; incident recorded in `plans/pg-write-optimization/checkpoints.md`). Verify one running task/postmaster after restart. Sample with `scripts/pg_write_opt_sampler.sql`; evidence under `plans/pg-write-optimization/evidence/phase1/`. Rollback: `ALTER SYSTEM RESET <param>` (or `ALTER SYSTEM RESET ALL`) + restart via service; relax temporary logging at Phase 4.
@@ -478,7 +552,7 @@ TLS: Let's Encrypt via Traefik. HTTP redirects to HTTPS.
 |---|---|
 | Backend | Running, 1 replica, image `arbitrage-backend-backend-n4qmof:latest` |
 | Frontend | Running, 1 replica |
-| Migration | 44 |
+| Migration | 74 |
 | Incremental wallet events | Enabled, canary 5% |
 | Incremental trade/daily recompute | Enabled, canary 5% |
 | Bucket projector | Disabled |
@@ -518,9 +592,8 @@ Still open:
 - Admin API uses plain HTTP inside Tailscale WireGuard.
 - No Cloudflare/WAF/DDoS layer.
 - No DB TLS (DB is internal Docker network).
-- No time-series partitioning yet for huge event/trade tables.
 - Public SSH remains key-only; Tailscale-only SSH is future work.
-- `trader_wallet_event` retention/partitioning needs cleanup.
+- Unauthenticated `POST /v1/opportunities/scan` and `DELETE /v1/opportunities/:id` on the public listener.
 
 ---
 
@@ -530,7 +603,7 @@ Still open:
 2. Cycle state backfill is partial; first fill for an uninitialized wallet can trigger a heavier fallback.
 3. Incremental path is only at 5% canary; needs monitoring before 100%.
 4. `recomputeAffected` still loads the per-wallet fill buffer for affected wallets; it is gated to new-filled wallets but not fully incremental.
-5. `trader_wallet_event` / `trader_fill_buffer` are very large; retention by `DELETE` is expensive and can bloat/autovacuum-spike.
+5. `trader_wallet_event` / `trader_fill_buffer` are very large; retention now drops old monthly/weekly partitions for `trader_fill_buffer`, `trader_wallet_event`, `trader_trades` (migrations 054/074); the DELETE path remains for safety/non-partitioned tables; monitor bloat/autovacuum in production.
 6. Hyperliquid rate limits cause slow/failed sync passes; retries/backoff exist.
 7. Dokploy auto-deploy is not configured; current deploy is manual build + `docker service update`.
 8. Repo `docker-compose.production.yml` is stale relative to actual Dokploy env.
@@ -546,7 +619,7 @@ Still open:
 3. Monitor canary 5% for 1–2 sync passes; then raise to 100%.
 4. Complete cycle-state backfill and verify event/trade/daily parity.
 5. Re-enable bucket projector after optimizing/rebuilding with the new account-value query.
-6. Partition `trader_wallet_event` / `trader_trades` by month; use detach/drop for retention.
+6. Verify partition-drop retention for `trader_wallet_event` / `trader_trades` in production (migrations 054/074).
 7. Use `pg_stat_statements` for index proof; monitor Phase 1 DB tuning (`shared_buffers`, autovacuum, zstd WAL) and relax temporary profiling logging at Phase 4.
 8. Configure Dokploy auto-deploy or a documented deploy pipeline.
 9. Add error/alert dashboards for sync duration, 429s, event projection lag, bucket freshness.

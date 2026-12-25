@@ -10,6 +10,15 @@ import (
 	"github.com/qwerty7415963/go_be_arbitrage/internal/domain"
 )
 
+// Activity godoc
+// @Summary      Group activity
+// @Tags         trader-groups
+// @Produce      json
+// @Security     BearerAuth
+// @Param        id   path  string  true  "Group ID"
+// @Success      200  {object}  api.Response
+// @Failure      401  {object}  api.Response{error=api.ErrorBody}
+// @Router       /v1/trader-groups/{id}/activity [get]
 func (h *Handler) Activity(c *gin.Context) {
 	userID, ok := h.getUserID(c)
 	if !ok {

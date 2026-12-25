@@ -31,6 +31,7 @@ func (e *Engine) CreateExecution(ctx context.Context, tenantID uuid.UUID, req *C
 		Status:             ExecutionStatusCreated,
 		IntentJSON:         req.Intent,
 		CreatedAt:          time.Now(),
+		ClientOrderID:      req.ClientOrderID,
 	}
 
 	if err := e.repo.CreateExecution(ctx, exec); err != nil {
@@ -83,12 +84,16 @@ func (e *Engine) executePaper(ctx context.Context, exec *Execution) error {
 	}
 
 	for _, leg := range legs {
+		clientOrderID := fmt.Sprintf("paper-%s-%d", exec.ID.String()[:8], leg.LegIndex)
+		if exec.ClientOrderID != "" {
+			clientOrderID = fmt.Sprintf("%s-%d", exec.ClientOrderID, leg.LegIndex)
+		}
 		order := &Order{
 			ID:                uuid.New(),
 			ExecutionLegID:    &leg.ID,
 			VenueAccountID:    leg.VenueAccountID,
 			InstrumentID:      leg.InstrumentID,
-			ClientOrderID:     fmt.Sprintf("paper-%s-%d", exec.ID.String()[:8], leg.LegIndex),
+			ClientOrderID:     clientOrderID,
 			Side:              leg.TargetSide,
 			OrderType:         "LIMIT",
 			RequestedQuantity: leg.TargetQuantity,

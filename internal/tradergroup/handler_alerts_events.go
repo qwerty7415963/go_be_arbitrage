@@ -11,6 +11,15 @@ import (
 	"github.com/qwerty7415963/go_be_arbitrage/internal/domain"
 )
 
+// ListAlertEvents godoc
+// @Summary      List alert events
+// @Tags         trader-groups
+// @Produce      json
+// @Security     BearerAuth
+// @Param        id   path  string  true  "Group ID"
+// @Success      200  {object}  api.Response
+// @Failure      401  {object}  api.Response{error=api.ErrorBody}
+// @Router       /v1/trader-groups/{id}/alert-events [get]
 func (h *Handler) ListAlertEvents(c *gin.Context) {
 	userID, ok := h.getUserID(c)
 	if !ok {
@@ -61,6 +70,15 @@ func (h *Handler) ListAlertEvents(c *gin.Context) {
 	api.RespondSuccess(c, page)
 }
 
+// MarkAllAlertEventsRead godoc
+// @Summary      Mark all alert events read
+// @Tags         trader-groups
+// @Produce      json
+// @Security     BearerAuth
+// @Param        id   path  string  true  "Group ID"
+// @Success      200  {object}  api.Response
+// @Failure      401  {object}  api.Response{error=api.ErrorBody}
+// @Router       /v1/trader-groups/{id}/alert-events/read-all [post]
 func (h *Handler) MarkAllAlertEventsRead(c *gin.Context) {
 	userID, ok := h.getUserID(c)
 	if !ok {
@@ -84,6 +102,14 @@ func (h *Handler) MarkAllAlertEventsRead(c *gin.Context) {
 	api.RespondSuccess(c, map[string]int{"updated": n})
 }
 
+// UnreadAlertCount godoc
+// @Summary      Unread alert count
+// @Tags         trader-groups
+// @Produce      json
+// @Security     BearerAuth
+// @Success      200  {object}  api.Response
+// @Failure      401  {object}  api.Response{error=api.ErrorBody}
+// @Router       /v1/trader-groups/alerts/unread-count [get]
 func (h *Handler) UnreadAlertCount(c *gin.Context) {
 	userID, ok := h.getUserID(c)
 	if !ok {
@@ -102,6 +128,15 @@ func (h *Handler) UnreadAlertCount(c *gin.Context) {
 	api.RespondSuccess(c, map[string]any{"total": total, "groups": counts})
 }
 
+// MarkAlertEventRead godoc
+// @Summary      Mark alert event read
+// @Tags         trader-groups
+// @Produce      json
+// @Security     BearerAuth
+// @Param        eventId  path  string  true  "Event ID"
+// @Success      200  {object}  api.Response
+// @Failure      401  {object}  api.Response{error=api.ErrorBody}
+// @Router       /v1/trader-groups/alert-events/{eventId}/read [post]
 func (h *Handler) MarkAlertEventRead(c *gin.Context) {
 	userID, ok := h.getUserID(c)
 	if !ok {

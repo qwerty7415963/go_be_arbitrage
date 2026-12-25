@@ -1,0 +1,152 @@
+{
+  "strategy": "breakout.asc",
+  "dataset": "ohlcv_btcusdt_1h.json",
+  "params": {},
+  "compiler_version": "0.28.21",
+  "intents": [
+    {
+      "bar_index": 1,
+      "ts": 1700003600000,
+      "intent": {
+        "type": "market",
+        "side": "buy",
+        "symbol": "BTCUSDT",
+        "quantity": 0.1,
+        "limit_price": 0,
+        "client_ref": "s-1"
+      }
+    },
+    {
+      "bar_index": 10,
+      "ts": 1700036000000,
+      "intent": {
+        "type": "market",
+        "side": "sell",
+        "symbol": "BTCUSDT",
+        "quantity": 0.1,
+        "limit_price": 0,
+        "client_ref": "s-2"
+      }
+    },
+    {
+      "bar_index": 25,
+      "ts": 1700090000000,
+      "intent": {
+        "type": "market",
+        "side": "buy",
+        "symbol": "BTCUSDT",
+        "quantity": 0.1,
+        "limit_price": 0,
+        "client_ref": "s-3"
+      }
+    },
+    {
+      "bar_index": 41,
+      "ts": 1700147600000,
+      "intent": {
+        "type": "market",
+        "side": "sell",
+        "symbol": "BTCUSDT",
+        "quantity": 0.1,
+        "limit_price": 0,
+        "client_ref": "s-4"
+      }
+    },
+    {
+      "bar_index": 57,
+      "ts": 1700205200000,
+      "intent": {
+        "type": "market",
+        "side": "buy",
+        "symbol": "BTCUSDT",
+        "quantity": 0.1,
+        "limit_price": 0,
+        "client_ref": "s-5"
+      }
+    },
+    {
+      "bar_index": 73,
+      "ts": 1700262800000,
+      "intent": {
+        "type": "market",
+        "side": "sell",
+        "symbol": "BTCUSDT",
+        "quantity": 0.1,
+        "limit_price": 0,
+        "client_ref": "s-6"
+      }
+    },
+    {
+      "bar_index": 88,
+      "ts": 1700316800000,
+      "intent": {
+        "type": "market",
+        "side": "buy",
+        "symbol": "BTCUSDT",
+        "quantity": 0.1,
+        "limit_price": 0,
+        "client_ref": "s-7"
+      }
+    },
+    {
+      "bar_index": 104,
+      "ts": 1700374400000,
+      "intent": {
+        "type": "market",
+        "side": "sell",
+        "symbol": "BTCUSDT",
+        "quantity": 0.1,
+        "limit_price": 0,
+        "client_ref": "s-8"
+      }
+    },
+    {
+      "bar_index": 120,
+      "ts": 1700432000000,
+      "intent": {
+        "type": "market",
+        "side": "buy",
+        "symbol": "BTCUSDT",
+        "quantity": 0.1,
+        "limit_price": 0,
+        "client_ref": "s-9"
+      }
+    },
+    {
+      "bar_index": 136,
+      "ts": 1700489600000,
+      "intent": {
+        "type": "market",
+        "side": "sell",
+        "symbol": "BTCUSDT",
+        "quantity": 0.1,
+        "limit_price": 0,
+        "client_ref": "s-10"
+      }
+    },
+    {
+      "bar_index": 151,
+      "ts": 1700543600000,
+      "intent": {
+        "type": "market",
+        "side": "buy",
+        "symbol": "BTCUSDT",
+        "quantity": 0.1,
+        "limit_price": 0,
+        "client_ref": "s-11"
+      }
+    },
+    {
+      "bar_index": 167,
+      "ts": 1700601200000,
+      "intent": {
+        "type": "market",
+        "side": "sell",
+        "symbol": "BTCUSDT",
+        "quantity": 0.1,
+        "limit_price": 0,
+        "client_ref": "s-12"
+      }
+    }
+  ]
+}

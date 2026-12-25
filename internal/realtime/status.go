@@ -44,6 +44,14 @@ func NewHandler(provider StatusProvider) *Handler {
 	return &Handler{provider: provider}
 }
 
+// Status godoc
+// @Summary      Realtime status
+// @Tags         admin
+// @Produce      json
+// @Security     BearerAuth
+// @Success      200  {object}  Status
+// @Failure      401
+// @Router       /v1/admin/realtime/status [get]
 func (h *Handler) Status(c *gin.Context) {
 	if h == nil || h.provider == nil {
 		c.JSON(200, Status{FailedCoinSubscriptions: []string{}, FailedPriorityWallets: []string{}})

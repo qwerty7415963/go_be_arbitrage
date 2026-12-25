@@ -150,6 +150,18 @@ const (
 	ErrCodeCopyWalletNotFollowed ErrorCode = "COPY-001"
 	ErrCodeCopyCapacityReached   ErrorCode = "COPY-002"
 
+	// BOT -- Strategy Bot (TS -> WASM) contract v1.2 (§4.8)
+	ErrCodeBotArtifactMissing           ErrorCode = "BOT-001"
+	ErrCodeBotCompileFailed             ErrorCode = "BOT-002"
+	ErrCodeBotCompileBackendUnavailable ErrorCode = "BOT-003"
+	ErrCodeBotDataUnavailable           ErrorCode = "BOT-004"
+	ErrCodeBotArtifactIntegrity         ErrorCode = "BOT-005"
+	ErrCodeBotBacktestFailed            ErrorCode = "BOT-006"
+	ErrCodeBotRangeTooLarge             ErrorCode = "BOT-007"
+	ErrCodeBotReconciliationFailed      ErrorCode = "BOT-008"
+	ErrCodeBotStateSchemaMismatch       ErrorCode = "BOT-009"
+	ErrCodeBotSessionFailed             ErrorCode = "BOT-010"
+
 	// COMMON — Cross-cutting (901-999)
 	ErrCodeInternal         ErrorCode = "COMMON-901"
 	ErrCodeValidation       ErrorCode = "COMMON-902"
@@ -342,6 +354,17 @@ var errorStatusMap = map[ErrorCode]int{
 	ErrCodeTelegramWalletCap:     http.StatusConflict,
 	ErrCodeCopyWalletNotFollowed: http.StatusUnprocessableEntity,
 	ErrCodeCopyCapacityReached:   http.StatusConflict,
+
+	ErrCodeBotArtifactMissing:           http.StatusUnprocessableEntity,
+	ErrCodeBotCompileFailed:             http.StatusUnprocessableEntity,
+	ErrCodeBotCompileBackendUnavailable: http.StatusServiceUnavailable,
+	ErrCodeBotDataUnavailable:           http.StatusUnprocessableEntity,
+	ErrCodeBotArtifactIntegrity:         http.StatusUnprocessableEntity,
+	ErrCodeBotBacktestFailed:            http.StatusUnprocessableEntity,
+	ErrCodeBotRangeTooLarge:             http.StatusUnprocessableEntity,
+	ErrCodeBotReconciliationFailed:      http.StatusUnprocessableEntity,
+	ErrCodeBotStateSchemaMismatch:       http.StatusUnprocessableEntity,
+	ErrCodeBotSessionFailed:             http.StatusUnprocessableEntity,
 
 	ErrCodeInternal:         http.StatusInternalServerError,
 	ErrCodeValidation:       http.StatusBadRequest,

@@ -12,6 +12,15 @@ import (
 	"github.com/qwerty7415963/go_be_arbitrage/internal/domain"
 )
 
+// ListAlerts godoc
+// @Summary      List group alerts
+// @Tags         trader-groups
+// @Produce      json
+// @Security     BearerAuth
+// @Param        id   path  string  true  "Group ID"
+// @Success      200  {object}  api.Response
+// @Failure      401  {object}  api.Response{error=api.ErrorBody}
+// @Router       /v1/trader-groups/{id}/alerts [get]
 func (h *Handler) ListAlerts(c *gin.Context) {
 	userID, ok := h.getUserID(c)
 	if !ok {
@@ -33,6 +42,16 @@ func (h *Handler) ListAlerts(c *gin.Context) {
 	api.RespondSuccess(c, alerts)
 }
 
+// CreateAlert godoc
+// @Summary      Create group alert
+// @Tags         trader-groups
+// @Accept       json
+// @Produce      json
+// @Security     BearerAuth
+// @Param        id   path  string  true  "Group ID"
+// @Success      201  {object}  api.Response
+// @Failure      401  {object}  api.Response{error=api.ErrorBody}
+// @Router       /v1/trader-groups/{id}/alerts [post]
 func (h *Handler) CreateAlert(c *gin.Context) {
 	userID, ok := h.getUserID(c)
 	if !ok {
@@ -65,6 +84,16 @@ func (h *Handler) CreateAlert(c *gin.Context) {
 	api.RespondCreated(c, a)
 }
 
+// UpdateAlert godoc
+// @Summary      Update alert
+// @Tags         trader-groups
+// @Accept       json
+// @Produce      json
+// @Security     BearerAuth
+// @Param        alertId  path  string  true  "Alert ID"
+// @Success      200  {object}  api.Response
+// @Failure      401  {object}  api.Response{error=api.ErrorBody}
+// @Router       /v1/trader-groups/alerts/{alertId} [patch]
 func (h *Handler) UpdateAlert(c *gin.Context) {
 	userID, ok := h.getUserID(c)
 	if !ok {
@@ -101,6 +130,15 @@ func (h *Handler) UpdateAlert(c *gin.Context) {
 	api.RespondSuccess(c, a)
 }
 
+// DeleteAlert godoc
+// @Summary      Delete alert
+// @Tags         trader-groups
+// @Produce      json
+// @Security     BearerAuth
+// @Param        alertId  path  string  true  "Alert ID"
+// @Success      204
+// @Failure      401  {object}  api.Response{error=api.ErrorBody}
+// @Router       /v1/trader-groups/alerts/{alertId} [delete]
 func (h *Handler) DeleteAlert(c *gin.Context) {
 	userID, ok := h.getUserID(c)
 	if !ok {

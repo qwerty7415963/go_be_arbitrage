@@ -665,6 +665,11 @@ definitions:
     type: object
   execution.CreateExecutionRequest:
     properties:
+      client_order_id:
+        description: |-
+          ClientOrderID optionally names orders materialized by the paper engine
+          (strategy-bot P3); empty preserves the legacy paper-<exec>-<leg> format.
+        type: string
       execution_mode:
         $ref: '#/definitions/execution.ExecutionMode'
       intent:
@@ -1469,6 +1474,53 @@ definitions:
     - instrument_id
     - venue_id
     type: object
+  realtime.Status:
+    properties:
+      coin_subscriptions:
+        type: integer
+      enabled:
+        type: boolean
+      failed_coin_subscriptions:
+        items:
+          type: string
+        type: array
+      failed_priority_wallets:
+        items:
+          type: string
+        type: array
+      fills_deduped_total:
+        type: integer
+      fills_enriched_total:
+        type: integer
+      fills_enrichment_dropped_total:
+        type: integer
+      fills_matched_total:
+        type: integer
+      last_fill_processed_at:
+        type: string
+      last_trade_at:
+        type: string
+      notify_watched_wallets:
+        type: integer
+      priority_subscriptions:
+        type: integer
+      priority_unique_users:
+        type: integer
+      priority_wallets:
+        type: integer
+      rest_429_total:
+        type: integer
+      rest_queue_depth:
+        type: integer
+      rest_weight_used_1m:
+        type: integer
+      subscription_limit:
+        type: integer
+      subscription_warn:
+        type: integer
+      total_subscriptions:
+        type: integer
+    type: object
   reconciliation.CreateRunRequest:
     properties:
       trigger_source:
@@ -1929,6 +1981,251 @@ definitions:
         type: string
       status:
         $ref: '#/definitions/strategy.StrategyStatus'
+    type: object
+  strategybot.ArtifactMeta:
+    properties:
+      compiler_version:
+        type: string
+      created_at:
+        type: string
+      id:
+        type: string
+      schema_version:
+        type: integer
+      sha256:
+        type: string
+      strategy_id:
+        type: string
+    type: object
+  strategybot.BacktestEquityPoint:
+    properties:
+      equity:
+        type: number
+      ts:
+        type: string
+    type: object
+  strategybot.BacktestMetrics:
+    properties:
+      max_drawdown:
+        type: number
+      profit_factor:
+        type: number
+      sharpe:
+        type: number
+      total_return:
+        type: number
+      trade_count:
+        type: integer
+      win_rate:
+        type: number
+    type: object
+  strategybot.BacktestRequest:
+    properties:
+      fee_model:
+        type: string
+      from:
+        type: string
+      initial_equity:
+        type: number
+      instrument_id:
+        type: string
+      slippage_bps:
+        type: number
+      slippage_model:
+        type: string
+      strategy_id:
+        type: string
+      symbol:
+        type: string
+      timeframe:
+        type: string
+      to:
+        type: string
+      venue_id:
+        type: string
+    type: object
+  strategybot.BacktestResult:
+    properties:
+      equity:
+        items:
+          $ref: '#/definitions/strategybot.BacktestEquityPoint'
+        type: array
+      metrics:
+        $ref: '#/definitions/strategybot.BacktestMetrics'
+      run_id:
+        type: string
+      status:
+        type: string
+      trades:
+        items:
+          $ref: '#/definitions/strategybot.BacktestTrade'
+        type: array
+    type: object
+  strategybot.BacktestTrade:
+    properties:
+      fee:
+        type: number
+      pnl:
+        type: number
+      price:
+        type: number
+      qty:
+        type: number
+      seq:
+        type: integer
+      side:
+        type: string
+      symbol:
+        type: string
+      ts:
+        type: string
+    type: object
+  strategybot.CreateStrategyRequest:
+    properties:
+      name:
+        type: string
+      params:
+        additionalProperties:
+          format: float64
+          type: number
+        type: object
+      source:
+        type: string
+      symbol:
+        type: string
+    required:
+    - name
+    - source
+    - symbol
+    type: object
+  strategybot.SessionAccountInfo:
+    properties:
+      avg_entry:
+        type: number
+      balance:
+        type: number
+      equity:
+        type: number
+      mark_price:
+        type: number
+      position_qty:
+        type: number
+      realized_pnl:
+        type: number
+    type: object
+  strategybot.SessionCheckpointInfo:
+    properties:
+      created_at:
+        type: string
+      event_cursor:
+        type: integer
+      schema_version:
+        type: integer
+    type: object
+  strategybot.SessionDetail:
+    properties:
+      account:
+        $ref: '#/definitions/strategybot.SessionAccountInfo'
+      checkpoint:
+        $ref: '#/definitions/strategybot.SessionCheckpointInfo'
+      ended_at:
+        type: string
+      id:
+        type: string
+      instrument_id:
+        type: string
+      mode:
+        type: string
+      started_at:
+        type: string
+      status:
+        type: string
+      strategy_id:
+        type: string
+      venue_account_id:
+        type: string
+      venue_id:
+        type: string
+    type: object
+  strategybot.StartSessionRequest:
+    properties:
+      instrument_id:
+        type: string
+      mode:
+        type: string
+      venue_account_id:
+        type: string
+      venue_id:
+        type: string
+    required:
+    - instrument_id
+    - mode
+    - venue_id
+    type: object
+  strategybot.StrategyDetail:
+    properties:
+      artifact:
+        $ref: '#/definitions/strategybot.ArtifactMeta'
+      artifact_id:
+        type: string
+      created_at:
+        type: string
+      created_by:
+        type: string
+      id:
+        type: string
+      mode:
+        type: string
+      name:
+        type: string
+      params:
+        additionalProperties:
+          format: float64
+          type: number
+        type: object
+      source:
+        type: string
+      status:
+        type: string
+      symbol:
+        type: string
+      updated_at:
+        type: string
+    type: object
+  strategybot.StrategySummary:
+    properties:
+      artifact_id:
+        type: string
+      created_at:
+        type: string
+      created_by:
+        type: string
+      id:
+        type: string
+      mode:
+        type: string
+      name:
+        type: string
+      status:
+        type: string
+      symbol:
+        type: string
+      updated_at:
+        type: string
+    type: object
+  strategybot.UpdateStrategyRequest:
+    properties:
+      name:
+        type: string
+      params:
+        additionalProperties:
+          format: float64
+          type: number
+        type: object
+      source:
+        type: string
+      symbol:
+        type: string
     type: object
   telegram.LinkResponse:
     properties:
@@ -3162,6 +3459,11 @@ definitions:
       name:
         type: string
     type: object
+  tradergroup.DuplicateGroupRequest:
+    properties:
+      name:
+        type: string
+    type: object
   tradergroup.ExposureResponse:
     properties:
       as_of:
@@ -3197,6 +3499,11 @@ definitions:
         type: number
       short_wallets:
         type: integer
+    type: object
+  tradergroup.FavoriteRequest:
+    properties:
+      is_favorite:
+        type: boolean
     type: object
   tradergroup.Group:
     properties:
@@ -4038,6 +4345,22 @@ paths:
       summary: Update perp dex list
       tags:
       - admin-perp-dexes
+  /v1/admin/realtime/status:
+    get:
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/realtime.Status'
+        "401":
+          description: Unauthorized
+      security:
+      - BearerAuth: []
+      summary: Realtime status
+      tags:
+      - admin
   /v1/admin/settings:
     get:
       description: Get all admin-configurable settings. Requires JWT + admin role.
@@ -4227,6 +4550,110 @@ paths:
       summary: Update Telegram settings
       tags:
       - admin-telegram
+  /v1/admin/traders/markets:
+    get:
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/api.Response'
+        "401":
+          description: Unauthorized
+          schema:
+            allOf:
+            - $ref: '#/definitions/api.Response'
+            - properties:
+                error:
+                  $ref: '#/definitions/api.ErrorBody'
+              type: object
+      security:
+      - BearerAuth: []
+      summary: List watched markets
+      tags:
+      - admin
+    post:
+      consumes:
+      - application/json
+      produces:
+      - application/json
+      responses:
+        "201":
+          description: Created
+          schema:
+            $ref: '#/definitions/api.Response'
+        "401":
+          description: Unauthorized
+          schema:
+            allOf:
+            - $ref: '#/definitions/api.Response'
+            - properties:
+                error:
+                  $ref: '#/definitions/api.ErrorBody'
+              type: object
+      security:
+      - BearerAuth: []
+      summary: Create watched market
+      tags:
+      - admin
+  /v1/admin/traders/markets/{market}:
+    delete:
+      parameters:
+      - description: Market
+        in: path
+        name: market
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "204":
+          description: No Content
+        "401":
+          description: Unauthorized
+          schema:
+            allOf:
+            - $ref: '#/definitions/api.Response'
+            - properties:
+                error:
+                  $ref: '#/definitions/api.ErrorBody'
+              type: object
+      security:
+      - BearerAuth: []
+      summary: Delete watched market
+      tags:
+      - admin
+    patch:
+      consumes:
+      - application/json
+      parameters:
+      - description: Market
+        in: path
+        name: market
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/api.Response'
+        "401":
+          description: Unauthorized
+          schema:
+            allOf:
+            - $ref: '#/definitions/api.Response'
+            - properties:
+                error:
+                  $ref: '#/definitions/api.ErrorBody'
+              type: object
+      security:
+      - BearerAuth: []
+      summary: Update watched market
+      tags:
+      - admin
   /v1/assets/logos/{assetId}:
     get:
       description: Serve a stored asset logo file.
@@ -4572,6 +4999,669 @@ paths:
       tags:
       - auth
       - web3
+  /v1/bot/backtests/{id}:
+    get:
+      description: Returns persisted metrics, equity curve and trades for one run
+        (tenant scoped). Requires JWT.
+      parameters:
+      - description: Backtest run ID
+        in: path
+        name: id
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            allOf:
+            - $ref: '#/definitions/api.Response'
+            - properties:
+                data:
+                  $ref: '#/definitions/strategybot.BacktestResult'
+              type: object
+        "400":
+          description: COMMON-902
+          schema:
+            allOf:
+            - $ref: '#/definitions/api.Response'
+            - properties:
+                error:
+                  $ref: '#/definitions/api.ErrorBody'
+              type: object
+        "401":
+          description: AUTH-003
+          schema:
+            allOf:
+            - $ref: '#/definitions/api.Response'
+            - properties:
+                error:
+                  $ref: '#/definitions/api.ErrorBody'
+              type: object
+        "404":
+          description: COMMON-903
+          schema:
+            allOf:
+            - $ref: '#/definitions/api.Response'
+            - properties:
+                error:
+                  $ref: '#/definitions/api.ErrorBody'
+              type: object
+      security:
+      - BearerAuth: []
+      summary: Get backtest result
+      tags:
+      - strategy-bot
+  /v1/bot/sessions/{id}:
+    get:
+      description: Returns one tenant-scoped session with status, checkpoint metadata
+        and latest account snapshot. Requires JWT.
+      parameters:
+      - description: Session ID
+        in: path
+        name: id
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            allOf:
+            - $ref: '#/definitions/api.Response'
+            - properties:
+                data:
+                  $ref: '#/definitions/strategybot.SessionDetail'
+              type: object
+        "400":
+          description: COMMON-902
+          schema:
+            allOf:
+            - $ref: '#/definitions/api.Response'
+            - properties:
+                error:
+                  $ref: '#/definitions/api.ErrorBody'
+              type: object
+        "401":
+          description: AUTH-003
+          schema:
+            allOf:
+            - $ref: '#/definitions/api.Response'
+            - properties:
+                error:
+                  $ref: '#/definitions/api.ErrorBody'
+              type: object
+        "404":
+          description: COMMON-903
+          schema:
+            allOf:
+            - $ref: '#/definitions/api.Response'
+            - properties:
+                error:
+                  $ref: '#/definitions/api.ErrorBody'
+              type: object
+      security:
+      - BearerAuth: []
+      summary: Get session status
+      tags:
+      - strategy-bot
+  /v1/bot/strategies:
+    get:
+      description: Lists the caller tenant's strategies (newest first). Requires JWT.
+      parameters:
+      - default: 1
+        description: Page (1-based)
+        in: query
+        name: page
+        type: integer
+      - default: 20
+        description: Page size (1..100)
+        in: query
+        name: page_size
+        type: integer
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            allOf:
+            - $ref: '#/definitions/api.Response'
+            - properties:
+                data:
+                  items:
+                    $ref: '#/definitions/strategybot.StrategySummary'
+                  type: array
+              type: object
+        "401":
+          description: AUTH-003
+          schema:
+            allOf:
+            - $ref: '#/definitions/api.Response'
+            - properties:
+                error:
+                  $ref: '#/definitions/api.ErrorBody'
+              type: object
+        "500":
+          description: COMMON-901
+          schema:
+            allOf:
+            - $ref: '#/definitions/api.Response'
+            - properties:
+                error:
+                  $ref: '#/definitions/api.ErrorBody'
+              type: object
+      security:
+      - BearerAuth: []
+      summary: List strategies
+      tags:
+      - strategy-bot
+    post:
+      consumes:
+      - application/json
+      description: Creates a DRAFT/PAPER strategy for the caller's tenant. Requires
+        JWT.
+      parameters:
+      - description: Strategy definition
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/strategybot.CreateStrategyRequest'
+      produces:
+      - application/json
+      responses:
+        "201":
+          description: Created
+          schema:
+            allOf:
+            - $ref: '#/definitions/api.Response'
+            - properties:
+                data:
+                  $ref: '#/definitions/strategybot.StrategyDetail'
+              type: object
+        "400":
+          description: COMMON-902
+          schema:
+            allOf:
+            - $ref: '#/definitions/api.Response'
+            - properties:
+                error:
+                  $ref: '#/definitions/api.ErrorBody'
+              type: object
+        "401":
+          description: AUTH-003
+          schema:
+            allOf:
+            - $ref: '#/definitions/api.Response'
+            - properties:
+                error:
+                  $ref: '#/definitions/api.ErrorBody'
+              type: object
+        "500":
+          description: COMMON-901
+          schema:
+            allOf:
+            - $ref: '#/definitions/api.Response'
+            - properties:
+                error:
+                  $ref: '#/definitions/api.ErrorBody'
+              type: object
+      security:
+      - BearerAuth: []
+      summary: Create strategy
+      tags:
+      - strategy-bot
+  /v1/bot/strategies/{id}:
+    delete:
+      description: Deletes a strategy (artifacts and backtest runs cascade). Requires
+        JWT.
+      parameters:
+      - description: Strategy ID
+        in: path
+        name: id
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            allOf:
+            - $ref: '#/definitions/api.Response'
+            - properties:
+                data:
+                  additionalProperties:
+                    type: string
+                  type: object
+              type: object
+        "400":
+          description: COMMON-902
+          schema:
+            allOf:
+            - $ref: '#/definitions/api.Response'
+            - properties:
+                error:
+                  $ref: '#/definitions/api.ErrorBody'
+              type: object
+        "401":
+          description: AUTH-003
+          schema:
+            allOf:
+            - $ref: '#/definitions/api.Response'
+            - properties:
+                error:
+                  $ref: '#/definitions/api.ErrorBody'
+              type: object
+        "404":
+          description: COMMON-903
+          schema:
+            allOf:
+            - $ref: '#/definitions/api.Response'
+            - properties:
+                error:
+                  $ref: '#/definitions/api.ErrorBody'
+              type: object
+      security:
+      - BearerAuth: []
+      summary: Delete strategy
+      tags:
+      - strategy-bot
+    get:
+      description: Strategy detail plus compiled artifact metadata. Requires JWT and
+        tenant ownership.
+      parameters:
+      - description: Strategy ID
+        in: path
+        name: id
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            allOf:
+            - $ref: '#/definitions/api.Response'
+            - properties:
+                data:
+                  $ref: '#/definitions/strategybot.StrategyDetail'
+              type: object
+        "400":
+          description: COMMON-902
+          schema:
+            allOf:
+            - $ref: '#/definitions/api.Response'
+            - properties:
+                error:
+                  $ref: '#/definitions/api.ErrorBody'
+              type: object
+        "401":
+          description: AUTH-003
+          schema:
+            allOf:
+            - $ref: '#/definitions/api.Response'
+            - properties:
+                error:
+                  $ref: '#/definitions/api.ErrorBody'
+              type: object
+        "404":
+          description: COMMON-903
+          schema:
+            allOf:
+            - $ref: '#/definitions/api.Response'
+            - properties:
+                error:
+                  $ref: '#/definitions/api.ErrorBody'
+              type: object
+      security:
+      - BearerAuth: []
+      summary: Get strategy detail
+      tags:
+      - strategy-bot
+    put:
+      consumes:
+      - application/json
+      description: Updates name/symbol/source/params. Editing source clears the linked
+        artifact and resets status to DRAFT. Requires JWT.
+      parameters:
+      - description: Strategy ID
+        in: path
+        name: id
+        required: true
+        type: string
+      - description: Fields to update
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/strategybot.UpdateStrategyRequest'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            allOf:
+            - $ref: '#/definitions/api.Response'
+            - properties:
+                data:
+                  $ref: '#/definitions/strategybot.StrategyDetail'
+              type: object
+        "400":
+          description: COMMON-902
+          schema:
+            allOf:
+            - $ref: '#/definitions/api.Response'
+            - properties:
+                error:
+                  $ref: '#/definitions/api.ErrorBody'
+              type: object
+        "401":
+          description: AUTH-003
+          schema:
+            allOf:
+            - $ref: '#/definitions/api.Response'
+            - properties:
+                error:
+                  $ref: '#/definitions/api.ErrorBody'
+              type: object
+        "404":
+          description: COMMON-903
+          schema:
+            allOf:
+            - $ref: '#/definitions/api.Response'
+            - properties:
+                error:
+                  $ref: '#/definitions/api.ErrorBody'
+              type: object
+      security:
+      - BearerAuth: []
+      summary: Update strategy
+      tags:
+      - strategy-bot
+  /v1/bot/strategies/{id}/backtest:
+    post:
+      consumes:
+      - application/json
+      description: Runs a synchronous P1 backtest over OHLCV data (bounded range),
+        persists run/trades/equity and returns the result. Requires JWT.
+      parameters:
+      - description: Strategy ID
+        in: path
+        name: id
+        required: true
+        type: string
+      - description: Backtest parameters
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/strategybot.BacktestRequest'
+      produces:
+      - application/json
+      responses:
+        "201":
+          description: Created
+          schema:
+            allOf:
+            - $ref: '#/definitions/api.Response'
+            - properties:
+                data:
+                  $ref: '#/definitions/strategybot.BacktestResult'
+              type: object
+        "400":
+          description: COMMON-902
+          schema:
+            allOf:
+            - $ref: '#/definitions/api.Response'
+            - properties:
+                error:
+                  $ref: '#/definitions/api.ErrorBody'
+              type: object
+        "401":
+          description: AUTH-003
+          schema:
+            allOf:
+            - $ref: '#/definitions/api.Response'
+            - properties:
+                error:
+                  $ref: '#/definitions/api.ErrorBody'
+              type: object
+        "404":
+          description: COMMON-903
+          schema:
+            allOf:
+            - $ref: '#/definitions/api.Response'
+            - properties:
+                error:
+                  $ref: '#/definitions/api.ErrorBody'
+              type: object
+        "422":
+          description: BOT-001/BOT-004/BOT-005/BOT-006/BOT-007
+          schema:
+            allOf:
+            - $ref: '#/definitions/api.Response'
+            - properties:
+                error:
+                  $ref: '#/definitions/api.ErrorBody'
+              type: object
+      security:
+      - BearerAuth: []
+      summary: Run backtest
+      tags:
+      - strategy-bot
+  /v1/bot/strategies/{id}/compile:
+    post:
+      description: Compiles the strategy source with the pinned AssemblyScript backend
+        and stores/links the wasm artifact (SHA-256). Requires JWT.
+      parameters:
+      - description: Strategy ID
+        in: path
+        name: id
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            allOf:
+            - $ref: '#/definitions/api.Response'
+            - properties:
+                data:
+                  $ref: '#/definitions/strategybot.ArtifactMeta'
+              type: object
+        "400":
+          description: COMMON-902
+          schema:
+            allOf:
+            - $ref: '#/definitions/api.Response'
+            - properties:
+                error:
+                  $ref: '#/definitions/api.ErrorBody'
+              type: object
+        "401":
+          description: AUTH-003
+          schema:
+            allOf:
+            - $ref: '#/definitions/api.Response'
+            - properties:
+                error:
+                  $ref: '#/definitions/api.ErrorBody'
+              type: object
+        "404":
+          description: COMMON-903
+          schema:
+            allOf:
+            - $ref: '#/definitions/api.Response'
+            - properties:
+                error:
+                  $ref: '#/definitions/api.ErrorBody'
+              type: object
+        "422":
+          description: BOT-002 compile failed (source line info in message)
+          schema:
+            allOf:
+            - $ref: '#/definitions/api.Response'
+            - properties:
+                error:
+                  $ref: '#/definitions/api.ErrorBody'
+              type: object
+        "503":
+          description: BOT-003 compile_backend_unavailable
+          schema:
+            allOf:
+            - $ref: '#/definitions/api.Response'
+            - properties:
+                error:
+                  $ref: '#/definitions/api.ErrorBody'
+              type: object
+      security:
+      - BearerAuth: []
+      summary: Compile strategy
+      tags:
+      - strategy-bot
+  /v1/bot/strategies/{id}/start:
+    post:
+      consumes:
+      - application/json
+      description: Starts a PAPER or LIVE (LIVE_MANUAL/LIVE_AUTO) session for a compiled
+        strategy. Live sessions must pass reconciliation before becoming RUNNING;
+        mismatch marks the session FAILED. Requires JWT.
+      parameters:
+      - description: Strategy ID
+        in: path
+        name: id
+        required: true
+        type: string
+      - description: Session binding/mode
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/strategybot.StartSessionRequest'
+      produces:
+      - application/json
+      responses:
+        "201":
+          description: Created
+          schema:
+            allOf:
+            - $ref: '#/definitions/api.Response'
+            - properties:
+                data:
+                  $ref: '#/definitions/strategybot.SessionDetail'
+              type: object
+        "400":
+          description: COMMON-902
+          schema:
+            allOf:
+            - $ref: '#/definitions/api.Response'
+            - properties:
+                error:
+                  $ref: '#/definitions/api.ErrorBody'
+              type: object
+        "401":
+          description: AUTH-003
+          schema:
+            allOf:
+            - $ref: '#/definitions/api.Response'
+            - properties:
+                error:
+                  $ref: '#/definitions/api.ErrorBody'
+              type: object
+        "404":
+          description: COMMON-903
+          schema:
+            allOf:
+            - $ref: '#/definitions/api.Response'
+            - properties:
+                error:
+                  $ref: '#/definitions/api.ErrorBody'
+              type: object
+        "422":
+          description: BOT-001/BOT-005/BOT-008/BOT-010
+          schema:
+            allOf:
+            - $ref: '#/definitions/api.Response'
+            - properties:
+                error:
+                  $ref: '#/definitions/api.ErrorBody'
+              type: object
+      security:
+      - BearerAuth: []
+      summary: Start strategy session
+      tags:
+      - strategy-bot
+  /v1/bot/strategies/{id}/stop:
+    post:
+      description: Stops the active session of the strategy (RUNNING -> STOPPED),
+        persisting the final checkpoint. Requires JWT.
+      parameters:
+      - description: Strategy ID
+        in: path
+        name: id
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            allOf:
+            - $ref: '#/definitions/api.Response'
+            - properties:
+                data:
+                  $ref: '#/definitions/strategybot.SessionDetail'
+              type: object
+        "400":
+          description: COMMON-902
+          schema:
+            allOf:
+            - $ref: '#/definitions/api.Response'
+            - properties:
+                error:
+                  $ref: '#/definitions/api.ErrorBody'
+              type: object
+        "401":
+          description: AUTH-003
+          schema:
+            allOf:
+            - $ref: '#/definitions/api.Response'
+            - properties:
+                error:
+                  $ref: '#/definitions/api.ErrorBody'
+              type: object
+        "404":
+          description: COMMON-903
+          schema:
+            allOf:
+            - $ref: '#/definitions/api.Response'
+            - properties:
+                error:
+                  $ref: '#/definitions/api.ErrorBody'
+              type: object
+        "409":
+          description: COMMON-904 invalid transition
+          schema:
+            allOf:
+            - $ref: '#/definitions/api.Response'
+            - properties:
+                error:
+                  $ref: '#/definitions/api.ErrorBody'
+              type: object
+      security:
+      - BearerAuth: []
+      summary: Stop strategy session
+      tags:
+      - strategy-bot
   /v1/copy/accounts:
     get:
       description: The caller's paper accounts with live equity/unrealized PnL. Requires
@@ -8571,6 +9661,115 @@ paths:
       summary: Telegram link status
       tags:
       - telegram
+  /v1/trader-alert-events/{eventId}/read:
+    post:
+      parameters:
+      - description: Event ID
+        in: path
+        name: eventId
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/api.Response'
+        "401":
+          description: Unauthorized
+          schema:
+            allOf:
+            - $ref: '#/definitions/api.Response'
+            - properties:
+                error:
+                  $ref: '#/definitions/api.ErrorBody'
+              type: object
+      security:
+      - BearerAuth: []
+      summary: Mark alert event read (alias)
+      tags:
+      - trader-groups
+  /v1/trader-alerts/{alertId}:
+    delete:
+      parameters:
+      - description: Alert ID
+        in: path
+        name: alertId
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "204":
+          description: No Content
+        "401":
+          description: Unauthorized
+          schema:
+            allOf:
+            - $ref: '#/definitions/api.Response'
+            - properties:
+                error:
+                  $ref: '#/definitions/api.ErrorBody'
+              type: object
+      security:
+      - BearerAuth: []
+      summary: Delete alert (alias)
+      tags:
+      - trader-groups
+    patch:
+      consumes:
+      - application/json
+      parameters:
+      - description: Alert ID
+        in: path
+        name: alertId
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/api.Response'
+        "401":
+          description: Unauthorized
+          schema:
+            allOf:
+            - $ref: '#/definitions/api.Response'
+            - properties:
+                error:
+                  $ref: '#/definitions/api.ErrorBody'
+              type: object
+      security:
+      - BearerAuth: []
+      summary: Update alert (alias)
+      tags:
+      - trader-groups
+  /v1/trader-alerts/unread-count:
+    get:
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/api.Response'
+        "401":
+          description: Unauthorized
+          schema:
+            allOf:
+            - $ref: '#/definitions/api.Response'
+            - properties:
+                error:
+                  $ref: '#/definitions/api.ErrorBody'
+              type: object
+      security:
+      - BearerAuth: []
+      summary: Unread alert count (alias)
+      tags:
+      - trader-groups
   /v1/trader-follows:
     delete:
       consumes:
@@ -9443,6 +10642,188 @@ paths:
       summary: Update trader group
       tags:
       - trader-groups
+  /v1/trader-groups/{id}/activity:
+    get:
+      parameters:
+      - description: Group ID
+        in: path
+        name: id
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/api.Response'
+        "401":
+          description: Unauthorized
+          schema:
+            allOf:
+            - $ref: '#/definitions/api.Response'
+            - properties:
+                error:
+                  $ref: '#/definitions/api.ErrorBody'
+              type: object
+      security:
+      - BearerAuth: []
+      summary: Group activity
+      tags:
+      - trader-groups
+  /v1/trader-groups/{id}/alert-events:
+    get:
+      parameters:
+      - description: Group ID
+        in: path
+        name: id
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/api.Response'
+        "401":
+          description: Unauthorized
+          schema:
+            allOf:
+            - $ref: '#/definitions/api.Response'
+            - properties:
+                error:
+                  $ref: '#/definitions/api.ErrorBody'
+              type: object
+      security:
+      - BearerAuth: []
+      summary: List alert events
+      tags:
+      - trader-groups
+  /v1/trader-groups/{id}/alert-events/read-all:
+    post:
+      parameters:
+      - description: Group ID
+        in: path
+        name: id
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/api.Response'
+        "401":
+          description: Unauthorized
+          schema:
+            allOf:
+            - $ref: '#/definitions/api.Response'
+            - properties:
+                error:
+                  $ref: '#/definitions/api.ErrorBody'
+              type: object
+      security:
+      - BearerAuth: []
+      summary: Mark all alert events read
+      tags:
+      - trader-groups
+  /v1/trader-groups/{id}/alerts:
+    get:
+      parameters:
+      - description: Group ID
+        in: path
+        name: id
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/api.Response'
+        "401":
+          description: Unauthorized
+          schema:
+            allOf:
+            - $ref: '#/definitions/api.Response'
+            - properties:
+                error:
+                  $ref: '#/definitions/api.ErrorBody'
+              type: object
+      security:
+      - BearerAuth: []
+      summary: List group alerts
+      tags:
+      - trader-groups
+    post:
+      consumes:
+      - application/json
+      parameters:
+      - description: Group ID
+        in: path
+        name: id
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "201":
+          description: Created
+          schema:
+            $ref: '#/definitions/api.Response'
+        "401":
+          description: Unauthorized
+          schema:
+            allOf:
+            - $ref: '#/definitions/api.Response'
+            - properties:
+                error:
+                  $ref: '#/definitions/api.ErrorBody'
+              type: object
+      security:
+      - BearerAuth: []
+      summary: Create group alert
+      tags:
+      - trader-groups
+  /v1/trader-groups/{id}/duplicate:
+    post:
+      consumes:
+      - application/json
+      parameters:
+      - description: Group ID
+        in: path
+        name: id
+        required: true
+        type: string
+      - description: name
+        in: body
+        name: request
+        schema:
+          $ref: '#/definitions/tradergroup.DuplicateGroupRequest'
+      produces:
+      - application/json
+      responses:
+        "201":
+          description: Created
+          schema:
+            $ref: '#/definitions/api.Response'
+        "401":
+          description: Unauthorized
+          schema:
+            allOf:
+            - $ref: '#/definitions/api.Response'
+            - properties:
+                error:
+                  $ref: '#/definitions/api.ErrorBody'
+              type: object
+      security:
+      - BearerAuth: []
+      summary: Duplicate trader group
+      tags:
+      - trader-groups
   /v1/trader-groups/{id}/exposure:
     get:
       description: Per-coin exposure for one owned group (contract A6.6.1). Requires
@@ -9515,6 +10896,43 @@ paths:
       security:
       - BearerAuth: []
       summary: Group exposure
+      tags:
+      - trader-groups
+  /v1/trader-groups/{id}/favorite:
+    patch:
+      consumes:
+      - application/json
+      parameters:
+      - description: Group ID
+        in: path
+        name: id
+        required: true
+        type: string
+      - description: favorite
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/tradergroup.FavoriteRequest'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/api.Response'
+        "401":
+          description: Unauthorized
+          schema:
+            allOf:
+            - $ref: '#/definitions/api.Response'
+            - properties:
+                error:
+                  $ref: '#/definitions/api.ErrorBody'
+              type: object
+      security:
+      - BearerAuth: []
+      summary: Toggle group favorite
       tags:
       - trader-groups
   /v1/trader-groups/{id}/members:
@@ -10023,6 +11441,115 @@ paths:
       summary: Group stats
       tags:
       - trader-groups
+  /v1/trader-groups/alert-events/{eventId}/read:
+    post:
+      parameters:
+      - description: Event ID
+        in: path
+        name: eventId
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/api.Response'
+        "401":
+          description: Unauthorized
+          schema:
+            allOf:
+            - $ref: '#/definitions/api.Response'
+            - properties:
+                error:
+                  $ref: '#/definitions/api.ErrorBody'
+              type: object
+      security:
+      - BearerAuth: []
+      summary: Mark alert event read
+      tags:
+      - trader-groups
+  /v1/trader-groups/alerts/{alertId}:
+    delete:
+      parameters:
+      - description: Alert ID
+        in: path
+        name: alertId
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "204":
+          description: No Content
+        "401":
+          description: Unauthorized
+          schema:
+            allOf:
+            - $ref: '#/definitions/api.Response'
+            - properties:
+                error:
+                  $ref: '#/definitions/api.ErrorBody'
+              type: object
+      security:
+      - BearerAuth: []
+      summary: Delete alert
+      tags:
+      - trader-groups
+    patch:
+      consumes:
+      - application/json
+      parameters:
+      - description: Alert ID
+        in: path
+        name: alertId
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/api.Response'
+        "401":
+          description: Unauthorized
+          schema:
+            allOf:
+            - $ref: '#/definitions/api.Response'
+            - properties:
+                error:
+                  $ref: '#/definitions/api.ErrorBody'
+              type: object
+      security:
+      - BearerAuth: []
+      summary: Update alert
+      tags:
+      - trader-groups
+  /v1/trader-groups/alerts/unread-count:
+    get:
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/api.Response'
+        "401":
+          description: Unauthorized
+          schema:
+            allOf:
+            - $ref: '#/definitions/api.Response'
+            - properties:
+                error:
+                  $ref: '#/definitions/api.ErrorBody'
+              type: object
+      security:
+      - BearerAuth: []
+      summary: Unread alert count
+      tags:
+      - trader-groups
   /v1/trader-groups/compare:
     post:
       consumes:
@@ -10087,6 +11614,34 @@ paths:
       security:
       - BearerAuth: []
       summary: Compare trader groups
+      tags:
+      - trader-groups
+  /v1/trader-groups/overview:
+    get:
+      parameters:
+      - description: period
+        in: query
+        name: period
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/api.Response'
+        "401":
+          description: Unauthorized
+          schema:
+            allOf:
+            - $ref: '#/definitions/api.Response'
+            - properties:
+                error:
+                  $ref: '#/definitions/api.ErrorBody'
+              type: object
+      security:
+      - BearerAuth: []
+      summary: Trader groups overview
       tags:
       - trader-groups
   /v1/traders/{wallet}:
