@@ -1,6 +1,6 @@
 # HyperScan AI — Backend Architecture (Deep Dive)
 
-> **Last verified:** 2026-11-29  
+> **Last verified:** 2026-12-25  
 > **Repo:** `go_be_arbitrage`  
 > **Production ref:** BE `7fd1d08`  
 > **Reading goal:** understand the backend without reading every Go file.  
@@ -149,6 +149,11 @@ There is no distributed coordination layer. The process is designed for one repl
 | `internal/instrument` | canonical/venue instruments | `service.go` |
 | `internal/assetlogo` | logo resolution/cache/storage | `resolver.go` |
 | `internal/appsettings` | admin-configurable settings | `service.go` |
+| `internal/copytrade` | copy trade configs/signals/fills | `service.go` |
+| `internal/strategybot` | strategy bots/backtests/sessions | `service.go` |
+| `internal/search` | search suggestions | `service.go` |
+| `internal/notificationpref` | notification preferences | `service.go` |
+| `internal/realtime` | realtime fill matcher/status | `handler.go` |
 | `internal/hyperliquid` | upstream Hyperliquid clients/WS | `client.go`, `live.go` |
 | `internal/collector` | funding collector | `collector.go` |
 | `internal/config` | env config + validation | `config.go` |

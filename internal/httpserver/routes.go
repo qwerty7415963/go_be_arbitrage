@@ -27,6 +27,7 @@ import (
 	"github.com/qwerty7415963/go_be_arbitrage/internal/search"
 	"github.com/qwerty7415963/go_be_arbitrage/internal/storage"
 	"github.com/qwerty7415963/go_be_arbitrage/internal/strategy"
+	"github.com/qwerty7415963/go_be_arbitrage/internal/strategybot"
 	"github.com/qwerty7415963/go_be_arbitrage/internal/telegram"
 	"github.com/qwerty7415963/go_be_arbitrage/internal/trader"
 	"github.com/qwerty7415963/go_be_arbitrage/internal/traderfollow"
@@ -61,7 +62,7 @@ func (s *Server) SetupRoutes(
 	searchHandler *search.Handler,
 	notificationPrefHandler *notificationpref.Handler,
 ) {
-	s.SetupPublicRoutes(healthHandler, instrumentHandler, marketHandler, orderbookHandler, unifiedHandler, authService, authHandler, web3Handler, fundingArbitrageHandler, opportunityHandler, traderHandler, traderGroupHandler, traderFollowHandler, telegramHandler, assetLogoHandler, searchHandler, notificationPrefHandler, appSettingsHandler, nil)
+	s.SetupPublicRoutes(healthHandler, instrumentHandler, marketHandler, orderbookHandler, unifiedHandler, authService, authHandler, web3Handler, fundingArbitrageHandler, opportunityHandler, traderHandler, traderGroupHandler, traderFollowHandler, telegramHandler, assetLogoHandler, searchHandler, notificationPrefHandler, appSettingsHandler, nil, nil)
 	s.SetupAdminRoutes(healthHandler, venueHandler, instrumentHandler, marketHandler, orderbookHandler, storageHandler, authService, strategyHandler, riskHandler, executionHandler, reconciliationHandler, traderHandler, appSettingsHandler, assetLogoHandler, nil, nil)
 }
 
@@ -92,6 +93,7 @@ func (s *Server) SetupPublicRoutes(
 	notificationPrefHandler *notificationpref.Handler,
 	appSettingsHandler *appsettings.Handler,
 	copyTradeHandler *copytrade.Handler,
+	strategyBotHandler *strategybot.Handler,
 ) {
 	s.publicEngine.Use(middleware.RequestID())
 	s.publicEngine.Use(middleware.Logger(s.logger))
@@ -203,6 +205,9 @@ func (s *Server) SetupPublicRoutes(
 		}
 		if copyTradeHandler != nil {
 			copyTradeHandler.RegisterRoutes(v1, middleware.JWT(authService))
+		}
+		if strategyBotHandler != nil {
+			strategyBotHandler.RegisterRoutes(v1, middleware.JWT(authService))
 		}
 
 		// Asset Logos read

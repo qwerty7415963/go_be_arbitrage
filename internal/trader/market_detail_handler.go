@@ -313,6 +313,14 @@ type updateWatchedMarketReq struct {
 	SortOrder *int  `json:"sort_order"`
 }
 
+// ListWatchedMarkets godoc
+// @Summary      List watched markets
+// @Tags         admin
+// @Produce      json
+// @Security     BearerAuth
+// @Success      200  {object}  api.Response
+// @Failure      401  {object}  api.Response{error=api.ErrorBody}
+// @Router       /v1/admin/traders/markets [get]
 func (h *Handler) ListWatchedMarkets(c *gin.Context) {
 	rows, err := h.svc.ListWatchedMarkets(c.Request.Context())
 	if err != nil {
@@ -325,6 +333,15 @@ func (h *Handler) ListWatchedMarkets(c *gin.Context) {
 	c.JSON(http.StatusOK, api.Response{Success: true, Data: rows})
 }
 
+// CreateWatchedMarket godoc
+// @Summary      Create watched market
+// @Tags         admin
+// @Accept       json
+// @Produce      json
+// @Security     BearerAuth
+// @Success      201  {object}  api.Response
+// @Failure      401  {object}  api.Response{error=api.ErrorBody}
+// @Router       /v1/admin/traders/markets [post]
 func (h *Handler) CreateWatchedMarket(c *gin.Context) {
 	var req createWatchedMarketReq
 	if err := c.ShouldBindJSON(&req); err != nil {
@@ -355,6 +372,16 @@ func (h *Handler) CreateWatchedMarket(c *gin.Context) {
 	c.JSON(http.StatusOK, api.Response{Success: true})
 }
 
+// UpdateWatchedMarket godoc
+// @Summary      Update watched market
+// @Tags         admin
+// @Accept       json
+// @Produce      json
+// @Security     BearerAuth
+// @Param        market  path  string  true  "Market"
+// @Success      200  {object}  api.Response
+// @Failure      401  {object}  api.Response{error=api.ErrorBody}
+// @Router       /v1/admin/traders/markets/{market} [patch]
 func (h *Handler) UpdateWatchedMarket(c *gin.Context) {
 	market := strings.ToUpper(strings.TrimSpace(c.Param("market")))
 	venue := c.DefaultQuery("venue", DefaultVenue)
@@ -370,6 +397,15 @@ func (h *Handler) UpdateWatchedMarket(c *gin.Context) {
 	c.JSON(http.StatusOK, api.Response{Success: true})
 }
 
+// DeleteWatchedMarket godoc
+// @Summary      Delete watched market
+// @Tags         admin
+// @Produce      json
+// @Security     BearerAuth
+// @Param        market  path  string  true  "Market"
+// @Success      204
+// @Failure      401  {object}  api.Response{error=api.ErrorBody}
+// @Router       /v1/admin/traders/markets/{market} [delete]
 func (h *Handler) DeleteWatchedMarket(c *gin.Context) {
 	market := strings.ToUpper(strings.TrimSpace(c.Param("market")))
 	venue := c.DefaultQuery("venue", DefaultVenue)

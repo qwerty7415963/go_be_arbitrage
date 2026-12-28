@@ -77,6 +77,9 @@ type Execution struct {
 	CreatedAt          time.Time       `json:"created_at"`
 	CompletedAt        *time.Time      `json:"completed_at,omitempty"`
 	FinalPnL           *float64        `json:"final_pnl,omitempty"`
+	// ClientOrderID is an additive strategy-bot idempotency hint used when
+	// the execution engine materializes orders (not persisted).
+	ClientOrderID string `json:"-"`
 }
 
 type ExecutionLeg struct {
@@ -148,6 +151,9 @@ type CreateExecutionRequest struct {
 	StrategyInstanceID uuid.UUID       `json:"strategy_instance_id" binding:"required"`
 	ExecutionMode      ExecutionMode   `json:"execution_mode" binding:"required"`
 	Intent             ExecutionIntent `json:"intent" binding:"required"`
+	// ClientOrderID optionally names orders materialized by the paper engine
+	// (strategy-bot P3); empty preserves the legacy paper-<exec>-<leg> format.
+	ClientOrderID string `json:"client_order_id,omitempty"`
 }
 
 type UpdateExecutionRequest struct {

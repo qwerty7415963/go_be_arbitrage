@@ -15,6 +15,7 @@ coverage.html
 
 # Dependency directories
 vendor/
+node_modules/
 
 # Documentation
 arbitrage-platform-docs/
@@ -73,6 +74,9 @@ dlv-debug/
 testdata/
 data/logos/
 data/logos/fuzz/
+# Strategy bot fixtures are tracked despite the generic testdata/ ignore above
+!internal/strategybot/testdata/
+!internal/strategybot/testdata/**
 
 # Build
 dist/

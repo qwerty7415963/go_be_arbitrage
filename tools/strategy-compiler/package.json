@@ -1,0 +1,18 @@
+{
+  "name": "strategy-compiler",
+  "version": "1.0.0",
+  "private": true,
+  "description": "AssemblyScript -> WebAssembly compiler CLI for strategy-bot artifacts",
+  "type": "module",
+  "license": "UNLICENSED",
+  "engines": {
+    "node": ">=20"
+  },
+  "dependencies": {
+    "assemblyscript": "0.28.21"
+  },
+  "scripts": {
+    "compile": "node compile.mjs",
+    "build:fixtures": "node build-fixtures.mjs"
+  }
+}

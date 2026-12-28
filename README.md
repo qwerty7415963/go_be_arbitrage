@@ -269,6 +269,56 @@ ARBITRAGE_SIWE_NONCE_TTL=5m            # Nonce expiry (default 5m)
 ARBITRAGE_SIWE_CHAINS=1,42161,10,137,8453  # Supported chain IDs
 ```
 
+## Strategy Bot (TS → WASM) — Planned
+
+> **Status:** contract v1 (`plans/strategy-bot/contract.md`), chưa implement. Additive; không đụng
+> `internal/strategy` (config-driven) hiện có.
+
+User viết strategy bằng TypeScript-subset (AssemblyScript), compiler biên sang WebAssembly, chạy
+trên một runtime duy nhất (`wazero` nhúng trong Go). Backtest và live dùng chung strategy code,
+indicators, data interface và state management; khác nhau chỉ ở ExecutionAdapter
+(`SimulationBroker` vs `ExchangeBroker`). Risk Engine nằm ngoài script — strategy chỉ có đúng một
+đường ghi lệnh là `emit_intent`, mọi intent đi qua `risk.Engine.EvaluatePreTrade`.
+
+```
+Source (AS) ──asc──▶ .wasm ──▶ wazero Runtime (Go, internal/strategybot)
+                                  │  host ABI (imports, deterministic)
+                                  ├─ series: OHLCV / order flow / derivatives (funding/OI/mark)
+                                  ├─ indicator.* + raw series (built-in + custom)
+                                  ├─ account/position (read-only)
+                                  └─ emit_intent() ──▶ Risk Engine ──▶ ExecutionAdapter
+                                                                       ├─ SimulationBroker (backtest)
+                                                                       └─ ExchangeBroker (live)
+```
+
+Durable state: Durable Checkpoint + Event Replay + Exchange Reconciliation + transactional outbox
++ idempotency key + client order ID. WASM memory không phải nguồn lưu trữ lâu dài.
+
+### Phases
+
+| Phase | Nội dung |
+|-------|----------|
+| P1 | Core runtime + paper backtest (single-TF, OHLCV-only, onBar) |
+| P2 | Data groups (order flow, derivatives) + onTick + indicators + multi-TF |
+| P3 | Live: ExchangeBroker + checkpoint/replay + reconciliation + outbox |
+| P4 | FE editor (Monaco + asc) + backtest UI + session monitor |
+
+### Endpoints (planned, `/v1/bot`)
+
+| Method | Path | Auth | Description |
+|--------|------|------|-------------|
+| POST | `/v1/bot/strategies` | JWT | Tạo strategy (name, symbol, source, params) |
+| GET | `/v1/bot/strategies` | JWT | List strategies |
+| GET | `/v1/bot/strategies/:id` | JWT | Chi tiết + artifact meta |
+| PUT | `/v1/bot/strategies/:id` | JWT | Sửa source/params |
+| DELETE | `/v1/bot/strategies/:id` | JWT | Xoá |
+| POST | `/v1/bot/strategies/:id/compile` | JWT | Compile source → artifact (SHA-256) |
+| POST | `/v1/bot/strategies/:id/backtest` | JWT | Chạy backtest |
+| GET | `/v1/bot/backtests/:id` | JWT | Kết quả (metrics + equity + trades) |
+| POST | `/v1/bot/strategies/:id/start` | JWT | Start session (paper/live) |
+| POST | `/v1/bot/strategies/:id/stop` | JWT | Stop session |
+| GET | `/v1/bot/sessions/:id` | JWT | Session status |
+
 ## Development
 
 ```bash
