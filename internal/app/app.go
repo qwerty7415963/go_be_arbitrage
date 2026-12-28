@@ -478,7 +478,10 @@ func New(cfg *config.Config) (*App, error) {
 	}
 	var copyMarkStore *copytrade.MarkStore
 	if hlLive != nil && hyperliquidVenueID != uuid.Nil {
-		copyMarkStore = copytrade.NewMarkStore(db.Pool(), hyperliquidVenueID, hlLive)
+		copyMarkStore = copytrade.NewMarkStore(db.Pool(), hyperliquidVenueID, hlLive, copytrade.MarkStoreOptions{
+			RefreshInterval: cfg.MarkRefreshInterval,
+			PersistInterval: cfg.MarkPersistInterval,
+		})
 		copyTradeService.WithMarkProvider(copyMarkStore)
 	}
 	copyTradeHandler := copytrade.NewHandler(copyTradeService)

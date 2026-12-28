@@ -24,6 +24,12 @@ type MarkPoint struct {
 	Source string
 }
 
+// MarkStoreOptions configures refresh/persist intervals for a MarkStore.
+type MarkStoreOptions struct {
+	RefreshInterval time.Duration
+	PersistInterval time.Duration
+}
+
 // MarkStore refreshes marks every 5s, caches them and persists the latest
 // snapshot for guard/risk/reset/cutover reads (contract v2 N4). DB persistence
 // is debounced: at most one all-coins UNNEST upsert per persistInterval.
@@ -33,26 +39,47 @@ type MarkStore struct {
 	fetcher         MidsFetcher
 	interval        time.Duration
 	persistInterval time.Duration
+	StaleAfter      time.Duration
 	now             func() time.Time
 
 	mu          sync.RWMutex
 	marks       map[string]MarkPoint
+	persisted   map[string]MarkPoint // clone of last persisted snapshot
 	lastPersist time.Time
+	lastRefresh time.Time
+	refreshes   int
+	persists    int
+	skipped     int
+	errors      int
+	rows        int
+	dirty       bool
 	persistMu   sync.Mutex
 
 	// persistFn overrides the DB write in unit tests (nil in production).
 	persistFn func(ctx context.Context, venueID uuid.UUID, next map[string]MarkPoint, now time.Time) error
 }
 
-func NewMarkStore(pool *pgxpool.Pool, venueID uuid.UUID, fetcher MidsFetcher) *MarkStore {
+func NewMarkStore(pool *pgxpool.Pool, venueID uuid.UUID, fetcher MidsFetcher, opts ...MarkStoreOptions) *MarkStore {
+	interval := 5 * time.Second
+	persistInterval := 30 * time.Second
+	for _, o := range opts {
+		if o.RefreshInterval > 0 {
+			interval = o.RefreshInterval
+		}
+		if o.PersistInterval > 0 {
+			persistInterval = o.PersistInterval
+		}
+	}
 	return &MarkStore{
 		pool:            pool,
 		venueID:         venueID,
 		fetcher:         fetcher,
-		interval:        5 * time.Second,
-		persistInterval: 30 * time.Second,
+		interval:        interval,
+		persistInterval: persistInterval,
+		StaleAfter:      60 * time.Second,
 		now:             time.Now,
 		marks:           map[string]MarkPoint{},
+		persisted:       map[string]MarkPoint{},
 	}
 }
 
@@ -106,6 +133,8 @@ func (s *MarkStore) Refresh(ctx context.Context) error {
 	}
 	s.mu.Lock()
 	s.marks = next
+	s.lastRefresh = now
+	s.refreshes++
 	s.mu.Unlock()
 
 	if s.venueID != uuid.Nil && (s.pool != nil || s.persistFn != nil) {
@@ -123,48 +152,64 @@ func (s *MarkStore) persistSnapshot(ctx context.Context, next map[string]MarkPoi
 	s.persistMu.Lock()
 	defer s.persistMu.Unlock()
 
-	s.mu.RLock()
+	s.mu.Lock()
 	due := s.lastPersist.IsZero() || now.Sub(s.lastPersist) >= s.persistInterval
-	s.mu.RUnlock()
-	if !due {
-		return nil
-	}
+	dirty := !sameMarkSnapshot(next, s.persisted)
+	s.dirty = dirty
+	s.mu.Unlock()
 
-	if s.persistFn != nil {
-		if err := s.persistFn(ctx, s.venueID, next, now); err != nil {
-			return err
-		}
+	if !due {
 		s.mu.Lock()
-		s.lastPersist = now
+		s.skipped++
 		s.mu.Unlock()
 		return nil
 	}
 
-	coins := make([]string, 0, len(next))
-	for coin := range next {
-		coins = append(coins, coin)
+	var err error
+	if s.persistFn != nil {
+		err = retryDeadlock(ctx, func() error {
+			return s.persistFn(ctx, s.venueID, next, now)
+		})
+	} else if s.pool != nil {
+		coins := make([]string, 0, len(next))
+		for coin := range next {
+			coins = append(coins, coin)
+		}
+		sort.Strings(coins)
+		marks := make([]float64, len(coins))
+		ats := make([]time.Time, len(coins))
+		sources := make([]string, len(coins))
+		for i, coin := range coins {
+			p := next[coin]
+			marks[i] = p.Price
+			ats[i] = p.At
+			sources[i] = p.Source
+		}
+		err = retryDeadlock(ctx, func() error {
+			_, e := s.pool.Exec(ctx, `
+				INSERT INTO mark_snapshot (venue_id, coin, mark, at, source)
+				SELECT $1, t.coin, t.mark, t.at, t.source
+				FROM UNNEST($2::text[], $3::float8[], $4::timestamptz[], $5::text[])
+					AS t(coin, mark, at, source)
+				ON CONFLICT (venue_id, coin) DO UPDATE
+				SET mark = EXCLUDED.mark, at = EXCLUDED.at, source = EXCLUDED.source`,
+				s.venueID, coins, marks, ats, sources)
+			return e
+		})
 	}
-	sort.Strings(coins)
-	marks := make([]float64, len(coins))
-	ats := make([]time.Time, len(coins))
-	sources := make([]string, len(coins))
-	for i, coin := range coins {
-		p := next[coin]
-		marks[i] = p.Price
-		ats[i] = p.At
-		sources[i] = p.Source
-	}
-	if _, err := s.pool.Exec(ctx, `
-		INSERT INTO mark_snapshot (venue_id, coin, mark, at, source)
-		SELECT $1, t.coin, t.mark, t.at, t.source
-		FROM UNNEST($2::text[], $3::float8[], $4::timestamptz[], $5::text[])
-			AS t(coin, mark, at, source)
-		ON CONFLICT (venue_id, coin) DO UPDATE
-		SET mark = EXCLUDED.mark, at = EXCLUDED.at, source = EXCLUDED.source`,
-		s.venueID, coins, marks, ats, sources); err != nil {
+
+	if err != nil {
+		s.mu.Lock()
+		s.errors++
+		s.mu.Unlock()
 		return err
 	}
+
 	s.mu.Lock()
+	s.persisted = cloneMarkMap(next)
+	s.dirty = false
+	s.persists++
+	s.rows = len(next)
 	s.lastPersist = now
 	s.mu.Unlock()
 	return nil
@@ -187,11 +232,80 @@ func (s *MarkStore) Mark(ctx context.Context, coin string) (MarkPoint, bool) {
 	return p, ok
 }
 
-// Snapshot returns the persisted latest mark (used by reset/cutover), or the
-// cached value when no DB row exists.
+// MarkStoreStats is a snapshot of MarkStore counters/state.
+type MarkStoreStats struct {
+	Refreshes   int
+	Persists    int
+	Skipped     int
+	Errors      int
+	Rows        int
+	Dirty       bool
+	CacheCoins  int
+	Stale       bool
+	StaleCoins  int
+	StaleAfter  time.Duration
+	LastPersist time.Time
+	LastRefresh time.Time
+}
+
+// Stats returns MarkStore counters/state. All reads under mutex.
+func (s *MarkStore) Stats() MarkStoreStats {
+	if s == nil {
+		return MarkStoreStats{}
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	nowFn := s.now
+	if nowFn == nil {
+		nowFn = time.Now
+	}
+	now := nowFn().UTC()
+	staleCoins := 0
+	for _, p := range s.marks {
+		if MarkStale(p, now, s.StaleAfter) {
+			staleCoins++
+		}
+	}
+	stale := len(s.marks) > 0 && staleCoins > 0
+
+	return MarkStoreStats{
+		Refreshes:   s.refreshes,
+		Persists:    s.persists,
+		Skipped:     s.skipped,
+		Errors:      s.errors,
+		Rows:        s.rows,
+		Dirty:       s.dirty,
+		CacheCoins:  len(s.marks),
+		Stale:       stale,
+		StaleCoins:  staleCoins,
+		StaleAfter:  s.StaleAfter,
+		LastPersist: s.lastPersist,
+		LastRefresh: s.lastRefresh,
+	}
+}
+
+// Snapshot returns the latest mark for a coin, preferring a fresh in-memory
+// cache over a (possibly stale) DB row.
 func (s *MarkStore) Snapshot(ctx context.Context, coin string) (MarkPoint, bool) {
 	if s == nil {
 		return MarkPoint{}, false
+	}
+	coin = strings.ToUpper(strings.TrimSpace(coin))
+
+	s.mu.RLock()
+	nowFn := s.now
+	if nowFn == nil {
+		nowFn = time.Now
+	}
+	now := nowFn().UTC()
+	mp, ok := s.marks[coin]
+	fresh := ok && !MarkStale(mp, now, s.StaleAfter)
+	persisted := s.persisted
+	s.mu.RUnlock()
+
+	if fresh {
+		return mp, true
 	}
 	if s.pool != nil && s.venueID != uuid.Nil {
 		var price float64
@@ -199,13 +313,46 @@ func (s *MarkStore) Snapshot(ctx context.Context, coin string) (MarkPoint, bool)
 		var source string
 		err := s.pool.QueryRow(ctx, `
 			SELECT mark, at, source FROM mark_snapshot
-			WHERE venue_id=$1 AND coin=$2`, s.venueID, strings.ToUpper(strings.TrimSpace(coin))).
+			WHERE venue_id=$1 AND coin=$2`, s.venueID, coin).
 			Scan(&price, &at, &source)
 		if err == nil {
 			return MarkPoint{Price: price, At: at, Source: source}, true
 		}
 	}
+	if ok {
+		return mp, true
+	}
+	if p, ok := persisted[coin]; ok {
+		return p, true
+	}
 	return s.Mark(ctx, coin)
+}
+
+func cloneMarkMap(m map[string]MarkPoint) map[string]MarkPoint {
+	if m == nil {
+		return nil
+	}
+	out := make(map[string]MarkPoint, len(m))
+	for k, v := range m {
+		out[k] = v
+	}
+	return out
+}
+
+func sameMarkSnapshot(a, b map[string]MarkPoint) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for k, pa := range a {
+		pb, ok := b[k]
+		if !ok {
+			return false
+		}
+		if pa.Price != pb.Price || pa.Source != pb.Source {
+			return false
+		}
+	}
+	return true
 }
 
 // Stale reports whether a point is older than the given threshold.
