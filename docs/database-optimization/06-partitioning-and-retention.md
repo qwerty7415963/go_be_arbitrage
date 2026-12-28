@@ -168,7 +168,8 @@ Defer. Re-evaluate at the next quarterly review or when any trigger in §7.2 is 
 
 ## 8. Proposed changes
 
-### 8.1 DB-014 — Partition pre-creation and retention
+### 8.1 DB-014 — Partition pre-creation and retention (implemented)
+
 
 **Current problem:** Partitions are created lazily on first write or on the 24 h cleanup tick; no startup pre-creation; no future-period coverage beyond +1 month/+2 weeks; cache is process-local; `trader_fill_buffer_old` is still present. `trader_wallet_event` retention is still row-level DELETE on a 452 MB table.  
 **Evidence:** §4.2, §5.1, §5.3; `internal/trader/partitions.go`, `internal/storage/partitions.go:40-69`, `internal/storage/retention_service.go:228-296`, `internal/app/app.go:581,635,656`.  

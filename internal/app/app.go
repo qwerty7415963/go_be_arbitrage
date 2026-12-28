@@ -683,6 +683,7 @@ func runRetentionWorker(ctx context.Context, log *logger.Logger, svc *storage.Re
 			"trader_market_daily", res.TraderMarketDaily,
 			"trader_equity", res.TraderEquity,
 			"trader_fill_buffer", res.TraderFillBuffer,
+			"partitions_dropped", res.PartitionsDropped,
 			"dead_traders", res.DeadTraders,
 		}
 		if err != nil {

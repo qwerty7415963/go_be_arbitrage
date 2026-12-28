@@ -22,8 +22,7 @@ var traderPartitionTimeCols = map[string]string{
 
 // ensureTraderPartition makes sure the monthly partition covering t exists.
 // It is a no-op for an absent or non-partitioned table (pre-000054 schema).
-// Positive results are cached in-process per (table, month) to avoid a DB
-// check on every write; unknown months fall back to the DB check/create.
+// Attachment to the parent is revalidated on every call (no process-local cache).
 func (r *Repository) ensureTraderPartition(ctx context.Context, table string, t time.Time) error {
 	return r.ensureTraderPartitionWith(ctx, r.pool, table, t)
 }
@@ -37,26 +36,20 @@ func (r *Repository) ensureTraderPartitionWith(ctx context.Context, q sqlQueryer
 	if month.IsZero() {
 		return nil
 	}
-	key := table + "|" + month.Format("200601")
-	r.partitionMu.Lock()
-	if r.partitionCache == nil {
-		r.partitionCache = map[string]struct{}{}
-	}
-	_, cached := r.partitionCache[key]
-	r.partitionMu.Unlock()
-	if cached {
-		return nil
-	}
 	name := table + "_" + month.Format("200601")
-	var exists bool
+
+	// Determine attachment to parent (not to_regclass of the name).
+	var attached bool
 	if err := q.QueryRow(ctx,
-		`SELECT to_regclass($1) IS NOT NULL`, name).Scan(&exists); err != nil {
+		`SELECT EXISTS (SELECT 1 FROM pg_inherits i JOIN pg_class p ON p.oid = i.inhparent JOIN pg_class c ON c.oid = i.inhrelid WHERE p.oid = to_regclass($2) AND c.relname = $1)`,
+		name, table).Scan(&attached); err != nil {
 		return err
 	}
-	if exists {
-		r.cacheTraderPartition(key)
+	if attached {
 		return nil
 	}
+
+	// Skip when parent isn't partitioned.
 	var kind string
 	err := q.QueryRow(ctx,
 		`SELECT relkind FROM pg_class WHERE oid = to_regclass($1)`, table).Scan(&kind)
@@ -69,6 +62,25 @@ func (r *Repository) ensureTraderPartitionWith(ctx context.Context, q sqlQueryer
 	if kind != "p" {
 		return nil
 	}
+
+	// Target name exists as a non-attached table?
+	var exists bool
+	if err := q.QueryRow(ctx, `SELECT to_regclass($1) IS NOT NULL`, name).Scan(&exists); err != nil {
+		return err
+	}
+	if exists {
+		var cnt int64
+		if err := q.QueryRow(ctx, `SELECT COUNT(*) FROM `+pgx.Identifier{name}.Sanitize()).Scan(&cnt); err != nil {
+			return err
+		}
+		if cnt > 0 {
+			return fmt.Errorf("ensure partition: %s exists as a non-attached table with %d rows; refusing to drop", name, cnt)
+		}
+		if _, err := q.Exec(ctx, fmt.Sprintf("DROP TABLE IF EXISTS %s", pgx.Identifier{name}.Sanitize())); err != nil {
+			return err
+		}
+	}
+
 	next := month.AddDate(0, 1, 0)
 	query := fmt.Sprintf(
 		`CREATE TABLE IF NOT EXISTS %s PARTITION OF %s FOR VALUES FROM (%s) TO (%s)`,
@@ -78,25 +90,19 @@ func (r *Repository) ensureTraderPartitionWith(ctx context.Context, q sqlQueryer
 		quoteTraderPartitionBound(next))
 	if _, err := q.Exec(ctx, query); err != nil {
 		// A concurrent writer may have created it between the check and here.
-		var nowExists bool
+		var nowAttached bool
 		if checkErr := q.QueryRow(ctx,
-			`SELECT to_regclass($1) IS NOT NULL`, name).Scan(&nowExists); checkErr == nil && nowExists {
-			r.cacheTraderPartition(key)
+			`SELECT EXISTS (SELECT 1 FROM pg_inherits i JOIN pg_class p ON p.oid = i.inhparent JOIN pg_class c ON c.oid = i.inhrelid WHERE p.oid = to_regclass($2) AND c.relname = $1)`,
+			name, table).Scan(&nowAttached); checkErr == nil && nowAttached {
+			return nil
+		}
+		var nowExists bool
+		if checkErr := q.QueryRow(ctx, `SELECT to_regclass($1) IS NOT NULL`, name).Scan(&nowExists); checkErr == nil && nowExists {
 			return nil
 		}
 		return err
 	}
-	r.cacheTraderPartition(key)
 	return nil
-}
-
-func (r *Repository) cacheTraderPartition(key string) {
-	r.partitionMu.Lock()
-	if r.partitionCache == nil {
-		r.partitionCache = map[string]struct{}{}
-	}
-	r.partitionCache[key] = struct{}{}
-	r.partitionMu.Unlock()
 }
 
 func quoteTraderPartitionBound(t time.Time) string {
@@ -131,25 +137,20 @@ func (r *Repository) ensureTraderWeeklyPartitionWith(ctx context.Context, q sqlQ
 	}
 	t = t.UTC()
 	start := weekStartUTC(t)
-	key := table + "|w|" + start.Format("20060102")
-	r.partitionMu.Lock()
-	if r.partitionCache == nil {
-		r.partitionCache = map[string]struct{}{}
-	}
-	_, cached := r.partitionCache[key]
-	r.partitionMu.Unlock()
-	if cached {
-		return nil
-	}
 	name := table + "_" + weekKey(t)
-	var exists bool
-	if err := q.QueryRow(ctx, `SELECT to_regclass($1) IS NOT NULL`, name).Scan(&exists); err != nil {
+
+	// attachment check
+	var attached bool
+	if err := q.QueryRow(ctx,
+		`SELECT EXISTS (SELECT 1 FROM pg_inherits i JOIN pg_class p ON p.oid = i.inhparent JOIN pg_class c ON c.oid = i.inhrelid WHERE p.oid = to_regclass($2) AND c.relname = $1)`,
+		name, table).Scan(&attached); err != nil {
 		return err
 	}
-	if exists {
-		r.cacheTraderPartition(key)
+	if attached {
 		return nil
 	}
+
+	// skip when parent isn't partitioned
 	var kind string
 	err := q.QueryRow(ctx, `SELECT relkind FROM pg_class WHERE oid = to_regclass($1)`, table).Scan(&kind)
 	if err == pgx.ErrNoRows {
@@ -161,6 +162,26 @@ func (r *Repository) ensureTraderWeeklyPartitionWith(ctx context.Context, q sqlQ
 	if kind != "p" {
 		return nil
 	}
+
+	// detached/non-attached existing table?
+	var exists bool
+	if err := q.QueryRow(ctx, `SELECT to_regclass($1) IS NOT NULL`, name).Scan(&exists); err != nil {
+		return err
+	}
+	if exists {
+		var cnt int64
+		if err := q.QueryRow(ctx, `SELECT COUNT(*) FROM `+pgx.Identifier{name}.Sanitize()).Scan(&cnt); err != nil {
+			return err
+		}
+		if cnt > 0 {
+			return fmt.Errorf("ensure weekly partition: %s exists as a non-attached table with %d rows; refusing to drop", name, cnt)
+		}
+		if _, err := q.Exec(ctx, fmt.Sprintf("DROP TABLE IF EXISTS %s", pgx.Identifier{name}.Sanitize())); err != nil {
+			return err
+		}
+	}
+
+	// monthly fallback
 	var monthlyChild bool
 	rows, err := q.Query(ctx, `SELECT c.relname FROM pg_inherits i JOIN pg_class c ON c.oid=i.inhrelid JOIN pg_class p ON p.oid=i.inhparent WHERE p.oid=to_regclass($1)`, table)
 	if err == nil {
@@ -178,6 +199,7 @@ func (r *Repository) ensureTraderWeeklyPartitionWith(ctx context.Context, q sqlQ
 	if monthlyChild {
 		return r.ensureTraderPartitionWith(ctx, q, table, t)
 	}
+
 	next := start.AddDate(0, 0, 7)
 	query := fmt.Sprintf(
 		`CREATE TABLE IF NOT EXISTS %s PARTITION OF %s FOR VALUES FROM (%s) TO (%s)`,
@@ -186,13 +208,17 @@ func (r *Repository) ensureTraderWeeklyPartitionWith(ctx context.Context, q sqlQ
 		quoteTraderPartitionBound(start),
 		quoteTraderPartitionBound(next))
 	if _, err := q.Exec(ctx, query); err != nil {
+		var nowAttached bool
+		if checkErr := q.QueryRow(ctx,
+			`SELECT EXISTS (SELECT 1 FROM pg_inherits i JOIN pg_class p ON p.oid = i.inhparent JOIN pg_class c ON c.oid = i.inhrelid WHERE p.oid = to_regclass($2) AND c.relname = $1)`,
+			name, table).Scan(&nowAttached); checkErr == nil && nowAttached {
+			return nil
+		}
 		var nowExists bool
 		if checkErr := q.QueryRow(ctx, `SELECT to_regclass($1) IS NOT NULL`, name).Scan(&nowExists); checkErr == nil && nowExists {
-			r.cacheTraderPartition(key)
 			return nil
 		}
 		return err
 	}
-	r.cacheTraderPartition(key)
 	return nil
 }

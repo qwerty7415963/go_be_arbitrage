@@ -36,6 +36,7 @@ type RetentionResult struct {
 	GroupAlertEvents        int64 `json:"group_alert_events"`
 	TraderPositionSnapshots int64 `json:"trader_position_snapshots"`
 	DeadTraders             int64 `json:"dead_traders"`
+	PartitionsDropped       int   `json:"partitions_dropped"`
 }
 
 func (s *RetentionService) CleanupRawMarketEvents(ctx context.Context, maxAge time.Duration) (int64, error) {
@@ -245,9 +246,12 @@ func (s *RetentionService) RunFullCleanup(ctx context.Context, config RetentionC
 		errs = append(errs, fmt.Errorf("ensure_trader_partitions: %w", err))
 	}
 	dropPartitions := func(table, timeCol string, maxAge time.Duration) {
-		if _, err := s.DropTraderPartitionsOlderThan(ctx, table, timeCol, time.Now().Add(-maxAge)); err != nil {
+		n, err := s.DropTraderPartitionsOlderThan(ctx, table, timeCol, time.Now().Add(-maxAge))
+		if err != nil {
 			errs = append(errs, fmt.Errorf("%s partition drop: %w", table, err))
+			return
 		}
+		result.PartitionsDropped += n
 	}
 	dropPartitions("trader_fill_buffer", "filled_at", config.TraderFillBufferMaxAge)
 	dropPartitions("trader_trades", "closed_at", config.TraderTradesMaxAge)

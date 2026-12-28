@@ -31,3 +31,22 @@ func TestTraderPartitionUpperBound_Weekly(t *testing.T) {
 		t.Errorf("got %v", ub)
 	}
 }
+
+func TestTraderPartitionUpperBound_Monthly_DB014(t *testing.T) {
+	ub, ok := traderPartitionUpperBound("trader_trades_202601", "trader_trades")
+	if !ok {
+		t.Fatal("expected ok")
+	}
+	if ub.Year() != 2026 || ub.Month() != time.February || ub.Day() != 1 {
+		t.Errorf("got %v", ub)
+	}
+}
+
+func TestTraderPartitionUpperBound_Unknown_DB014(t *testing.T) {
+	if _, ok := traderPartitionUpperBound("trader_trades_foo", "trader_trades"); ok {
+		t.Fatal("expected not ok")
+	}
+	if _, ok := traderPartitionUpperBound("other_table_202601", "trader_trades"); ok {
+		t.Fatal("expected not ok")
+	}
+}
