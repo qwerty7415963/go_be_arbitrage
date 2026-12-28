@@ -2,6 +2,7 @@ package trader
 
 import (
 	"context"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -43,7 +44,7 @@ func BackfillIncrementalState(ctx context.Context, repo *Repository, batchSize, 
 		}
 		for j := i; j < end; j++ {
 			wl := wallets[j]
-			if err := backfillOneWallet(ctx, repo, wl.venue, wl.addr); err != nil {
+			if err := backfillOneWallet(ctx, repo, wl.venue, wl.addr, time.Time{}, time.Time{}); err != nil {
 				return err
 			}
 			processed++
@@ -60,12 +61,16 @@ func BackfillIncrementalState(ctx context.Context, repo *Repository, batchSize, 
 	return nil
 }
 
-func backfillOneWallet(ctx context.Context, repo *Repository, venueID uuid.UUID, addr string) error {
-	evRows, err := repo.pool.Query(ctx, `
-		SELECT coin, COALESCE(SUM(size_delta),0), MAX(occurred_at)
+func backfillOneWallet(ctx context.Context, repo *Repository, venueID uuid.UUID, addr string, from, to time.Time) error {
+	var evWhere strings.Builder
+	evWhere.WriteString(`venue_id = $1 AND wallet_address = $2`)
+	evArgs := []any{venueID, addr}
+	appendTimeBounds(&evWhere, &evArgs, "occurred_at", from, to)
+	evQuery := `SELECT coin, COALESCE(SUM(size_delta),0), MAX(occurred_at)
 		FROM trader_wallet_event
-		WHERE venue_id = $1 AND wallet_address = $2
-		GROUP BY coin`, venueID, addr)
+		WHERE ` + evWhere.String() + `
+		GROUP BY coin`
+	evRows, err := repo.pool.Query(ctx, evQuery, evArgs...)
 	if err != nil {
 		return err
 	}
@@ -101,11 +106,15 @@ func backfillOneWallet(ctx context.Context, repo *Repository, venueID uuid.UUID,
 		}
 	}
 
-	rows, err := repo.pool.Query(ctx, `
-		SELECT market, exchange_tid, filled_at, side, quantity, price, closed_pnl, fee
+	var fillWhere strings.Builder
+	fillWhere.WriteString(`venue_id = $1 AND wallet_address = $2`)
+	fillArgs := []any{venueID, addr}
+	appendTimeBounds(&fillWhere, &fillArgs, "filled_at", from, to)
+	fillQuery := `SELECT market, exchange_tid, filled_at, side, quantity, price, closed_pnl, fee
 		FROM trader_fill_buffer
-		WHERE venue_id = $1 AND wallet_address = $2
-		ORDER BY filled_at ASC, exchange_tid ASC`, venueID, addr)
+		WHERE ` + fillWhere.String() + `
+		ORDER BY filled_at ASC, exchange_tid ASC`
+	rows, err := repo.pool.Query(ctx, fillQuery, fillArgs...)
 	if err != nil {
 		return err
 	}

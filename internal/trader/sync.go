@@ -1325,7 +1325,7 @@ func (s *SyncService) recomputeAffectedIncremental(ctx context.Context, addr str
 			}
 		}
 		if needRebuild {
-			fills, err := s.repo.LoadBufferFillsByMarket(ctx, s.venueID, addr, market)
+			fills, err := s.repo.LoadBufferFillsByMarket(ctx, s.venueID, addr, market, time.Time{}, time.Time{})
 			if err != nil {
 				return err
 			}
@@ -1453,7 +1453,7 @@ func (s *SyncService) persistCycleState(ctx context.Context, venueID uuid.UUID, 
 		st.CloseNotional = cs.Open.CloseNotional
 	}
 	if fills == nil {
-		fills, _ = s.repo.LoadBufferFillsByMarket(ctx, venueID, addr, market)
+		fills, _ = s.repo.LoadBufferFillsByMarket(ctx, venueID, addr, market, time.Time{}, time.Time{})
 	}
 	mt, tid := maxFillCursor(fills)
 	if !mt.IsZero() {
