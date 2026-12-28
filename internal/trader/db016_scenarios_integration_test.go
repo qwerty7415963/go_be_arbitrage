@@ -305,8 +305,10 @@ func TestDB016_OutOfOrderEvents_LateFillRebuildsDeterministically(t *testing.T) 
 		venueID, addrA); n != 1 {
 		t.Errorf("late rebuild trades = %d, want 1", n)
 	}
-	if nA := db016Count(t, pool, `SELECT COUNT(*)::int FROM trader_trades WHERE venue_id=$1 AND wallet_address=$2`, venueID, addrA); nA != db016Count(t, pool, `SELECT COUNT(*)::int FROM trader_trades WHERE venue_id=$1 AND wallet_address=$2`, venueID, addrB) {
-		t.Errorf("trade count differs late=%d clean=%d", nA, 1)
+	nA := db016Count(t, pool, `SELECT COUNT(*)::int FROM trader_trades WHERE venue_id=$1 AND wallet_address=$2`, venueID, addrA)
+	nB := db016Count(t, pool, `SELECT COUNT(*)::int FROM trader_trades WHERE venue_id=$1 AND wallet_address=$2`, venueID, addrB)
+	if nA != nB {
+		t.Errorf("trade count differs late=%d clean=%d", nA, nB)
 	}
 	// Period metrics match the clean recompute.
 	mA, errA := repo.GetPeriodMetrics(ctx, venueID, addrA, Period30D)
