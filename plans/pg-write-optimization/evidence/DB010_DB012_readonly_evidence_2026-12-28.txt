@@ -1,0 +1,54 @@
+DB-010 / DB-012 read-only prod evidence (captured 2026-12-28 15:13 UTC, read-only queries only, nothing applied)
+====================================================================================================================
+
+DB-010 unused-index cleanup (docs/database-optimization/04-index-and-query-optimization.md §5.2)
+------------------------------------------------------------------------------------------------
+pg_stat_statements window:
+  stats_reset (window start) = 2026-12-28 04:58:33 UTC
+  now                        = 2026-12-28 15:13:13 UTC
+  elapsed                    = ~10.3 h
+  dealloc                    = 0
+GATE STATUS: 72h evidence window NOT met (10.3h elapsed). No index dropped yet.
+
+Candidate indexes:
+  trader_sync_state.idx_trader_sync_state_error_due  btree(venue_id, updated_at) WHERE sync_status='error'
+      idx_scan = 0, size 264 kB
+  trader_sync_state.idx_trader_sync_state_scan       btree(venue_id, last_fills_sync_at, updated_at)
+      idx_scan = 1, size 2840 kB
+  venue_id_wallet_address_occurred_idx (per partition) btree(venue_id, wallet_address, occurred_at DESC)
+      trader_wallet_event_202612: 692 MB, idx_scan 0
+      trader_wallet_event_202611: 323 MB, idx_scan 0
+  trader_trades: empty (0 bytes, no index rows)
+
+Zero-scan indexes > 5 MB (context, NOT all candidates):
+  twe_202612_dedup_key_occurred_at_key            1191 MB  (legacy dedup, pending DB-003)
+  twe_202612_venue_id_wallet_address_occurred_idx  692 MB
+  twe_202611_dedup_key_occurred_at_key             323 MB  (legacy dedup, pending DB-003)
+  twe_202612_pkey                                  161 MB
+  twe_202611_pkey                                   42 MB
+  idx_equity_intraday_wallet                         18 MB
+  funding_rates_pkey                                 14 MB
+  idx_trader_metrics_volume                        7568 kB
+  Note: several explained by no/low writes or legacy dedup indexes pending DB-003;
+        not all are drop candidates. Drops wait for >=72h pg_stat_statements evidence
+        + EXPLAIN (ANALYZE, BUFFERS) + benchmark per doc §5.2.
+
+DB-012 HOT / autovacuum tuning (docs/database-optimization/05-autovacuum-and-wal.md §4.10)
+------------------------------------------------------------------------------------------
+HOT ratio (pg_stat_user_tables):
+  trader_registry:    n_tup_upd 2,247,879, n_tup_hot_upd 0 -> 0.0%
+                      n_dead_tup 5,033 / n_live_tup 53,496
+                      last_autovacuum 15:10:44, last_autoanalyze 15:11:44, size 42 MB
+  trader_sync_state:  n_tup_upd 85,962,    n_tup_hot_upd 0 -> 0.0%
+                      n_dead_tup 3,287 / n_live_tup 19,259
+                      last_autovacuum 14:25:43, last_autoanalyze 15:13:44, size 8.8 MB
+  mark_snapshot:      93.7% HOT (reference)
+reloptions: NULL on both tables (no per-table overrides).
+Global autovacuum settings:
+  autovacuum_naptime 60s, autovacuum_vacuum_scale_factor 0.2,
+  autovacuum_analyze_scale_factor 0.1, autovacuum_vacuum_cost_limit -1,
+  autovacuum_vacuum_cost_delay 2ms, work_mem 131072 kB (128 MB),
+  autovacuum_max_workers 3
+
+Actions taken on prod: NONE (read-only evidence only).
+DB-012 tuning script prepared at scripts/db012_hot_autovacuum_tuning.sql (not executed).
