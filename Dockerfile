@@ -1,4 +1,4 @@
-# Build stage
+﻿# Build stage
 FROM golang:1.27.1-alpine AS builder
 
 RUN apk add --no-cache git ca-certificates tzdata
@@ -18,6 +18,9 @@ RUN CGO_ENABLED=0 GOOS=linux GOARCH=amd64 \
 
 # Runtime stage
 FROM alpine:3.21
+
+ARG GIT_SHA=unknown
+LABEL org.opencontainers.image.revision=$GIT_SHA
 
 # Security: install only what's needed
 RUN apk add --no-cache ca-certificates tzdata curl && \
@@ -49,3 +52,4 @@ HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
     CMD curl -sf http://localhost:8080/health || exit 1
 
 ENTRYPOINT ["/app/docker-entrypoint.sh"]
+

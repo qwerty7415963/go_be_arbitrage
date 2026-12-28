@@ -1,0 +1,21 @@
+﻿DB-008 deployment provenance (read-only, 2026-12-28 ~13:0x UTC)
+============================================================
+Running image: arbitrage-backend-backend-n4qmof:latest
+  digest: sha256:1f8a015322176cbfe1eb2cf1b10b46a5fe1931a53436373a4653d0769b274fea
+  created: 2026-12-28T09:03:15Z
+  OCI labels: none (verified read-only)
+Deployed commit: a4bf1df (DB-004 + settings)
+Not yet deployed: 4fba2e0 (DB-014), 4dc89f9 (DB-003)
+schema_migrations: version=74 dirty=f
+SIWE env (non-secret values):
+  ARBITRAGE_SIWE_DOMAIN=hyperscanai.xyz
+  ARBITRAGE_PUBLIC_ORIGIN=https://hyperscanai.xyz
+  ARBITRAGE_CORS_ORIGINS=https://hyperscanai.xyz
+  ARBITRAGE_SIWE_NONCE_TTL=5m
+  ARBITRAGE_SIWE_CHAINS=1,42161,10,137,8453
+24h logs: no SIWE/panic/localhost hits
+DB-009 baseline sampler: 2026-12-28 13:25:18->13:26:18 UTC (60.07s), postmaster start 2026-12-28 04:58:33 UTC
+Evidence refs:
+  plans/pg-write-optimization/evidence/T0_2026-12-28_vps100_sampler.txt
+  plans/pg-write-optimization/evidence/T0_2026-12-28_vps100_host.txt
+Dockerfile: ARG GIT_SHA + OCI revision label added 2026-12-28 (pending deploy).
