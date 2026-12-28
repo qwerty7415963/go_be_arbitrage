@@ -248,8 +248,14 @@ func TestPhase2_WalletEventsIncremental_ParityLateMissingStateAndAtomicRollback(
 		t.Fatalf("full project: %v", err)
 	}
 	fullEvents := readEventRows(t, pool, venueID, addrFull)
-	if len(fullEvents) != len(incEvents) || strings.Join(fullEvents, ";") != strings.Join(incEvents, ";") {
-		t.Fatalf("incremental/full event mismatch:\ninc=%v\nfull=%v", incEvents, fullEvents)
+	// dedup_key embeds the wallet address, which differs per run; normalize it
+	// back to the incremental wallet so the parity comparison is meaningful.
+	fullNorm := make([]string, len(fullEvents))
+	for i, ev := range fullEvents {
+		fullNorm[i] = strings.ReplaceAll(ev, addrFull, addr)
+	}
+	if len(fullNorm) != len(incEvents) || strings.Join(fullNorm, ";") != strings.Join(incEvents, ";") {
+		t.Fatalf("incremental/full event mismatch:\ninc=%v\nfull=%v", incEvents, fullNorm)
 	}
 
 	// Late/out-of-order fill => atomic rebuild from full buffer.

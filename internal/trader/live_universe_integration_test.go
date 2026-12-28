@@ -171,8 +171,9 @@ func TestRepo_PerformanceSeries_ModeCacheSeparation(t *testing.T) {
 	if got := combined.Series["24H"].AccountValue; len(got) != 1 || got[0].Value != 111 {
 		t.Fatalf("combined 24H must use day: %+v", got)
 	}
-	if got := fake.portfolioCalls.Load(); got != 2 {
-		t.Fatalf("mode switch must refetch once: calls=%d", got)
+	// Portfolio cache is one source per (venue, wallet), shared across modes.
+	if got := fake.portfolioCalls.Load(); got != 1 {
+		t.Fatalf("mode switch must reuse cached portfolio: calls=%d", got)
 	}
 
 	again, err := svc.Performance(ctx, testVenueCode, addr, Period30D, PerformanceModePerps, false, false)
@@ -182,7 +183,7 @@ func TestRepo_PerformanceSeries_ModeCacheSeparation(t *testing.T) {
 	if got := again.Series["24H"].AccountValue; len(got) != 1 || got[0].Value != 222 {
 		t.Fatalf("perps cache hit series: %+v", got)
 	}
-	if got := fake.portfolioCalls.Load(); got != 2 {
+	if got := fake.portfolioCalls.Load(); got != 1 {
 		t.Fatalf("same-mode TTL hit must not refetch: calls=%d", got)
 	}
 }

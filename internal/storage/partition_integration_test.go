@@ -120,12 +120,13 @@ func TestRetention_PartitionMaintenance(t *testing.T) {
 	}
 	svc := NewRetentionService(pool)
 
-	// Ensure creates months beyond the ones the migration seeded.
+	// Ensure creates months beyond the ones the migration seeded for the
+	// monthly tables, and weekly partitions for trader_fill_buffer.
 	future := now.AddDate(0, 3, 0)
 	if err := svc.EnsureTraderPartitions(ctx, future); err != nil {
 		t.Fatalf("ensure partitions: %v", err)
 	}
-	for _, table := range []string{"trader_fill_buffer", "trader_wallet_event", "trader_trades"} {
+	for _, table := range []string{"trader_wallet_event", "trader_trades"} {
 		for _, month := range []time.Time{future, future.AddDate(0, 1, 0)} {
 			name := table + "_" + month.Format("200601")
 			var exists bool
@@ -135,6 +136,16 @@ func TestRetention_PartitionMaintenance(t *testing.T) {
 			if !exists {
 				t.Fatalf("expected partition %s to be created", name)
 			}
+		}
+	}
+	for i := 0; i < 2; i++ {
+		name := "trader_fill_buffer_" + weekKey(future.AddDate(0, 0, 7*i))
+		var exists bool
+		if err := pool.QueryRow(ctx, `SELECT to_regclass($1) IS NOT NULL`, name).Scan(&exists); err != nil {
+			t.Fatalf("check %s: %v", name, err)
+		}
+		if !exists {
+			t.Fatalf("expected weekly partition %s to be created", name)
 		}
 	}
 

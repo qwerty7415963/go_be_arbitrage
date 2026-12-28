@@ -373,12 +373,16 @@ func (s *Service) Detail(ctx context.Context, venueCode, rawAddr, period string,
 					return &Detail{Registry: reg, Metrics: m, Period: period, DataStatus: DataError, AsOf: &asOf, MetricsSource: "live"}, nil
 				}
 			}
-			// W3: no live cache → synced read model within the fallback age.
-			if m := s.dbFallbackMetrics(ctx, venueID, addr, period); m != nil {
-				asOf := dbFallbackAsOf(m)
-				slog.Warn("live detail db fallback", "wallet", addr, "venue", venue,
-					"period", period, "as_of", asOf)
-				return &Detail{Registry: reg, Metrics: m, Period: period, DataStatus: DataError, AsOf: &asOf, MetricsSource: "synced"}, nil
+			// DB fallback only when upstream configured and fetch failed for a
+			// reason other than an unavailable/nil client. Nil client degrades
+			// to nil metrics (live), never DB read model.
+			if !errors.Is(fetchErr, errUpstreamUnavailable) && s.onDemand != nil {
+				if dbm := s.dbFallbackMetrics(ctx, venueID, addr, period); dbm != nil {
+					asOf := dbFallbackAsOf(dbm)
+					slog.Warn("live detail db fallback", "wallet", addr, "venue", venue,
+						"period", period, "as_of", asOf)
+					return &Detail{Registry: reg, Metrics: dbm, Period: period, DataStatus: DataError, AsOf: &asOf, MetricsSource: "synced"}, nil
+				}
 			}
 			return &Detail{Registry: reg, Metrics: nil, Period: period, DataStatus: DataError, AsOf: nil, MetricsSource: "live"}, nil
 		}
@@ -386,9 +390,14 @@ func (s *Service) Detail(ctx context.Context, venueCode, rawAddr, period string,
 		if !ok {
 			snap = nil
 		}
-		return buildLiveDetail(reg, venueID, venue, addr, period, snap, func() *PeriodMetrics {
-			return s.dbFallbackMetrics(ctx, venueID, addr, period)
-		}), nil
+		// DB fallback requires a configured upstream (onDemand != nil).
+		var dbFallback func() *PeriodMetrics
+		if s.onDemand != nil {
+			dbFallback = func() *PeriodMetrics {
+				return s.dbFallbackMetrics(ctx, venueID, addr, period)
+			}
+		}
+		return buildLiveDetail(reg, venueID, venue, addr, period, snap, dbFallback), nil
 	}
 	// SYNCED read model.
 	key := "detail-sync|" + venue + "|" + addr + "|" + period
@@ -460,7 +469,8 @@ func (s *Service) dbFallbackMetrics(ctx context.Context, venueID uuid.UUID, addr
 }
 
 // buildLiveDetail maps one successful live snapshot into the Detail payload.
-// W3 fallback rules (contract hl-rate-budget v1.0):
+// W3 fallback rules (contract hl-rate-budget v1.0): DB fallback is consulted
+// only when upstream is configured (dbFallback non-nil):
 //   - empty snapshot: DataError (no payload to serve, no DB fallback);
 //   - non-nil metrics with DataStatus=DataError: try DB fallback; when absent
 //     keep the live payload but report DataStatus=DataError (never ready);
