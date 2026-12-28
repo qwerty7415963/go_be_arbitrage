@@ -159,12 +159,22 @@ func (r *Repository) Activity(ctx context.Context, groupID, userID uuid.UUID, f 
 			vids[i] = m.venueID
 			addrs[i] = m.addr
 		}
-		rows, err := r.pool.Query(ctx, `
-			SELECT id, venue_id, wallet_address, coin, event_type, size_delta, price, realized_pnl, occurred_at
+		from, to := time.Time{}, time.Time{}
+		if f.From != nil {
+			from = *f.From
+		}
+		if f.To != nil {
+			to = *f.To
+		}
+		var wb strings.Builder
+		wb.WriteString(`(venue_id, wallet_address) IN (SELECT unnest($1::uuid[]), unnest($2::text[]))
+		  AND event_type IN ('position_opened','position_increased','position_reduced')`)
+		wargs := []any{vids, addrs}
+		appendTimeBounds(&wb, &wargs, "occurred_at", from, to)
+		q := `SELECT id, venue_id, wallet_address, coin, event_type, size_delta, price, realized_pnl, occurred_at
 			FROM trader_wallet_event
-			WHERE (venue_id, wallet_address) IN (SELECT unnest($1::uuid[]), unnest($2::text[]))
-			  AND event_type IN ('position_opened','position_increased','position_reduced')`,
-			vids, addrs)
+			WHERE ` + wb.String()
+		rows, err := r.pool.Query(ctx, q, wargs...)
 		if err != nil {
 			return nil, err
 		}

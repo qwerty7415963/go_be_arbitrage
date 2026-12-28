@@ -2,7 +2,9 @@ package trader
 
 import (
 	"context"
+	"crypto/md5"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -77,7 +79,12 @@ func (r *Repository) UpsertBufferFills(ctx context.Context, venueID uuid.UUID, a
 			end = len(fills)
 		}
 		chunk := fills[start:end]
-		chunkInserted, err := r.upsertBufferFillsChunk(ctx, venueID, addr, chunk)
+		var chunkInserted []Fill
+		err := retryDeadlock(ctx, 3, func() error {
+			var e error
+			chunkInserted, e = r.upsertBufferFillsChunk(ctx, venueID, addr, chunk)
+			return e
+		})
 		if err != nil {
 			return inserted, err
 		}
@@ -361,13 +368,16 @@ func backoffDelay(retry int) time.Duration {
 }
 
 // LoadBufferFillsByMarket returns staged fills for one market oldest-first.
-func (r *Repository) LoadBufferFillsByMarket(ctx context.Context, venueID uuid.UUID, addr, market string) ([]Fill, error) {
-	rows, err := r.pool.Query(ctx, `
-		SELECT market, exchange_tid, filled_at, side, quantity, price, closed_pnl, fee
+func (r *Repository) LoadBufferFillsByMarket(ctx context.Context, venueID uuid.UUID, addr, market string, from, to time.Time) ([]Fill, error) {
+	var b strings.Builder
+	b.WriteString(`venue_id = $1 AND wallet_address = $2 AND market = $3`)
+	args := []any{venueID, addr, market}
+	appendTimeBounds(&b, &args, "filled_at", from, to)
+	q := `SELECT market, exchange_tid, filled_at, side, quantity, price, closed_pnl, fee
 		FROM trader_fill_buffer
-		WHERE venue_id = $1 AND wallet_address = $2 AND market = $3
-		ORDER BY filled_at ASC, exchange_tid ASC`,
-		venueID, addr, market)
+		WHERE ` + b.String() + `
+		ORDER BY filled_at ASC, exchange_tid ASC`
+	rows, err := r.pool.Query(ctx, q, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -387,6 +397,7 @@ func (r *Repository) LoadBufferFillsByMarket(ctx context.Context, venueID uuid.U
 }
 
 // WalletEventAggregates returns (net position, max occurred_at, has events).
+// Full history is intentional here: no partition pruning on occurred_at.
 func (r *Repository) WalletEventAggregates(ctx context.Context, venueID uuid.UUID, addr, market string) (float64, time.Time, bool, error) {
 	var net *float64
 	var last *time.Time
@@ -448,7 +459,10 @@ func (r *Repository) UpdateWalletEventState(ctx context.Context, args ...any) er
 			net_position = EXCLUDED.net_position,
 			last_filled_at = EXCLUDED.last_filled_at,
 			last_filled_tid = EXCLUDED.last_filled_tid,
-			updated_at = NOW()`,
+			updated_at = NOW()
+		WHERE trader_wallet_event_state.net_position IS DISTINCT FROM EXCLUDED.net_position
+		   OR trader_wallet_event_state.last_filled_at IS DISTINCT FROM EXCLUDED.last_filled_at
+		   OR trader_wallet_event_state.last_filled_tid IS DISTINCT FROM EXCLUDED.last_filled_tid`,
 		st.VenueID, st.WalletAddress, st.Coin, st.NetPosition, st.LastFilledAt, st.LastFilledTID)
 	return err
 }
@@ -509,7 +523,35 @@ func (r *Repository) upsertWalletEventsChunkTx(ctx context.Context, venueID uuid
 	return tx.Commit(ctx)
 }
 
+// dedupWalletEventBatch drops later duplicates within one batch, keyed by
+// md5(dedup_key) + occurred_at (UTC, microsecond) to mirror the DB conflict
+// target. Keeps the first occurrence and input order; never mutates input.
+func dedupWalletEventBatch(events []WalletEventInput) []WalletEventInput {
+	if len(events) == 0 {
+		return nil
+	}
+	type dedupKey struct {
+		hash [16]byte
+		at   int64
+	}
+	seen := make(map[dedupKey]struct{}, len(events))
+	out := make([]WalletEventInput, 0, len(events))
+	for _, ev := range events {
+		k := dedupKey{
+			hash: md5.Sum([]byte(ev.DedupKey)),
+			at:   ev.OccurredAt.UTC().Truncate(time.Microsecond).UnixNano(),
+		}
+		if _, dup := seen[k]; dup {
+			continue
+		}
+		seen[k] = struct{}{}
+		out = append(out, ev)
+	}
+	return out
+}
+
 func (r *Repository) upsertWalletEventsChunk(ctx context.Context, q sqlQueryer, venueID uuid.UUID, addr string, events []WalletEventInput) error {
+	events = dedupWalletEventBatch(events)
 	if len(events) == 0 {
 		return nil
 	}
@@ -550,11 +592,13 @@ func (r *Repository) upsertWalletEventsChunk(ctx context.Context, q sqlQueryer, 
 }
 
 // DeleteWalletEventsForMarket deletes events for a market.
-func (r *Repository) DeleteWalletEventsForMarket(ctx context.Context, venueID uuid.UUID, addr, market string) error {
-	_, err := r.pool.Exec(ctx, `
-		DELETE FROM trader_wallet_event
-		WHERE venue_id = $1 AND wallet_address = $2 AND coin = $3`,
-		venueID, addr, market)
+func (r *Repository) DeleteWalletEventsForMarket(ctx context.Context, venueID uuid.UUID, addr, market string, from, to time.Time) error {
+	var b strings.Builder
+	b.WriteString(`venue_id = $1 AND wallet_address = $2 AND coin = $3`)
+	args := []any{venueID, addr, market}
+	appendTimeBounds(&b, &args, "occurred_at", from, to)
+	q := `DELETE FROM trader_wallet_event WHERE ` + b.String()
+	_, err := r.pool.Exec(ctx, q, args...)
 	return err
 }
 func parseWalletEventStateArgs(args []any) *WalletEventState {

@@ -231,6 +231,14 @@ func TestRetention_TraderFillBuffer(t *testing.T) {
 	})
 	oldFilled := time.Now().UTC().Add(-30 * 24 * time.Hour)
 	newFilled := time.Now().UTC().Add(-1 * time.Hour)
+	// trader_fill_buffer is weekly-partitioned: create the partitions covering
+	// the historical and current rows before inserting.
+	if err := svc.EnsureTraderPartitions(ctx, oldFilled); err != nil {
+		t.Fatalf("ensure old partitions: %v", err)
+	}
+	if err := svc.EnsureTraderPartitions(ctx, time.Now().UTC()); err != nil {
+		t.Fatalf("ensure current partitions: %v", err)
+	}
 	baseTid := time.Now().UnixNano()
 	for i, filled := range []time.Time{oldFilled, newFilled} {
 		if _, err := pool.Exec(ctx, `

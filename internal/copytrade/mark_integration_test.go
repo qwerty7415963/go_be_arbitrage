@@ -156,3 +156,54 @@ func TestMarkStore_Integration_AllCoinsUpsertAndDebounce(t *testing.T) {
 		t.Fatalf("conflict/new coin mismatch: btc=%v sol=%v solAt=%v wantAt=%v", btc, sol, solAt, now)
 	}
 }
+
+func TestMarkStore_Integration_SnapshotPrecedence(t *testing.T) {
+	ctx := context.Background()
+	pool := markTestPool(t, nil)
+	code := fmt.Sprintf("mark-snap-%d", time.Now().UnixNano())
+	var venueID uuid.UUID
+	if err := pool.QueryRow(ctx, `
+		INSERT INTO venues (code, name, venue_type)
+		VALUES ($1, 'Mark Snap', 'PERP_DEX') RETURNING id`, code).Scan(&venueID); err != nil {
+		t.Fatalf("venue: %v", err)
+	}
+	t.Cleanup(func() {
+		_, _ = pool.Exec(context.Background(), `DELETE FROM mark_snapshot WHERE venue_id=$1`, venueID)
+		_, _ = pool.Exec(context.Background(), `DELETE FROM venues WHERE id=$1`, venueID)
+	})
+
+	f := &fakeMids{m: map[string]string{"BTC": "100"}}
+	store := NewMarkStore(pool, venueID, f)
+	base := time.Date(2026, 12, 24, 2, 0, 0, 0, time.UTC)
+	now := base
+	store.now = func() time.Time { return now }
+
+	if err := store.Refresh(ctx); err != nil {
+		t.Fatalf("refresh: %v", err)
+	}
+
+	// DB row diverges from cache; cache is still fresh -> cache wins.
+	if _, err := pool.Exec(ctx, `UPDATE mark_snapshot SET mark=200 WHERE venue_id=$1 AND coin='BTC'`, venueID); err != nil {
+		t.Fatalf("update: %v", err)
+	}
+	p, ok := store.Snapshot(ctx, "BTC")
+	if !ok || p.Price != 100 {
+		t.Fatalf("fresh cache should win, got %v %v", p, ok)
+	}
+
+	// Make cache stale; DB row (200) should win over stale cache.
+	now = base.Add(61 * time.Second)
+	p, ok = store.Snapshot(ctx, "BTC")
+	if !ok || p.Price != 200 {
+		t.Fatalf("db row should win when cache stale, got %v %v", p, ok)
+	}
+
+	// Remove DB row; stale cache (100) should be returned.
+	if _, err := pool.Exec(ctx, `DELETE FROM mark_snapshot WHERE venue_id=$1 AND coin='BTC'`, venueID); err != nil {
+		t.Fatalf("delete: %v", err)
+	}
+	p, ok = store.Snapshot(ctx, "BTC")
+	if !ok || p.Price != 100 {
+		t.Fatalf("stale cache fallback, got %v %v", p, ok)
+	}
+}

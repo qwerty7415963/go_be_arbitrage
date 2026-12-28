@@ -84,3 +84,47 @@ Pre/post metrics (60s sample; see evidence files):
 - Tests: gofmt clean; go vet clean; go build ./... PASS; go test -short -count=1 ./internal/trader/... ./internal/storage/... ./internal/copytrade/... (run below).
 - DB unavailable in this env: integration/e2e/migration up-down-up not run; migration SQL not executed. No fabricated evidence.
 - Rollback: down migrations provided; BE revert ordering documented in contract.
+
+
+## T0 post-tuning baseline (2026-12-28 13:27 UTC, 60s sampler)
+
+- Feature: pg-write-optimization
+- Evidence: plans/pg-write-optimization/evidence/T0_2026-12-28_vps100_sampler.txt, plans/pg-write-optimization/evidence/T0_2026-12-28_vps100_host.txt
+- DB-008 provenance: plans/pg-write-optimization/evidence/T0_2026-12-28_vps100_provenance.txt
+- Sampler window: 2026-12-28 13:25:18 -> 13:26:18 UTC (60.07s); postmaster start 2026-12-28 04:58:33 UTC.
+
+Key numbers (60s):
+| Metric | Value |
+|---|---:|
+| WAL delta | 13,696,992 B = 0.2 MB/s (approx 0.7 GB/h) |
+| wal_records | 67,759 |
+| FPI | 1,375 |
+| wal_buffers_full | 0 |
+| bgwriter backend | 572 |
+| bgwriter clean | 51 |
+| bgwriter checkpoint | 2,221 |
+| bgwriter alloc | 1,137 |
+| maxwritten_clean | 0 |
+| checkpoints timed | 0 |
+| checkpoints req | 0 |
+| db commits | 8,766 |
+| db rollback | 18 |
+| blks_read | 1,039 |
+| blks_hit | 377,131 |
+| window hit ratio | 99.7253% |
+| cumulative hit ratio | 95.9777% |
+| tup_ins | 15,644 |
+| tup_upd | 4,504 |
+| tup_del | 3 |
+| temp_files | 0 |
+| deadlocks | 0 |
+| conns | 6 |
+| active | 1 |
+| idle_in_tx | 0 |
+| lock_waiters | 0 |
+| host load | 1.22/1.71/1.89 on 3 vCPU |
+| mem avail | 2,818 MB of 7,941 |
+| disk | 34G/387G (9%) |
+| iostat | iowait up to 10.95% first sample then idle |
+
+Note: 4.34h cumulative window (05:22 -> 09:42 UTC) showed 2.08 GB/h WAL, 0 requested checkpoints.

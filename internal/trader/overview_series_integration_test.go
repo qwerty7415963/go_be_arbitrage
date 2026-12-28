@@ -686,8 +686,8 @@ func TestMigrate_000069_OverviewSeriesSnapshotsUpDownUp(t *testing.T) {
 	if !tableExists() {
 		t.Fatal("table missing after up")
 	}
-	if _, err := database.RunMigrate(url, []string{"down", "3"}); err != nil {
-		t.Fatalf("migrate down 3: %v", err)
+	if _, err := database.RunMigrate(url, []string{"goto", "68"}); err != nil {
+		t.Fatalf("migrate goto 68: %v", err)
 	}
 	if tableExists() {
 		t.Fatal("table still present after down")

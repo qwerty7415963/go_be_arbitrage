@@ -1,0 +1,844 @@
+============================================================
+SECTION 1: META + CURRENT SETTINGS
+============================================================
+sampled_at|postmaster_start|wal_stats_reset|pg_version
+2026-12-28 13:25:16.536694+00|2026-12-28 04:58:33.915696+00|2026-12-27 11:29:08.945484+00|PostgreSQL 16.16 on x86_64-pc-linux-musl, compiled by gcc (Alpine 15.2.0) 15.2.0, 64-bit
+(1 row)
+extname|extversion
+pg_stat_statements|1.10
+pg_trgm|1.6
+plpgsql|1.0
+(3 rows)
+name|setting|unit
+autovacuum_naptime|60|s
+autovacuum_vacuum_cost_limit|-1|
+autovacuum_vacuum_scale_factor|0.2|
+bgwriter_delay|200|ms
+bgwriter_lru_maxpages|100|
+checkpoint_timeout|900|s
+effective_cache_size|655360|8kB
+effective_io_concurrency|100|
+idle_in_transaction_session_timeout|60000|ms
+log_checkpoints|on|
+log_lock_waits|off|
+log_min_duration_statement|-1|ms
+maintenance_work_mem|262144|kB
+max_wal_size|4096|MB
+min_wal_size|1024|MB
+random_page_cost|1.1|
+shared_buffers|131072|8kB
+shared_preload_libraries|pg_stat_statements|
+synchronous_commit|on|
+track_io_timing|on|
+wal_buffers|2048|8kB
+wal_compression|lz4|
+work_mem|4096|kB
+(23 rows)
+============================================================
+SECTION 2: CUMULATIVE pg_stat_wal
+============================================================
+wal_records|wal_fpi|wal_bytes|wal_buffers_full|wal_write|wal_sync|wal_write_time|wal_sync_time|stats_reset
+143500622|6845216|56620106019|26376|1458798|1421670|154994.298|3085608.334|2026-12-27 11:29:08.945484+00
+(1 row)
+============================================================
+SECTION 3: CUMULATIVE pg_stat_bgwriter (checkpointer + bgwriter)
+============================================================
+checkpoints_timed|checkpoints_req|checkpoint_write_time|checkpoint_sync_time|buffers_checkpoint|buffers_clean|maxwritten_clean|buffers_backend|buffers_backend_fsync|buffers_alloc|stats_reset
+242|2|79092001|173672|2079625|5985164|28394|4690065|0|35407800|2026-12-27 11:29:08.945484+00
+(1 row)
+============================================================
+SECTION 4: pg_stat_database hit ratio
+============================================================
+datname|numbackends|xact_commit|xact_rollback|blks_read|blks_hit|hit_ratio_pct|tup_returned|tup_fetched|tup_inserted|tup_updated|tup_deleted|conflicts|temp_files|temp_bytes|deadlocks|stats_reset
+arbitrage|6|13652479|5661|39149307|934145220|95.9777|1243759157|1131632389|23787891|6544258|1399138|0|0|0|6|
+(1 row)
+============================================================
+SECTION 5: pg_stat_io summary (cumulative)
+============================================================
+backend_type|object|context|reads|read_ms|writes|write_ms|writebacks|extends|hits|evictions|reuses|fsyncs|fsync_ms
+autovacuum launcher|relation|bulkread|0|0.0|0|0.0|0||0|0|0||
+autovacuum launcher|relation|normal|46|0.0|4|0.0|0||3094|44||0|0.0
+autovacuum worker|relation|bulkread|0|0.0|0|0.0|0||0|0|0||
+autovacuum worker|relation|normal|124752|35524.0|6916|460.6|0|1169|5050408|120297||0|0.0
+autovacuum worker|relation|vacuum|5470315|169608.8|775850|10101.2|0|0|2807682|44864|5423715||
+background worker|relation|bulkread|0|0.0|0|0.0|0||0|0|0||
+background worker|relation|bulkwrite|0|0.0|0|0.0|0|0|0|0|0||
+background worker|relation|normal|19689|10838.9|4254|0.0|0|0|384277|18950||0|0.0
+background worker|relation|vacuum|0|0.0|0|0.0|0|0|0|0|0||
+background worker|temp relation|normal|0|0.0|0|0.0||0|0|0|||
+background writer|relation|normal|||5985164|119809.2|5985152|||||0|0.0
+checkpointer|relation|normal|||2079621|429196.2|2079603|||||70817|37063.3
+client backend|relation|bulkread|91982|10545.9|3291|149.3|0||3464|8380|46257||
+client backend|relation|bulkwrite|0|0.0|0|0.0|0|0|0|0|0||
+client backend|relation|normal|33474629|16521471.2|2285627|36285.9|0|1606727|926365884|34926339||0|0.0
+client backend|relation|vacuum|0|0.0|0|0.0|0|0|0|0|0||
+client backend|temp relation|normal|0|0.0|0|0.0||0|0|0|||
+standalone backend|relation|bulkread|0|0.0|0|0.0|0||0|0|0||
+standalone backend|relation|bulkwrite|0|0.0|0|0.0|0|8|7|0|0||
+standalone backend|relation|normal|535|0.0|1022|0.0|1022|676|89530|0||0|0.0
+standalone backend|relation|vacuum|10|0.0|0|0.0|0|0|929|0|0||
+startup|relation|bulkread|0|0.0|0|0.0|0||0|0|0||
+startup|relation|bulkwrite|0|0.0|0|0.0|0|0|0|0|0||
+startup|relation|normal|0|0.0|0|0.0|0|0|0|0||0|0.0
+startup|relation|vacuum|0|0.0|0|0.0|0|0|0|0|0||
+walsender|relation|bulkread|0|0.0|0|0.0|0||0|0|0||
+walsender|relation|bulkwrite|0|0.0|0|0.0|0|0|0|0|0||
+walsender|relation|normal|0|0.0|0|0.0|0|0|0|0||0|0.0
+walsender|relation|vacuum|0|0.0|0|0.0|0|0|0|0|0||
+walsender|temp relation|normal|0|0.0|0|0.0||0|0|0|||
+(30 rows)
+============================================================
+SECTION 6: table/index sizes (hot tables + top relations)
+============================================================
+relation|heap_size|index_size|total_size|total_bytes
+trader_wallet_event_202612|1389 MB|3374 MB|4763 MB|4994596864
+trader_wallet_event_202611|370 MB|905 MB|1274 MB|1336074240
+trader_fill_buffer_2026w52|398 MB|373 MB|772 MB|809140224
+trader_fill_buffer_2026w51|202 MB|191 MB|393 MB|412434432
+trader_trades_202612|105 MB|199 MB|304 MB|318898176
+funding_rates|92 MB|77 MB|169 MB|177127424
+trader_market_daily_stats|42 MB|85 MB|127 MB|133439488
+trader_period_metrics|14 MB|57 MB|71 MB|74792960
+trader_equity_daily|17 MB|40 MB|58 MB|60309504
+trader_equity_intraday|15 MB|32 MB|48 MB|49987584
+trader_daily_stats|23 MB|23 MB|47 MB|49053696
+trader_registry|13 MB|27 MB|40 MB|42049536
+trader_fill_buffer_2026w40|10 MB|11 MB|22 MB|23052288
+trader_fill_buffer_2026w34|10 MB|11 MB|21 MB|21946368
+trader_fill_buffer_2026w39|9696 kB|11 MB|20 MB|21020672
+trader_fill_buffer_2026w36|9320 kB|9680 kB|19 MB|19496960
+trader_fill_buffer_2026w53|9728 kB|9184 kB|19 MB|19406848
+trader_fill_buffer_2026w35|9240 kB|9496 kB|18 MB|19226624
+trader_fill_buffer_2026w37|9016 kB|9664 kB|18 MB|19169280
+trader_fill_buffer_2026w38|8760 kB|9480 kB|18 MB|18718720
+trader_fill_buffer_2026w41|8024 kB|9224 kB|17 MB|17702912
+trader_fill_buffer_2026w23|6936 kB|6816 kB|13 MB|14123008
+trader_fill_buffer_2026w31|6808 kB|6848 kB|13 MB|14024704
+trader_fill_buffer_2026w42|5328 kB|7960 kB|13 MB|13647872
+trader_fill_buffer_2026w27|6472 kB|6600 kB|13 MB|13426688
+(25 rows)
+hot_relation|heap_size|index_size|total_size|total_bytes
+trader_wallet_event_202612|1389 MB|3374 MB|4763 MB|4994596864
+trader_wallet_event_202611|370 MB|905 MB|1274 MB|1336074240
+trader_fill_buffer_2026w52|398 MB|373 MB|772 MB|809140224
+trader_fill_buffer_2026w51|202 MB|191 MB|393 MB|412434432
+trader_trades_202612|105 MB|199 MB|304 MB|318898176
+trader_period_metrics|14 MB|57 MB|71 MB|74792960
+trader_equity_daily|17 MB|40 MB|58 MB|60309504
+trader_equity_intraday|15 MB|32 MB|48 MB|49987584
+trader_registry|13 MB|27 MB|40 MB|42049536
+trader_fill_buffer_2026w40|11 MB|11 MB|22 MB|23060480
+trader_fill_buffer_2026w34|10 MB|11 MB|21 MB|21946368
+trader_fill_buffer_2026w39|9696 kB|11 MB|20 MB|21020672
+trader_fill_buffer_2026w36|9320 kB|9680 kB|19 MB|19496960
+trader_fill_buffer_2026w53|9728 kB|9184 kB|19 MB|19406848
+trader_fill_buffer_2026w35|9240 kB|9496 kB|18 MB|19226624
+trader_fill_buffer_2026w37|9016 kB|9664 kB|18 MB|19169280
+trader_fill_buffer_2026w38|8760 kB|9480 kB|18 MB|18718720
+trader_fill_buffer_2026w41|8032 kB|9240 kB|17 MB|17727488
+trader_fill_buffer_2026w23|6936 kB|6816 kB|13 MB|14123008
+trader_fill_buffer_2026w31|6808 kB|6848 kB|13 MB|14024704
+trader_fill_buffer_2026w42|5328 kB|7960 kB|13 MB|13647872
+trader_fill_buffer_2026w27|6472 kB|6600 kB|13 MB|13426688
+trader_fill_buffer_2026w32|5944 kB|6120 kB|12 MB|12394496
+trader_fill_buffer_2026w33|5736 kB|5784 kB|11 MB|11837440
+trader_fill_buffer_2026w28|5552 kB|5728 kB|11 MB|11591680
+mark_snapshot|9768 kB|1152 kB|11 MB|11223040
+trader_fill_buffer_2026w25|5328 kB|5512 kB|11 MB|11141120
+trader_fill_buffer_2026w29|5352 kB|5448 kB|11 MB|11100160
+trader_fill_buffer_2026w30|5192 kB|5424 kB|10 MB|10911744
+trader_fill_buffer_2026w26|5208 kB|5264 kB|10 MB|10764288
+trader_fill_buffer_2026w24|4944 kB|5024 kB|10008 kB|10248192
+trader_fill_buffer_2026w21|4488 kB|4440 kB|8968 kB|9183232
+trader_fill_buffer_2026w22|4000 kB|4056 kB|8096 kB|8290304
+trader_sync_state|2984 kB|4656 kB|7680 kB|7864320
+trader_fill_buffer_2026w19|3712 kB|3648 kB|7400 kB|7577600
+trader_fill_buffer_2026w16|3624 kB|3536 kB|7200 kB|7372800
+trader_fill_buffer_2026w20|3472 kB|3480 kB|6992 kB|7159808
+trader_fill_buffer_2026w15|3312 kB|3368 kB|6720 kB|6881280
+trader_fill_buffer_2026w14|3336 kB|3272 kB|6648 kB|6807552
+trader_fill_buffer_2026w11|3368 kB|3224 kB|6632 kB|6791168
+trader_fill_buffer_2026w06|3176 kB|3152 kB|6368 kB|6520832
+trader_fill_buffer_2026w12|3096 kB|3192 kB|6328 kB|6479872
+trader_fill_buffer_2026w17|2896 kB|2904 kB|5840 kB|5980160
+trader_fill_buffer_2026w05|2864 kB|2936 kB|5840 kB|5980160
+trader_fill_buffer_2026w18|2792 kB|2728 kB|5560 kB|5693440
+trader_fill_buffer_2026w09|2592 kB|2664 kB|5296 kB|5423104
+trader_fill_buffer_2026w13|2584 kB|2648 kB|5272 kB|5398528
+trader_fill_buffer_2026w10|2584 kB|2640 kB|5264 kB|5390336
+trader_fill_buffer_2026w07|2528 kB|2504 kB|5072 kB|5193728
+trader_fill_buffer_2026w02|2072 kB|2136 kB|4248 kB|4349952
+trader_fill_buffer_2026w03|2040 kB|2144 kB|4224 kB|4325376
+trader_fill_buffer_2026w08|2040 kB|2088 kB|4168 kB|4268032
+trader_fill_buffer_2026w01|1928 kB|1944 kB|3912 kB|4005888
+trader_fill_buffer_2026w04|1856 kB|1872 kB|3768 kB|3858432
+trader_wallet_event_state|1472 kB|1608 kB|3120 kB|3194880
+trader_wallet_event_202603|664 kB|1616 kB|2320 kB|2375680
+trader_wallet_event_202606|328 kB|1016 kB|1384 kB|1417216
+trader_wallet_event_202609|304 kB|840 kB|1184 kB|1212416
+trader_wallet_event_202604|216 kB|608 kB|864 kB|884736
+trader_wallet_event_202607|112 kB|664 kB|816 kB|835584
+trader_wallet_event_202605|128 kB|560 kB|728 kB|745472
+trader_wallet_event_202602|112 kB|328 kB|480 kB|491520
+trader_fill_buffer_2025w52|208 kB|200 kB|448 kB|458752
+trader_fill_buffer_2026w45|48 kB|144 kB|232 kB|237568
+trader_wallet_event_202701|0 bytes|40 kB|48 kB|49152
+trader_wallet_event_202601|0 bytes|40 kB|48 kB|49152
+trader_wallet_event_202702|0 bytes|40 kB|48 kB|49152
+trader_wallet_event_202512|0 bytes|40 kB|48 kB|49152
+trader_fill_buffer_202609|0 bytes|24 kB|32 kB|32768
+trader_fill_buffer_202608|0 bytes|24 kB|32 kB|32768
+trader_fill_buffer_202607|0 bytes|24 kB|32 kB|32768
+trader_fill_buffer_202606|0 bytes|24 kB|32 kB|32768
+trader_fill_buffer_202702|0 bytes|24 kB|32 kB|32768
+trader_fill_buffer_202701|0 bytes|24 kB|32 kB|32768
+trader_fill_buffer_202612|0 bytes|24 kB|32 kB|32768
+trader_fill_buffer_202611|0 bytes|24 kB|32 kB|32768
+trader_fill_buffer_202610|0 bytes|24 kB|32 kB|32768
+trader_trades_202701|0 bytes|24 kB|32 kB|32768
+trader_trades_202702|0 bytes|24 kB|32 kB|32768
+trader_fill_buffer_202601|0 bytes|24 kB|32 kB|32768
+trader_fill_buffer_202512|0 bytes|24 kB|32 kB|32768
+trader_fill_buffer_202511|0 bytes|24 kB|32 kB|32768
+trader_fill_buffer_202605|0 bytes|24 kB|32 kB|32768
+trader_fill_buffer_202604|0 bytes|24 kB|32 kB|32768
+trader_fill_buffer_202603|0 bytes|24 kB|32 kB|32768
+trader_trades_202611|0 bytes|24 kB|32 kB|32768
+trader_fill_buffer_202602|0 bytes|24 kB|32 kB|32768
+trader_fill_buffer_2027w01|0 bytes|8192 bytes|16 kB|16384
+trader_wallet_event|0 bytes|0 bytes|0 bytes|0
+trader_trades|0 bytes|0 bytes|0 bytes|0
+trader_fill_buffer_old|0 bytes|0 bytes|0 bytes|0
+trader_fill_buffer|0 bytes|0 bytes|0 bytes|0
+(92 rows)
+============================================================
+SECTION 7: pg_stat_user_indexes for hot tables (sizes/scans)
+============================================================
+table_name|index_name|index_size|index_bytes|idx_scan|idx_tup_read|idx_tup_fetch
+mark_snapshot|mark_snapshot_pkey|1152 kB|1179648|4051116|7328964|4046420
+trader_equity_daily|idx_equity_wallet_date|14 MB|14565376|155|708|708
+trader_equity_daily|idx_equity_wallet_date_perp|15 MB|15376384|43501|14787989|2240795
+trader_equity_daily|trader_equity_daily_pkey|11 MB|12001280|104184|1281|1281
+trader_equity_intraday|idx_equity_intraday_wallet|16 MB|16932864|0|0|0
+trader_equity_intraday|trader_equity_intraday_pkey|16 MB|17072128|130534|0|0
+trader_fill_buffer_202511|trader_fill_buffer_202511_venue_id_wallet_address_filled_at_idx|8192 bytes|8192|0|0|0
+trader_fill_buffer_202511|trader_fill_buffer_202511_venue_id_wallet_address_market_ex_key|8192 bytes|8192|0|0|0
+trader_fill_buffer_202511|trader_fill_buffer_202511_venue_id_wallet_address_market_fi_idx|8192 bytes|8192|0|0|0
+trader_fill_buffer_202512|trader_fill_buffer_202512_venue_id_wallet_address_filled_at_idx|8192 bytes|8192|0|0|0
+trader_fill_buffer_202512|trader_fill_buffer_202512_venue_id_wallet_address_market_ex_key|8192 bytes|8192|0|0|0
+trader_fill_buffer_202512|trader_fill_buffer_202512_venue_id_wallet_address_market_fi_idx|8192 bytes|8192|0|0|0
+trader_fill_buffer_2025w52|trader_fill_buffer_2025w52_venue_id_wallet_address_market_e_key|200 kB|204800|4132|79|79
+trader_fill_buffer_202601|trader_fill_buffer_202601_venue_id_wallet_address_filled_at_idx|8192 bytes|8192|0|0|0
+trader_fill_buffer_202601|trader_fill_buffer_202601_venue_id_wallet_address_market_ex_key|8192 bytes|8192|0|0|0
+trader_fill_buffer_202601|trader_fill_buffer_202601_venue_id_wallet_address_market_fi_idx|8192 bytes|8192|0|0|0
+trader_fill_buffer_202602|trader_fill_buffer_202602_venue_id_wallet_address_filled_at_idx|8192 bytes|8192|0|0|0
+trader_fill_buffer_202602|trader_fill_buffer_202602_venue_id_wallet_address_market_ex_key|8192 bytes|8192|0|0|0
+trader_fill_buffer_202602|trader_fill_buffer_202602_venue_id_wallet_address_market_fi_idx|8192 bytes|8192|0|0|0
+trader_fill_buffer_202603|trader_fill_buffer_202603_venue_id_wallet_address_filled_at_idx|8192 bytes|8192|0|0|0
+trader_fill_buffer_202603|trader_fill_buffer_202603_venue_id_wallet_address_market_ex_key|8192 bytes|8192|0|0|0
+trader_fill_buffer_202603|trader_fill_buffer_202603_venue_id_wallet_address_market_fi_idx|8192 bytes|8192|0|0|0
+trader_fill_buffer_202604|trader_fill_buffer_202604_venue_id_wallet_address_filled_at_idx|8192 bytes|8192|0|0|0
+trader_fill_buffer_202604|trader_fill_buffer_202604_venue_id_wallet_address_market_ex_key|8192 bytes|8192|0|0|0
+trader_fill_buffer_202604|trader_fill_buffer_202604_venue_id_wallet_address_market_fi_idx|8192 bytes|8192|0|0|0
+trader_fill_buffer_202605|trader_fill_buffer_202605_venue_id_wallet_address_filled_at_idx|8192 bytes|8192|0|0|0
+trader_fill_buffer_202605|trader_fill_buffer_202605_venue_id_wallet_address_market_ex_key|8192 bytes|8192|0|0|0
+trader_fill_buffer_202605|trader_fill_buffer_202605_venue_id_wallet_address_market_fi_idx|8192 bytes|8192|0|0|0
+trader_fill_buffer_202606|trader_fill_buffer_202606_venue_id_wallet_address_filled_at_idx|8192 bytes|8192|0|0|0
+trader_fill_buffer_202606|trader_fill_buffer_202606_venue_id_wallet_address_market_ex_key|8192 bytes|8192|0|0|0
+trader_fill_buffer_202606|trader_fill_buffer_202606_venue_id_wallet_address_market_fi_idx|8192 bytes|8192|0|0|0
+trader_fill_buffer_202607|trader_fill_buffer_202607_venue_id_wallet_address_filled_at_idx|8192 bytes|8192|0|0|0
+trader_fill_buffer_202607|trader_fill_buffer_202607_venue_id_wallet_address_market_ex_key|8192 bytes|8192|0|0|0
+trader_fill_buffer_202607|trader_fill_buffer_202607_venue_id_wallet_address_market_fi_idx|8192 bytes|8192|0|0|0
+trader_fill_buffer_202608|trader_fill_buffer_202608_venue_id_wallet_address_filled_at_idx|8192 bytes|8192|0|0|0
+trader_fill_buffer_202608|trader_fill_buffer_202608_venue_id_wallet_address_market_ex_key|8192 bytes|8192|0|0|0
+trader_fill_buffer_202608|trader_fill_buffer_202608_venue_id_wallet_address_market_fi_idx|8192 bytes|8192|0|0|0
+trader_fill_buffer_202609|trader_fill_buffer_202609_venue_id_wallet_address_filled_at_idx|8192 bytes|8192|0|0|0
+trader_fill_buffer_202609|trader_fill_buffer_202609_venue_id_wallet_address_market_ex_key|8192 bytes|8192|0|0|0
+trader_fill_buffer_202609|trader_fill_buffer_202609_venue_id_wallet_address_market_fi_idx|8192 bytes|8192|0|0|0
+trader_fill_buffer_202610|trader_fill_buffer_202610_venue_id_wallet_address_filled_at_idx|8192 bytes|8192|0|0|0
+trader_fill_buffer_202610|trader_fill_buffer_202610_venue_id_wallet_address_market_ex_key|8192 bytes|8192|0|0|0
+trader_fill_buffer_202610|trader_fill_buffer_202610_venue_id_wallet_address_market_fi_idx|8192 bytes|8192|0|0|0
+trader_fill_buffer_202611|trader_fill_buffer_202611_venue_id_wallet_address_filled_at_idx|8192 bytes|8192|0|0|0
+trader_fill_buffer_202611|trader_fill_buffer_202611_venue_id_wallet_address_market_ex_key|8192 bytes|8192|0|0|0
+trader_fill_buffer_202611|trader_fill_buffer_202611_venue_id_wallet_address_market_fi_idx|8192 bytes|8192|0|0|0
+trader_fill_buffer_202612|trader_fill_buffer_202612_venue_id_wallet_address_filled_at_idx|8192 bytes|8192|0|0|0
+trader_fill_buffer_202612|trader_fill_buffer_202612_venue_id_wallet_address_market_ex_key|8192 bytes|8192|0|0|0
+trader_fill_buffer_202612|trader_fill_buffer_202612_venue_id_wallet_address_market_fi_idx|8192 bytes|8192|0|0|0
+trader_fill_buffer_2026w01|trader_fill_buffer_2026w01_venue_id_wallet_address_market_e_key|1920 kB|1966080|16687|488|488
+trader_fill_buffer_2026w02|trader_fill_buffer_2026w02_venue_id_wallet_address_market_e_key|2112 kB|2162688|17882|456|456
+trader_fill_buffer_2026w03|trader_fill_buffer_2026w03_venue_id_wallet_address_market_e_key|2120 kB|2170880|17423|321|321
+trader_fill_buffer_2026w04|trader_fill_buffer_2026w04_venue_id_wallet_address_market_e_key|1848 kB|1892352|16017|367|367
+trader_fill_buffer_2026w05|trader_fill_buffer_2026w05_venue_id_wallet_address_market_e_key|2912 kB|2981888|23299|359|359
+trader_fill_buffer_2026w06|trader_fill_buffer_2026w06_venue_id_wallet_address_market_e_key|3128 kB|3203072|25638|447|447
+trader_fill_buffer_2026w07|trader_fill_buffer_2026w07_venue_id_wallet_address_market_e_key|2480 kB|2539520|20247|279|279
+trader_fill_buffer_2026w08|trader_fill_buffer_2026w08_venue_id_wallet_address_market_e_key|2088 kB|2138112|17404|188|188
+trader_fill_buffer_2026w09|trader_fill_buffer_2026w09_venue_id_wallet_address_market_e_key|2640 kB|2703360|21419|382|382
+trader_fill_buffer_2026w10|trader_fill_buffer_2026w10_venue_id_wallet_address_market_e_key|2616 kB|2678784|21426|399|399
+trader_fill_buffer_2026w11|trader_fill_buffer_2026w11_venue_id_wallet_address_market_e_key|3224 kB|3301376|25954|2149|2149
+trader_fill_buffer_2026w12|trader_fill_buffer_2026w12_venue_id_wallet_address_market_e_key|3168 kB|3244032|25159|255|255
+trader_fill_buffer_2026w13|trader_fill_buffer_2026w13_venue_id_wallet_address_market_e_key|2624 kB|2686976|21608|195|195
+trader_fill_buffer_2026w14|trader_fill_buffer_2026w14_venue_id_wallet_address_market_e_key|3248 kB|3325952|25917|294|294
+trader_fill_buffer_2026w15|trader_fill_buffer_2026w15_venue_id_wallet_address_market_e_key|3344 kB|3424256|26604|376|376
+trader_fill_buffer_2026w16|trader_fill_buffer_2026w16_venue_id_wallet_address_market_e_key|3512 kB|3596288|28001|1028|1028
+trader_fill_buffer_2026w17|trader_fill_buffer_2026w17_venue_id_wallet_address_market_e_key|2880 kB|2949120|23339|306|306
+trader_fill_buffer_2026w18|trader_fill_buffer_2026w18_venue_id_wallet_address_market_e_key|2728 kB|2793472|22672|256|256
+trader_fill_buffer_2026w19|trader_fill_buffer_2026w19_venue_id_wallet_address_market_e_key|3624 kB|3710976|29515|531|531
+trader_fill_buffer_2026w20|trader_fill_buffer_2026w20_venue_id_wallet_address_market_e_key|3456 kB|3538944|27920|406|406
+trader_fill_buffer_2026w21|trader_fill_buffer_2026w21_venue_id_wallet_address_market_e_key|4416 kB|4521984|34597|1222|1222
+trader_fill_buffer_2026w22|trader_fill_buffer_2026w22_venue_id_wallet_address_market_e_key|4032 kB|4128768|32077|1800|1800
+trader_fill_buffer_2026w23|trader_fill_buffer_2026w23_venue_id_wallet_address_market_e_key|6792 kB|6955008|52940|1684|1684
+trader_fill_buffer_2026w24|trader_fill_buffer_2026w24_venue_id_wallet_address_market_e_key|5000 kB|5120000|39051|1060|1060
+trader_fill_buffer_2026w25|trader_fill_buffer_2026w25_venue_id_wallet_address_market_e_key|5488 kB|5619712|43021|949|949
+trader_fill_buffer_2026w26|trader_fill_buffer_2026w26_venue_id_wallet_address_market_e_key|5240 kB|5365760|41708|1205|1205
+trader_fill_buffer_2026w27|trader_fill_buffer_2026w27_venue_id_wallet_address_market_e_key|6576 kB|6733824|50522|1263|1263
+trader_fill_buffer_2026w28|trader_fill_buffer_2026w28_venue_id_wallet_address_market_e_key|5704 kB|5840896|44530|1121|1121
+trader_fill_buffer_2026w29|trader_fill_buffer_2026w29_venue_id_wallet_address_market_e_key|5424 kB|5554176|42293|969|969
+trader_fill_buffer_2026w30|trader_fill_buffer_2026w30_venue_id_wallet_address_market_e_key|5400 kB|5529600|41992|845|845
+trader_fill_buffer_2026w31|trader_fill_buffer_2026w31_venue_id_wallet_address_market_e_key|6824 kB|6987776|52676|1812|1812
+trader_fill_buffer_2026w32|trader_fill_buffer_2026w32_venue_id_wallet_address_market_e_key|6096 kB|6242304|48355|1063|1063
+trader_fill_buffer_2026w33|trader_fill_buffer_2026w33_venue_id_wallet_address_market_e_key|5760 kB|5898240|45792|750|750
+trader_fill_buffer_2026w34|trader_fill_buffer_2026w34_venue_id_wallet_address_market_e_key|10 MB|10993664|84386|2937|2937
+trader_fill_buffer_2026w35|trader_fill_buffer_2026w35_venue_id_wallet_address_market_e_key|9472 kB|9699328|75462|2330|2330
+trader_fill_buffer_2026w36|trader_fill_buffer_2026w36_venue_id_wallet_address_market_e_key|9656 kB|9887744|77531|2379|2379
+trader_fill_buffer_2026w37|trader_fill_buffer_2026w37_venue_id_wallet_address_market_e_key|9640 kB|9871360|77585|1533|1533
+trader_fill_buffer_2026w38|trader_fill_buffer_2026w38_venue_id_wallet_address_market_e_key|9456 kB|9682944|81630|978|978
+trader_fill_buffer_2026w39|trader_fill_buffer_2026w39_venue_id_wallet_address_market_e_key|11 MB|11026432|97170|745|745
+trader_fill_buffer_2026w40|trader_fill_buffer_2026w40_venue_id_wallet_address_market_e_key|11 MB|11984896|111076|924|924
+trader_fill_buffer_2026w41|trader_fill_buffer_2026w41_venue_id_wallet_address_market_e_key|9216 kB|9437184|103300|391|391
+trader_fill_buffer_2026w42|trader_fill_buffer_2026w42_venue_id_wallet_address_market_e_key|7936 kB|8126464|115683|303|303
+trader_fill_buffer_2026w45|trader_fill_buffer_2026w45_venue_id_wallet_address_market_e_key|120 kB|122880|8837|34|34
+trader_fill_buffer_2026w51|trader_fill_buffer_2026w51_venue_id_wallet_address_market_e_key|191 MB|200720384|1458089|4110447|4110129
+trader_fill_buffer_2026w52|trader_fill_buffer_2026w52_venue_id_wallet_address_market_e_key|373 MB|391249920|2819433|8156612|8155918
+trader_fill_buffer_2026w53|trader_fill_buffer_2026w53_venue_id_wallet_address_market_e_key|9184 kB|9404416|109716|189376|189376
+trader_fill_buffer_202701|trader_fill_buffer_202701_venue_id_wallet_address_filled_at_idx|8192 bytes|8192|0|0|0
+trader_fill_buffer_202701|trader_fill_buffer_202701_venue_id_wallet_address_market_ex_key|8192 bytes|8192|0|0|0
+trader_fill_buffer_202701|trader_fill_buffer_202701_venue_id_wallet_address_market_fi_idx|8192 bytes|8192|0|0|0
+trader_fill_buffer_202702|trader_fill_buffer_202702_venue_id_wallet_address_filled_at_idx|8192 bytes|8192|0|0|0
+trader_fill_buffer_202702|trader_fill_buffer_202702_venue_id_wallet_address_market_ex_key|8192 bytes|8192|0|0|0
+trader_fill_buffer_202702|trader_fill_buffer_202702_venue_id_wallet_address_market_fi_idx|8192 bytes|8192|0|0|0
+trader_fill_buffer_2027w01|trader_fill_buffer_2027w01_venue_id_wallet_address_market_e_key|8192 bytes|8192|5154|0|0
+trader_period_metrics|idx_period_metrics_cover|10 MB|10887168|326|2479880|1412268
+trader_period_metrics|idx_trader_metrics_last_trade|7264 kB|7438336|5|6581|4076
+trader_period_metrics|idx_trader_metrics_pnl|6840 kB|7004160|3|7786|1957
+trader_period_metrics|idx_trader_metrics_roi|6792 kB|6955008|34|137857|74221
+trader_period_metrics|idx_trader_metrics_trade_count|7104 kB|7274496|0|0|0
+trader_period_metrics|idx_trader_metrics_volume|7176 kB|7348224|0|0|0
+trader_period_metrics|idx_trader_metrics_win_rate|6568 kB|6725632|24|272079|159561
+trader_period_metrics|trader_period_metrics_pkey|6064 kB|6209536|111251|62454|58927
+trader_registry|idx_trader_registry_display_trgm|544 kB|557056|0|0|0
+trader_registry|idx_trader_registry_last_seen|16 MB|16752640|4|2|0
+trader_registry|idx_trader_registry_wallet_prefix|4688 kB|4800512|22609254|23413320|22609254
+trader_registry|trader_registry_pkey|6136 kB|6283264|2134301|8386300|2122826
+trader_sync_state|idx_trader_sync_state_error_due|264 kB|270336|0|0|0
+trader_sync_state|idx_trader_sync_state_scan|2464 kB|2523136|1|0|0
+trader_sync_state|trader_sync_state_pkey|1880 kB|1925120|143097|180186|126700
+trader_trades_202611|trader_trades_202611_pkey|8192 bytes|8192|0|0|0
+trader_trades_202611|trader_trades_202611_venue_id_market_closed_at_idx|8192 bytes|8192|0|0|0
+trader_trades_202611|trader_trades_202611_venue_id_wallet_address_closed_at_idx|8192 bytes|8192|0|0|0
+trader_trades_202612|trader_trades_202612_pkey|86 MB|89956352|589243|10824|10824
+trader_trades_202612|trader_trades_202612_venue_id_market_closed_at_idx|34 MB|36143104|110|1598|1598
+trader_trades_202612|trader_trades_202612_venue_id_wallet_address_closed_at_idx|79 MB|82878464|196883|576610|576610
+trader_trades_202701|trader_trades_202701_pkey|8192 bytes|8192|0|0|0
+trader_trades_202701|trader_trades_202701_venue_id_market_closed_at_idx|8192 bytes|8192|0|0|0
+trader_trades_202701|trader_trades_202701_venue_id_wallet_address_closed_at_idx|8192 bytes|8192|0|0|0
+trader_trades_202702|trader_trades_202702_pkey|8192 bytes|8192|0|0|0
+trader_trades_202702|trader_trades_202702_venue_id_market_closed_at_idx|8192 bytes|8192|0|0|0
+trader_trades_202702|trader_trades_202702_venue_id_wallet_address_closed_at_idx|8192 bytes|8192|0|0|0
+trader_wallet_event_202512|trader_wallet_event_202512_dedup_key_occurred_at_key|8192 bytes|8192|0|0|0
+trader_wallet_event_202512|trader_wallet_event_202512_md5_occurred_at_idx|8192 bytes|8192|0|0|0
+trader_wallet_event_202512|trader_wallet_event_202512_pkey|8192 bytes|8192|0|0|0
+trader_wallet_event_202512|trader_wallet_event_202512_venue_id_wallet_address_coin_occ_idx|8192 bytes|8192|0|0|0
+trader_wallet_event_202512|trader_wallet_event_202512_venue_id_wallet_address_occurred_idx|8192 bytes|8192|0|0|0
+trader_wallet_event_202601|trader_wallet_event_202601_dedup_key_occurred_at_key|8192 bytes|8192|0|0|0
+trader_wallet_event_202601|trader_wallet_event_202601_md5_occurred_at_idx|8192 bytes|8192|0|0|0
+trader_wallet_event_202601|trader_wallet_event_202601_pkey|8192 bytes|8192|0|0|0
+trader_wallet_event_202601|trader_wallet_event_202601_venue_id_wallet_address_coin_occ_idx|8192 bytes|8192|0|0|0
+trader_wallet_event_202601|trader_wallet_event_202601_venue_id_wallet_address_occurred_idx|8192 bytes|8192|0|0|0
+trader_wallet_event_202602|trader_wallet_event_202602_dedup_key_occurred_at_key|104 kB|106496|0|0|0
+trader_wallet_event_202602|trader_wallet_event_202602_md5_occurred_at_idx|56 kB|57344|447|0|0
+trader_wallet_event_202602|trader_wallet_event_202602_pkey|32 kB|32768|0|0|0
+trader_wallet_event_202602|trader_wallet_event_202602_venue_id_wallet_address_coin_occ_idx|72 kB|73728|625|0|0
+trader_wallet_event_202602|trader_wallet_event_202602_venue_id_wallet_address_occurred_idx|64 kB|65536|19|0|0
+trader_wallet_event_202603|trader_wallet_event_202603_dedup_key_occurred_at_key|568 kB|581632|0|0|0
+trader_wallet_event_202603|trader_wallet_event_202603_md5_occurred_at_idx|240 kB|245760|2601|0|0
+trader_wallet_event_202603|trader_wallet_event_202603_pkey|96 kB|98304|0|0|0
+trader_wallet_event_202603|trader_wallet_event_202603_venue_id_wallet_address_coin_occ_idx|464 kB|475136|504|0|0
+trader_wallet_event_202603|trader_wallet_event_202603_venue_id_wallet_address_occurred_idx|200 kB|204800|0|0|0
+trader_wallet_event_202604|trader_wallet_event_202604_dedup_key_occurred_at_key|216 kB|221184|0|0|0
+trader_wallet_event_202604|trader_wallet_event_202604_md5_occurred_at_idx|88 kB|90112|889|0|0
+trader_wallet_event_202604|trader_wallet_event_202604_pkey|40 kB|40960|0|0|0
+trader_wallet_event_202604|trader_wallet_event_202604_venue_id_wallet_address_coin_occ_idx|144 kB|147456|631|0|0
+trader_wallet_event_202604|trader_wallet_event_202604_venue_id_wallet_address_occurred_idx|120 kB|122880|0|0|0
+trader_wallet_event_202605|trader_wallet_event_202605_dedup_key_occurred_at_key|152 kB|155648|0|0|0
+trader_wallet_event_202605|trader_wallet_event_202605_md5_occurred_at_idx|64 kB|65536|833|0|0
+trader_wallet_event_202605|trader_wallet_event_202605_pkey|40 kB|40960|0|0|0
+trader_wallet_event_202605|trader_wallet_event_202605_venue_id_wallet_address_coin_occ_idx|120 kB|122880|517|0|0
+trader_wallet_event_202605|trader_wallet_event_202605_venue_id_wallet_address_occurred_idx|112 kB|114688|0|0|0
+trader_wallet_event_202606|trader_wallet_event_202606_dedup_key_occurred_at_key|320 kB|327680|0|0|0
+trader_wallet_event_202606|trader_wallet_event_202606_md5_occurred_at_idx|120 kB|122880|1863|2|2
+trader_wallet_event_202606|trader_wallet_event_202606_pkey|64 kB|65536|0|0|0
+trader_wallet_event_202606|trader_wallet_event_202606_venue_id_wallet_address_coin_occ_idx|240 kB|245760|645|0|0
+trader_wallet_event_202606|trader_wallet_event_202606_venue_id_wallet_address_occurred_idx|200 kB|204800|0|0|0
+trader_wallet_event_202607|trader_wallet_event_202607_dedup_key_occurred_at_key|184 kB|188416|0|0|0
+trader_wallet_event_202607|trader_wallet_event_202607_md5_occurred_at_idx|72 kB|73728|1440|15|4
+trader_wallet_event_202607|trader_wallet_event_202607_pkey|48 kB|49152|0|0|0
+trader_wallet_event_202607|trader_wallet_event_202607_venue_id_wallet_address_coin_occ_idx|144 kB|147456|375|0|0
+trader_wallet_event_202607|trader_wallet_event_202607_venue_id_wallet_address_occurred_idx|144 kB|147456|11|0|0
+trader_wallet_event_202609|trader_wallet_event_202609_dedup_key_occurred_at_key|288 kB|294912|0|0|0
+trader_wallet_event_202609|trader_wallet_event_202609_md5_occurred_at_idx|104 kB|106496|1319|4|4
+trader_wallet_event_202609|trader_wallet_event_202609_pkey|56 kB|57344|0|0|0
+trader_wallet_event_202609|trader_wallet_event_202609_venue_id_wallet_address_coin_occ_idx|208 kB|212992|513|0|0
+trader_wallet_event_202609|trader_wallet_event_202609_venue_id_wallet_address_occurred_idx|160 kB|163840|0|0|0
+trader_wallet_event_202611|trader_wallet_event_202611_dedup_key_occurred_at_key|323 MB|339197952|0|0|0
+trader_wallet_event_202611|trader_wallet_event_202611_md5_occurred_at_idx|118 MB|123854848|1522868|12650897|12218066
+trader_wallet_event_202611|trader_wallet_event_202611_pkey|42 MB|44253184|0|0|0
+trader_wallet_event_202611|trader_wallet_event_202611_venue_id_wallet_address_coin_occ_idx|239 MB|250454016|11952|0|0
+trader_wallet_event_202611|trader_wallet_event_202611_venue_id_wallet_address_occurred_idx|182 MB|190373888|1|0|0
+trader_wallet_event_202612|trader_wallet_event_202612_dedup_key_occurred_at_key|1176 MB|1232683008|0|0|0
+trader_wallet_event_202612|trader_wallet_event_202612_md5_occurred_at_idx|446 MB|467173376|5299246|44389210|43279836
+trader_wallet_event_202612|trader_wallet_event_202612_pkey|159 MB|166879232|0|0|0
+trader_wallet_event_202612|trader_wallet_event_202612_venue_id_wallet_address_coin_occ_idx|910 MB|954482688|11953|0|0
+trader_wallet_event_202612|trader_wallet_event_202612_venue_id_wallet_address_occurred_idx|684 MB|716701696|0|0|0
+trader_wallet_event_202701|trader_wallet_event_202701_dedup_key_occurred_at_key|8192 bytes|8192|0|0|0
+trader_wallet_event_202701|trader_wallet_event_202701_md5_occurred_at_idx|8192 bytes|8192|10|0|0
+trader_wallet_event_202701|trader_wallet_event_202701_pkey|8192 bytes|8192|0|0|0
+trader_wallet_event_202701|trader_wallet_event_202701_venue_id_wallet_address_coin_occ_idx|8192 bytes|8192|11953|0|0
+trader_wallet_event_202701|trader_wallet_event_202701_venue_id_wallet_address_occurred_idx|8192 bytes|8192|0|0|0
+trader_wallet_event_202702|trader_wallet_event_202702_dedup_key_occurred_at_key|8192 bytes|8192|0|0|0
+trader_wallet_event_202702|trader_wallet_event_202702_md5_occurred_at_idx|8192 bytes|8192|10|0|0
+trader_wallet_event_202702|trader_wallet_event_202702_pkey|8192 bytes|8192|0|0|0
+trader_wallet_event_202702|trader_wallet_event_202702_venue_id_wallet_address_coin_occ_idx|8192 bytes|8192|11953|0|0
+trader_wallet_event_202702|trader_wallet_event_202702_venue_id_wallet_address_occurred_idx|8192 bytes|8192|0|0|0
+trader_wallet_event_state|trader_wallet_event_state_pkey|1608 kB|1646592|23603|0|0
+(195 rows)
+============================================================
+SECTION 8: active counts (mark_snapshot, trader_registry)
+============================================================
+mark_snapshot_total|mark_snapshot_active_1m|mark_snapshot_active_5m|mark_snapshot_max_at
+4696|1548|1548|2026-12-28 13:25:10.601788+00
+(1 row)
+status|count
+active|51964
+(1 row)
+registry_total|registry_status_active|registry_seen_1m|registry_seen_10m|registry_seen_1h|registry_seen_24h|registry_traded_24h
+51964|51964|613|4469|7564|51355|50576
+(1 row)
+============================================================
+SECTION 9: pg_stat_activity waits (arbitrage db)
+============================================================
+state|wait_event_type|wait_event|sessions|max_state_seconds
+idle|Client|ClientRead|5|12
+active|||1|0
+(2 rows)
+total_sessions|active_sessions|idle_in_tx|lock_waiters|walsync_waiters
+6|1|0|0|0
+(1 row)
+============================================================
+SECTION 10: 60s RATE SAMPLE (session-local temp snapshots)
+============================================================
+SELECT 1
+SELECT 1
+SELECT 1
+SELECT 30
+SELECT 175
+SELECT 395
+SELECT 1
+pg_sleep
+
+(1 row)
+ALTER TABLE
+UPDATE 1
+rate_window_start|rate_window_end|elapsed_seconds
+2026-12-28 13:25:18.327991+00|2026-12-28 13:26:18.397116+00|60.07
+(1 row)
+--- 60s delta: pg_stat_wal (totals + per second) ---
+wal_records_delta|wal_records_per_s|wal_fpi_delta|wal_fpi_per_s|wal_bytes_delta|wal_mb_per_s|wal_buffers_full_delta|wal_write_delta|wal_write_per_s|wal_sync_delta|wal_sync_per_s
+67759|1128.0|1375|22.89|13696992|0.2|0|689|11.5|681|11.3
+(1 row)
+--- 60s delta: pg_stat_bgwriter ---
+buffers_backend_delta|buffers_backend_per_s|buffers_clean_delta|buffers_checkpoint_delta|buffers_alloc_delta|buffers_alloc_per_s|maxwritten_clean_delta|checkpoints_timed_delta|checkpoints_req_delta
+572|9.5|51|2221|1137|18.9|0|0|0
+(1 row)
+--- 60s delta: pg_stat_database (arbitrage) ---
+xact_commit_delta|commits_per_s|xact_rollback_delta|blks_read_delta|blks_hit_delta|window_hit_ratio_pct|tup_inserted_delta|tup_updated_delta|tup_deleted_delta|tup_writes_per_s|temp_files_delta|temp_bytes_delta|deadlocks_delta
+8766|145.9|18|1039|377131|99.7253|15644|4504|3|335.5|0|0|0
+(1 row)
+--- 60s delta: pg_stat_io by backend_type/object/context ---
+backend_type|object|context|reads_delta|writes_delta|writes_per_s|writebacks_delta|extends_delta|hits_delta|evictions_delta|fsyncs_delta|fsyncs_per_s
+autovacuum worker|relation|normal|0|0|0.0|0|0|2298|0|0|0.0
+autovacuum worker|relation|vacuum|474|0|0.0|0|0|4777|32||
+background writer|relation|normal||51|0.8|64||||0|0.0
+checkpointer|relation|normal||2221|37.0|2208||||0|0.0
+client backend|relation|normal|565|0|0.0|0|547|370278|1112|0|0.0
+client backend|temp relation|normal|0|0|0.0||29|7|0||
+(6 rows)
+--- 60s delta: pg_stat_user_tables (DML + scans; sorted by write delta) ---
+table_name|ins_delta|ins_per_s|upd_delta|upd_per_s|del_delta|del_per_s|hot_upd_delta|n_live_tup|n_dead_tup|seq_scan_delta|idx_scan_delta|autovacuum_delta
+mark_snapshot|2|0.03|3094|51.51|0|0.00|3050|4698|1546|0|3096|1
+trader_registry|11|0.18|1329|22.12|0|0.00|0|51975|9814|3|13799|0
+trader_wallet_event_202612|864|14.38|0|0.00|0|0.00|0|5288789|9461|0|864|0
+trader_fill_buffer_2026w38|803|13.37|0|0.00|0|0.00|0|55272|1628|0|805|0
+trader_fill_buffer_2026w37|791|13.17|0|0.00|0|0.00|0|58127|1043|0|793|0
+trader_fill_buffer_2026w39|786|13.08|0|0.00|0|0.00|0|62819|2420|0|788|0
+trader_fill_buffer_2026w23|740|12.32|0|0.00|0|0.00|0|45234|1287|0|742|0
+trader_fill_buffer_2026w41|738|12.29|0|0.00|0|0.00|0|46668|5688|0|740|0
+trader_fill_buffer_2026w52|734|12.22|0|0.00|0|0.00|0|2719885|0|0|747|0
+trader_fill_buffer_2026w40|635|10.57|0|0.00|0|0.00|0|66862|4913|0|637|0
+trader_fill_buffer_2026w36|599|9.97|0|0.00|0|0.00|0|57572|214|0|601|0
+trader_fill_buffer_2026w42|529|8.81|0|0.00|0|0.00|0|31392|4453|0|531|0
+trader_fill_buffer_2026w34|527|8.77|0|0.00|0|0.00|0|66389|0|0|529|1
+trader_fill_buffer_2026w33|454|7.56|0|0.00|0|0.00|0|36741|1142|0|456|0
+trader_fill_buffer_2026w05|448|7.46|0|0.00|0|0.00|0|18819|302|0|450|0
+funding_rates|437|7.27|0|0.00|0|0.00|0|622357|0|0|3784|0
+trader_fill_buffer_2026w06|423|7.04|0|0.00|0|0.00|0|20594|556|0|425|0
+trader_fill_buffer_2026w22|357|5.94|0|0.00|0|0.00|0|26614|234|0|359|0
+trader_fill_buffer_2026w31|343|5.71|0|0.00|0|0.00|0|42659|252|0|345|0
+trader_fill_buffer_2026w21|341|5.68|0|0.00|0|0.00|0|29491|456|0|343|0
+trader_fill_buffer_2026w20|333|5.54|0|0.00|0|0.00|0|22842|349|0|335|0
+trader_fill_buffer_2026w32|322|5.36|0|0.00|0|0.00|0|37525|560|0|324|0
+trader_fill_buffer_2026w35|306|5.09|0|0.00|0|0.00|0|59285|1942|0|308|0
+trader_fill_buffer_2026w14|272|4.53|0|0.00|0|0.00|0|21361|38|0|274|0
+trader_fill_buffer_2026w15|219|3.65|0|0.00|0|0.00|0|21231|52|0|221|0
+trader_fill_buffer_2026w26|217|3.61|0|0.00|0|0.00|0|32770|91|0|219|0
+trader_fill_buffer_2026w30|208|3.46|0|0.00|0|0.00|0|34170|361|0|210|0
+trader_fill_buffer_2026w16|204|3.40|0|0.00|0|0.00|0|23333|427|0|206|0
+trader_fill_buffer_2026w04|197|3.28|0|0.00|0|0.00|0|11847|35|0|199|0
+trader_fill_buffer_2026w29|187|3.11|0|0.00|0|0.00|0|34413|828|0|189|0
+trader_fill_buffer_2026w28|181|3.01|0|0.00|0|0.00|0|36404|344|0|183|0
+trader_fill_buffer_2026w18|159|2.65|0|0.00|0|0.00|0|18078|290|0|161|0
+trader_fill_buffer_2026w19|158|2.63|0|0.00|0|0.00|0|24219|407|0|160|0
+trader_fill_buffer_2026w17|150|2.50|0|0.00|0|0.00|0|18713|419|0|152|0
+trader_fill_buffer_2026w25|143|2.38|0|0.00|0|0.00|0|34761|646|0|145|0
+trader_fill_buffer_2026w24|143|2.38|0|0.00|0|0.00|0|32243|529|0|145|0
+trader_fill_buffer_2026w53|140|2.33|0|0.00|0|0.00|0|63304|0|0|146|0
+trader_fill_buffer_2026w01|129|2.15|0|0.00|0|0.00|0|12339|320|0|131|0
+trader_fill_buffer_2026w03|119|1.98|0|0.00|0|0.00|0|13346|141|0|121|0
+trader_fill_buffer_2026w27|112|1.86|0|0.00|0|0.00|0|42937|220|0|114|0
+trader_fill_buffer_2026w02|84|1.40|0|0.00|0|0.00|0|13609|93|0|86|0
+trader_sync_state|30|0.50|50|0.83|0|0.00|0|16427|245|1|119|0
+trader_fill_buffer_2026w07|68|1.13|0|0.00|0|0.00|0|15600|27|0|70|0
+trader_period_metrics|32|0.53|12|0.20|0|0.00|8|52356|1522|0|44|0
+trader_trades_202612|28|0.47|0|0.00|0|0.00|0|587899|0|0|56|0
+trader_equity_daily|28|0.47|0|0.00|0|0.00|0|101183|0|0|36|0
+trader_equity_intraday|27|0.45|0|0.00|0|0.00|0|128077|0|0|27|0
+trader_market_daily_stats|21|0.35|0|0.00|0|0.00|0|252038|0|0|35|0
+trader_fill_buffer_2026w13|17|0.28|0|0.00|0|0.00|0|16826|169|0|19|0
+trader_daily_stats|14|0.23|0|0.00|0|0.00|0|94496|0|0|58|0
+trader_fill_buffer_2026w08|9|0.15|0|0.00|0|0.00|0|13389|92|0|11|0
+trader_fill_buffer_2026w45|6|0.10|0|0.00|0|0.00|0|53|41|0|8|0
+trader_fill_buffer_2026w51|4|0.07|0|0.00|0|0.00|0|1374243|0|0|11|0
+trader_fill_buffer_2025w52|2|0.03|0|0.00|0|0.00|0|1203|1|0|4|0
+trader_position_snapshot_daily|2|0.03|0|0.00|0|0.00|0|11630|0|0|2|0
+copy_configs|0|0.00|0|0.00|0|0.00|0|0|0|0|0|0
+risk_policies|0|0.00|0|0.00|0|0.00|0|0|0|0|0|0
+venue_instruments|0|0.00|0|0.00|0|0.00|0|1863|0|0|4018|0
+trader_fill_buffer_202602|0|0.00|0|0.00|0|0.00|0|0|0|0|0|0
+reconciliation_items|0|0.00|0|0.00|0|0.00|0|0|0|0|0|0
+trader_bucket_detail|0|0.00|0|0.00|0|0.00|0|0|0|0|0|0
+risk_decisions|0|0.00|0|0.00|0|0.00|0|0|0|0|0|0
+asset_logos|0|0.00|0|0.00|0|0.00|0|121|68|0|0|0
+trader_fill_buffer_2026w09|0|0.00|0|0.00|0|0.00|0|16938|151|0|2|0
+trader_wallet_event_202701|0|0.00|0|0.00|0|0.00|0|0|0|0|0|0
+trader_incremental_backfill_progress|0|0.00|0|0.00|0|0.00|0|0|0|0|0|0
+trader_wallet_daily_cashflow|0|0.00|0|0.00|0|0.00|0|0|0|0|0|0
+execution_legs|0|0.00|0|0.00|0|0.00|0|0|0|0|0|0
+idempotency_keys|0|0.00|0|0.00|0|0.00|0|0|0|0|0|0
+trader_leaderboard_ref|0|0.00|0|0.00|0|0.00|0|2376|0|0|16|0
+trader_fill_buffer_2027w01|0|0.00|0|0.00|0|0.00|0|0|0|0|2|0
+trader_fill_buffer_202604|0|0.00|0|0.00|0|0.00|0|0|0|0|0|0
+trader_wallet_event_202512|0|0.00|0|0.00|0|0.00|0|0|0|0|0|0
+opportunity_legs|0|0.00|0|0.00|0|0.00|0|0|0|0|0|0
+trader_fill_buffer_202512|0|0.00|0|0.00|0|0.00|0|0|0|0|0|0
+trader_overview_series_snapshots|0|0.00|0|0.00|0|0.00|0|1|43|0|0|0
+unified_instrument_states|0|0.00|0|0.00|0|0.00|0|0|0|0|0|0
+trader_group_summary_versions|0|0.00|0|0.00|0|0.00|0|0|0|0|0|0
+trader_wallet_event|0|0.00|0|0.00|0|0.00|0|0|0|0|0|0
+migration_state|0|0.00|0|0.00|0|0.00|0|0|0|0|0|0
+reconciliation_runs|0|0.00|0|0.00|0|0.00|0|0|0|0|0|0
+fills|0|0.00|0|0.00|0|0.00|0|0|0|0|0|0
+raw_market_events|0|0.00|0|0.00|0|0.00|0|0|0|0|0|0
+trader_bucket_markets|0|0.00|0|0.00|0|0.00|0|0|0|0|0|0
+schema_migrations|0|0.00|0|0.00|0|0.00|0|1|0|0|0|0
+trader_fill_buffer_202612|0|0.00|0|0.00|0|0.00|0|0|0|0|0|0
+group_alerts|0|0.00|0|0.00|0|0.00|0|0|0|0|2|0
+trader_follows|0|0.00|0|0.00|0|0.00|0|0|0|1|0|0
+strategy_instances|0|0.00|0|0.00|0|0.00|0|0|0|0|0|0
+trader_fill_buffer_2026w11|0|0.00|0|0.00|0|0.00|0|21598|341|0|2|0
+trader_fill_buffer_old|0|0.00|0|0.00|0|0.00|0|0|0|0|0|0
+trader_wallet_event_202607|0|0.00|0|0.00|0|0.00|0|369|0|0|0|0
+paper_accounts|0|0.00|0|0.00|0|0.00|0|0|0|0|0|0
+trader_wallet_event_202606|0|0.00|0|0.00|0|0.00|0|1008|214|0|0|0
+user_notification_preferences|0|0.00|0|0.00|0|0.00|0|0|0|0|0|0
+trader_fill_buffer_202608|0|0.00|0|0.00|0|0.00|0|0|0|0|0|0
+trader_fill_buffer_202606|0|0.00|0|0.00|0|0.00|0|0|0|0|0|0
+trader_wallet_event_202611|0|0.00|0|0.00|0|0.00|0|157660|0|0|0|0
+trader_fill_buffer_202610|0|0.00|0|0.00|0|0.00|0|0|0|0|0|0
+trader_trades_202701|0|0.00|0|0.00|0|0.00|0|0|0|0|0|0
+risk_checks|0|0.00|0|0.00|0|0.00|0|0|0|0|0|0
+trader_fill_buffer_202702|0|0.00|0|0.00|0|0.00|0|0|0|0|0|0
+system_events|0|0.00|0|0.00|0|0.00|0|0|0|0|0|0
+fee_schedule|0|0.00|0|0.00|0|0.00|0|0|0|0|0|0
+position_contributions|0|0.00|0|0.00|0|0.00|0|0|0|0|0|0
+trader_positions|0|0.00|0|0.00|0|0.00|0|0|0|0|2|0
+tenants|0|0.00|0|0.00|0|0.00|0|0|0|0|0|0
+trader_fill_buffer_202607|0|0.00|0|0.00|0|0.00|0|0|0|0|0|0
+trader_fill_buffer_202605|0|0.00|0|0.00|0|0.00|0|0|0|0|0|0
+opportunities|0|0.00|0|0.00|0|0.00|0|0|0|0|0|0
+paper_fills|0|0.00|0|0.00|0|0.00|0|0|0|0|0|0
+copy_signals|0|0.00|0|0.00|0|0.00|0|0|0|3|0|0
+group_membership_events|0|0.00|0|0.00|0|0.00|0|0|0|0|0|0
+trader_fill_buffer_2026w10|0|0.00|0|0.00|0|0.00|0|16954|154|0|2|0
+trader_bucket_members|0|0.00|0|0.00|0|0.00|0|0|0|0|0|0
+group_alert_events|0|0.00|0|0.00|0|0.00|0|0|0|0|0|0
+trader_group_summaries|0|0.00|0|0.00|0|0.00|0|0|0|0|0|0
+trader_wallet_event_202609|0|0.00|0|0.00|0|0.00|0|983|145|0|0|0
+telegram_link_codes|0|0.00|0|0.00|0|0.00|0|0|0|0|0|0
+wallet_addresses|0|0.00|0|0.00|0|0.00|0|0|0|0|0|0
+trader_bucket_projector_state|0|0.00|0|0.00|0|0.00|0|0|0|0|0|0
+trader_wallet_event_state|0|0.00|0|0.00|0|0.00|0|11915|0|0|0|0
+trader_group_members|0|0.00|0|0.00|0|0.00|0|0|0|1|0|0
+copy_signal_fills|0|0.00|0|0.00|0|0.00|0|0|0|0|0|0
+market_trades|0|0.00|0|0.00|0|0.00|0|0|0|0|0|0
+trader_wallet_event_202604|0|0.00|0|0.00|0|0.00|0|725|68|0|0|0
+market_tickers|0|0.00|0|0.00|0|0.00|0|0|0|0|0|0
+asset_aliases|0|0.00|0|0.00|0|0.00|0|0|0|0|0|0
+trader_fill_buffer|0|0.00|0|0.00|0|0.00|0|0|0|0|0|0
+strategy_decisions|0|0.00|0|0.00|0|0.00|0|0|0|0|0|0
+telegram_outbox|0|0.00|0|0.00|0|0.00|0|0|0|0|117|0
+executions|0|0.00|0|0.00|0|0.00|0|0|0|0|0|0
+trader_fill_buffer_202601|0|0.00|0|0.00|0|0.00|0|0|0|0|0|0
+app_settings|0|0.00|0|0.00|0|0.00|0|15|5|0|0|0
+instruments|0|0.00|0|0.00|0|0.00|0|1047|0|0|515|0
+trader_position_summary|0|0.00|0|0.00|0|0.00|0|0|0|0|2|0
+watched_markets|0|0.00|0|0.00|0|0.00|0|0|0|0|0|0
+trader_fill_buffer_202701|0|0.00|0|0.00|0|0.00|0|0|0|0|0|0
+venues|0|0.00|0|0.00|0|0.00|0|4|4|0|1351|0
+trader_fill_buffer_202609|0|0.00|0|0.00|0|0.00|0|0|0|0|0|0
+asset_provider_refs|0|0.00|0|0.00|0|0.00|0|72|23|0|0|0
+config_versions|0|0.00|0|0.00|0|0.00|0|0|0|0|0|0
+strategy_types|0|0.00|0|0.00|0|0.00|0|0|0|0|0|0
+users|0|0.00|0|0.00|0|0.00|0|3|8|0|0|0
+trader_fill_buffer_2026w12|0|0.00|0|0.00|0|0.00|0|20226|126|0|2|0
+trader_wallet_event_202702|0|0.00|0|0.00|0|0.00|0|0|0|0|0|0
+trader_fill_buffer_202511|0|0.00|0|0.00|0|0.00|0|0|0|0|0|0
+trader_trades_202702|0|0.00|0|0.00|0|0.00|0|0|0|0|0|0
+paper_account_resets|0|0.00|0|0.00|0|0.00|0|0|0|0|0|0
+venue_accounts|0|0.00|0|0.00|0|0.00|0|0|0|0|0|0
+trader_overview_snapshots|0|0.00|0|0.00|0|0.00|0|1|22|0|0|0
+trader_groups|0|0.00|0|0.00|0|0.00|0|0|0|0|0|0
+assets|0|0.00|0|0.00|0|0.00|0|72|42|0|0|0
+trader_trades|0|0.00|0|0.00|0|0.00|0|0|0|0|0|0
+trader_wallet_event_202603|0|0.00|0|0.00|0|0.00|0|2488|0|0|0|0
+trader_wallet_cycle_state|0|0.00|0|0.00|0|0.00|0|4889|0|0|0|0
+audit_events|0|0.00|0|0.00|0|0.00|0|0|0|0|0|0
+paper_positions|0|0.00|0|0.00|0|0.00|0|0|0|0|0|0
+wallet_nonces|0|0.00|0|0.00|0|0.00|0|0|0|0|0|0
+trader_fill_buffer_202611|0|0.00|0|0.00|0|0.00|0|0|0|0|0|0
+trader_wallet_cashflow_state|0|0.00|0|0.00|0|0.00|0|0|0|0|0|0
+trader_fill_buffer_202603|0|0.00|0|0.00|0|0.00|0|0|0|0|0|0
+trader_wallet_event_202602|0|0.00|0|0.00|0|0.00|0|339|50|0|0|0
+refresh_tokens|0|0.00|0|0.00|0|0.00|0|8|2|0|0|0
+telegram_bindings|0|0.00|0|0.00|0|0.00|0|0|0|8|0|0
+orders|0|0.00|0|0.00|0|0.00|0|0|0|0|0|0
+trader_wallet_event_202601|0|0.00|0|0.00|0|0.00|0|0|0|0|0|0
+copy_watch_slots|0|0.00|0|0.00|0|0.00|0|0|0|0|0|0
+trader_bucket_counts|0|0.00|0|0.00|0|0.00|0|0|0|0|0|0
+trader_wallet_event_202605|0|0.00|0|0.00|0|0.00|0|406|0|0|0|0
+trader_trades_202611|0|0.00|0|0.00|0|0.00|0|0|0|0|0|0
+(171 rows)
+--- 60s delta: pg_stat_user_indexes (hot tables, scan delta) ---
+table_name|index_name|idx_scan_delta|idx_tup_read_delta|idx_tup_fetch_delta
+trader_registry|idx_trader_registry_wallet_prefix|12459|12460|12459
+mark_snapshot|mark_snapshot_pkey|3096|3115|3094
+trader_registry|trader_registry_pkey|1340|6027|1329
+trader_wallet_event_202612|trader_wallet_event_202612_md5_occurred_at_idx|864|0|0
+trader_fill_buffer_2026w38|trader_fill_buffer_2026w38_venue_id_wallet_address_market_e_key|805|0|0
+trader_fill_buffer_2026w37|trader_fill_buffer_2026w37_venue_id_wallet_address_market_e_key|793|0|0
+trader_fill_buffer_2026w39|trader_fill_buffer_2026w39_venue_id_wallet_address_market_e_key|788|0|0
+trader_fill_buffer_2026w52|trader_fill_buffer_2026w52_venue_id_wallet_address_market_e_key|747|2215|2215
+trader_fill_buffer_2026w23|trader_fill_buffer_2026w23_venue_id_wallet_address_market_e_key|742|0|0
+trader_fill_buffer_2026w41|trader_fill_buffer_2026w41_venue_id_wallet_address_market_e_key|740|0|0
+trader_fill_buffer_2026w40|trader_fill_buffer_2026w40_venue_id_wallet_address_market_e_key|637|0|0
+trader_fill_buffer_2026w36|trader_fill_buffer_2026w36_venue_id_wallet_address_market_e_key|601|0|0
+trader_fill_buffer_2026w42|trader_fill_buffer_2026w42_venue_id_wallet_address_market_e_key|531|0|0
+trader_fill_buffer_2026w34|trader_fill_buffer_2026w34_venue_id_wallet_address_market_e_key|529|0|0
+trader_fill_buffer_2026w33|trader_fill_buffer_2026w33_venue_id_wallet_address_market_e_key|456|0|0
+trader_fill_buffer_2026w05|trader_fill_buffer_2026w05_venue_id_wallet_address_market_e_key|450|0|0
+trader_fill_buffer_2026w06|trader_fill_buffer_2026w06_venue_id_wallet_address_market_e_key|425|0|0
+trader_fill_buffer_2026w22|trader_fill_buffer_2026w22_venue_id_wallet_address_market_e_key|359|0|0
+trader_fill_buffer_2026w31|trader_fill_buffer_2026w31_venue_id_wallet_address_market_e_key|345|0|0
+trader_fill_buffer_2026w21|trader_fill_buffer_2026w21_venue_id_wallet_address_market_e_key|343|0|0
+trader_fill_buffer_2026w20|trader_fill_buffer_2026w20_venue_id_wallet_address_market_e_key|335|0|0
+trader_fill_buffer_2026w32|trader_fill_buffer_2026w32_venue_id_wallet_address_market_e_key|324|0|0
+trader_fill_buffer_2026w35|trader_fill_buffer_2026w35_venue_id_wallet_address_market_e_key|308|0|0
+trader_fill_buffer_2026w14|trader_fill_buffer_2026w14_venue_id_wallet_address_market_e_key|274|0|0
+trader_fill_buffer_2026w15|trader_fill_buffer_2026w15_venue_id_wallet_address_market_e_key|221|0|0
+trader_fill_buffer_2026w26|trader_fill_buffer_2026w26_venue_id_wallet_address_market_e_key|219|0|0
+trader_fill_buffer_2026w30|trader_fill_buffer_2026w30_venue_id_wallet_address_market_e_key|210|0|0
+trader_fill_buffer_2026w16|trader_fill_buffer_2026w16_venue_id_wallet_address_market_e_key|206|0|0
+trader_fill_buffer_2026w04|trader_fill_buffer_2026w04_venue_id_wallet_address_market_e_key|199|0|0
+trader_fill_buffer_2026w29|trader_fill_buffer_2026w29_venue_id_wallet_address_market_e_key|189|0|0
+trader_fill_buffer_2026w28|trader_fill_buffer_2026w28_venue_id_wallet_address_market_e_key|183|0|0
+trader_fill_buffer_2026w18|trader_fill_buffer_2026w18_venue_id_wallet_address_market_e_key|161|0|0
+trader_fill_buffer_2026w19|trader_fill_buffer_2026w19_venue_id_wallet_address_market_e_key|160|0|0
+trader_fill_buffer_2026w17|trader_fill_buffer_2026w17_venue_id_wallet_address_market_e_key|152|0|0
+trader_fill_buffer_2026w53|trader_fill_buffer_2026w53_venue_id_wallet_address_market_e_key|146|420|420
+trader_fill_buffer_2026w24|trader_fill_buffer_2026w24_venue_id_wallet_address_market_e_key|145|0|0
+trader_fill_buffer_2026w25|trader_fill_buffer_2026w25_venue_id_wallet_address_market_e_key|145|0|0
+trader_fill_buffer_2026w01|trader_fill_buffer_2026w01_venue_id_wallet_address_market_e_key|131|0|0
+trader_fill_buffer_2026w03|trader_fill_buffer_2026w03_venue_id_wallet_address_market_e_key|121|0|0
+trader_sync_state|trader_sync_state_pkey|119|110|89
+trader_fill_buffer_2026w27|trader_fill_buffer_2026w27_venue_id_wallet_address_market_e_key|114|0|0
+trader_fill_buffer_2026w02|trader_fill_buffer_2026w02_venue_id_wallet_address_market_e_key|86|0|0
+trader_fill_buffer_2026w07|trader_fill_buffer_2026w07_venue_id_wallet_address_market_e_key|70|0|0
+trader_period_metrics|trader_period_metrics_pkey|44|12|12
+trader_trades_202612|trader_trades_202612_pkey|28|0|0
+trader_trades_202612|trader_trades_202612_venue_id_wallet_address_closed_at_idx|28|28|28
+trader_equity_intraday|trader_equity_intraday_pkey|27|0|0
+trader_fill_buffer_2026w13|trader_fill_buffer_2026w13_venue_id_wallet_address_market_e_key|19|0|0
+trader_fill_buffer_2026w08|trader_fill_buffer_2026w08_venue_id_wallet_address_market_e_key|11|0|0
+trader_fill_buffer_2026w51|trader_fill_buffer_2026w51_venue_id_wallet_address_market_e_key|11|12|12
+trader_fill_buffer_2026w45|trader_fill_buffer_2026w45_venue_id_wallet_address_market_e_key|8|0|0
+trader_fill_buffer_2025w52|trader_fill_buffer_2025w52_venue_id_wallet_address_market_e_key|4|0|0
+trader_fill_buffer_2026w09|trader_fill_buffer_2026w09_venue_id_wallet_address_market_e_key|2|0|0
+trader_fill_buffer_2026w10|trader_fill_buffer_2026w10_venue_id_wallet_address_market_e_key|2|0|0
+trader_fill_buffer_2026w11|trader_fill_buffer_2026w11_venue_id_wallet_address_market_e_key|2|0|0
+trader_fill_buffer_2026w12|trader_fill_buffer_2026w12_venue_id_wallet_address_market_e_key|2|0|0
+trader_fill_buffer_2027w01|trader_fill_buffer_2027w01_venue_id_wallet_address_market_e_key|2|0|0
+trader_equity_intraday|idx_equity_intraday_wallet|0|0|0
+trader_fill_buffer_202511|trader_fill_buffer_202511_venue_id_wallet_address_filled_at_idx|0|0|0
+trader_fill_buffer_202511|trader_fill_buffer_202511_venue_id_wallet_address_market_ex_key|0|0|0
+trader_fill_buffer_202511|trader_fill_buffer_202511_venue_id_wallet_address_market_fi_idx|0|0|0
+trader_fill_buffer_202512|trader_fill_buffer_202512_venue_id_wallet_address_filled_at_idx|0|0|0
+trader_fill_buffer_202512|trader_fill_buffer_202512_venue_id_wallet_address_market_ex_key|0|0|0
+trader_fill_buffer_202512|trader_fill_buffer_202512_venue_id_wallet_address_market_fi_idx|0|0|0
+trader_fill_buffer_202601|trader_fill_buffer_202601_venue_id_wallet_address_filled_at_idx|0|0|0
+trader_fill_buffer_202601|trader_fill_buffer_202601_venue_id_wallet_address_market_ex_key|0|0|0
+trader_fill_buffer_202601|trader_fill_buffer_202601_venue_id_wallet_address_market_fi_idx|0|0|0
+trader_fill_buffer_202602|trader_fill_buffer_202602_venue_id_wallet_address_filled_at_idx|0|0|0
+trader_fill_buffer_202602|trader_fill_buffer_202602_venue_id_wallet_address_market_ex_key|0|0|0
+trader_fill_buffer_202602|trader_fill_buffer_202602_venue_id_wallet_address_market_fi_idx|0|0|0
+trader_fill_buffer_202603|trader_fill_buffer_202603_venue_id_wallet_address_filled_at_idx|0|0|0
+trader_fill_buffer_202603|trader_fill_buffer_202603_venue_id_wallet_address_market_ex_key|0|0|0
+trader_fill_buffer_202603|trader_fill_buffer_202603_venue_id_wallet_address_market_fi_idx|0|0|0
+trader_fill_buffer_202604|trader_fill_buffer_202604_venue_id_wallet_address_filled_at_idx|0|0|0
+trader_fill_buffer_202604|trader_fill_buffer_202604_venue_id_wallet_address_market_ex_key|0|0|0
+trader_fill_buffer_202604|trader_fill_buffer_202604_venue_id_wallet_address_market_fi_idx|0|0|0
+trader_fill_buffer_202605|trader_fill_buffer_202605_venue_id_wallet_address_filled_at_idx|0|0|0
+trader_fill_buffer_202605|trader_fill_buffer_202605_venue_id_wallet_address_market_ex_key|0|0|0
+trader_fill_buffer_202605|trader_fill_buffer_202605_venue_id_wallet_address_market_fi_idx|0|0|0
+trader_fill_buffer_202606|trader_fill_buffer_202606_venue_id_wallet_address_filled_at_idx|0|0|0
+trader_fill_buffer_202606|trader_fill_buffer_202606_venue_id_wallet_address_market_ex_key|0|0|0
+trader_fill_buffer_202606|trader_fill_buffer_202606_venue_id_wallet_address_market_fi_idx|0|0|0
+trader_fill_buffer_202607|trader_fill_buffer_202607_venue_id_wallet_address_filled_at_idx|0|0|0
+trader_fill_buffer_202607|trader_fill_buffer_202607_venue_id_wallet_address_market_ex_key|0|0|0
+trader_fill_buffer_202607|trader_fill_buffer_202607_venue_id_wallet_address_market_fi_idx|0|0|0
+trader_fill_buffer_202608|trader_fill_buffer_202608_venue_id_wallet_address_filled_at_idx|0|0|0
+trader_fill_buffer_202608|trader_fill_buffer_202608_venue_id_wallet_address_market_ex_key|0|0|0
+trader_fill_buffer_202608|trader_fill_buffer_202608_venue_id_wallet_address_market_fi_idx|0|0|0
+trader_fill_buffer_202609|trader_fill_buffer_202609_venue_id_wallet_address_filled_at_idx|0|0|0
+trader_fill_buffer_202609|trader_fill_buffer_202609_venue_id_wallet_address_market_ex_key|0|0|0
+trader_fill_buffer_202609|trader_fill_buffer_202609_venue_id_wallet_address_market_fi_idx|0|0|0
+trader_fill_buffer_202610|trader_fill_buffer_202610_venue_id_wallet_address_filled_at_idx|0|0|0
+trader_fill_buffer_202610|trader_fill_buffer_202610_venue_id_wallet_address_market_ex_key|0|0|0
+trader_fill_buffer_202610|trader_fill_buffer_202610_venue_id_wallet_address_market_fi_idx|0|0|0
+trader_fill_buffer_202611|trader_fill_buffer_202611_venue_id_wallet_address_filled_at_idx|0|0|0
+trader_fill_buffer_202611|trader_fill_buffer_202611_venue_id_wallet_address_market_ex_key|0|0|0
+trader_fill_buffer_202611|trader_fill_buffer_202611_venue_id_wallet_address_market_fi_idx|0|0|0
+trader_fill_buffer_202612|trader_fill_buffer_202612_venue_id_wallet_address_filled_at_idx|0|0|0
+trader_fill_buffer_202612|trader_fill_buffer_202612_venue_id_wallet_address_market_ex_key|0|0|0
+trader_fill_buffer_202612|trader_fill_buffer_202612_venue_id_wallet_address_market_fi_idx|0|0|0
+trader_fill_buffer_202701|trader_fill_buffer_202701_venue_id_wallet_address_filled_at_idx|0|0|0
+trader_fill_buffer_202701|trader_fill_buffer_202701_venue_id_wallet_address_market_ex_key|0|0|0
+trader_fill_buffer_202701|trader_fill_buffer_202701_venue_id_wallet_address_market_fi_idx|0|0|0
+trader_fill_buffer_202702|trader_fill_buffer_202702_venue_id_wallet_address_filled_at_idx|0|0|0
+trader_fill_buffer_202702|trader_fill_buffer_202702_venue_id_wallet_address_market_ex_key|0|0|0
+trader_fill_buffer_202702|trader_fill_buffer_202702_venue_id_wallet_address_market_fi_idx|0|0|0
+trader_period_metrics|idx_period_metrics_cover|0|0|0
+trader_period_metrics|idx_trader_metrics_last_trade|0|0|0
+trader_period_metrics|idx_trader_metrics_pnl|0|0|0
+trader_period_metrics|idx_trader_metrics_roi|0|0|0
+trader_period_metrics|idx_trader_metrics_trade_count|0|0|0
+trader_period_metrics|idx_trader_metrics_volume|0|0|0
+trader_period_metrics|idx_trader_metrics_win_rate|0|0|0
+trader_registry|idx_trader_registry_display_trgm|0|0|0
+trader_registry|idx_trader_registry_last_seen|0|0|0
+trader_sync_state|idx_trader_sync_state_error_due|0|0|0
+trader_sync_state|idx_trader_sync_state_scan|0|0|0
+trader_trades_202611|trader_trades_202611_pkey|0|0|0
+trader_trades_202611|trader_trades_202611_venue_id_market_closed_at_idx|0|0|0
+trader_trades_202611|trader_trades_202611_venue_id_wallet_address_closed_at_idx|0|0|0
+trader_trades_202612|trader_trades_202612_venue_id_market_closed_at_idx|0|0|0
+trader_trades_202701|trader_trades_202701_pkey|0|0|0
+trader_trades_202701|trader_trades_202701_venue_id_market_closed_at_idx|0|0|0
+trader_trades_202701|trader_trades_202701_venue_id_wallet_address_closed_at_idx|0|0|0
+trader_trades_202702|trader_trades_202702_pkey|0|0|0
+trader_trades_202702|trader_trades_202702_venue_id_market_closed_at_idx|0|0|0
+trader_trades_202702|trader_trades_202702_venue_id_wallet_address_closed_at_idx|0|0|0
+trader_wallet_event_202512|trader_wallet_event_202512_dedup_key_occurred_at_key|0|0|0
+trader_wallet_event_202512|trader_wallet_event_202512_md5_occurred_at_idx|0|0|0
+trader_wallet_event_202512|trader_wallet_event_202512_pkey|0|0|0
+trader_wallet_event_202512|trader_wallet_event_202512_venue_id_wallet_address_coin_occ_idx|0|0|0
+trader_wallet_event_202512|trader_wallet_event_202512_venue_id_wallet_address_occurred_idx|0|0|0
+trader_wallet_event_202601|trader_wallet_event_202601_dedup_key_occurred_at_key|0|0|0
+trader_wallet_event_202601|trader_wallet_event_202601_md5_occurred_at_idx|0|0|0
+trader_wallet_event_202601|trader_wallet_event_202601_pkey|0|0|0
+trader_wallet_event_202601|trader_wallet_event_202601_venue_id_wallet_address_coin_occ_idx|0|0|0
+trader_wallet_event_202601|trader_wallet_event_202601_venue_id_wallet_address_occurred_idx|0|0|0
+trader_wallet_event_202602|trader_wallet_event_202602_dedup_key_occurred_at_key|0|0|0
+trader_wallet_event_202602|trader_wallet_event_202602_md5_occurred_at_idx|0|0|0
+trader_wallet_event_202602|trader_wallet_event_202602_pkey|0|0|0
+trader_wallet_event_202602|trader_wallet_event_202602_venue_id_wallet_address_coin_occ_idx|0|0|0
+trader_wallet_event_202602|trader_wallet_event_202602_venue_id_wallet_address_occurred_idx|0|0|0
+trader_wallet_event_202603|trader_wallet_event_202603_dedup_key_occurred_at_key|0|0|0
+trader_wallet_event_202603|trader_wallet_event_202603_md5_occurred_at_idx|0|0|0
+trader_wallet_event_202603|trader_wallet_event_202603_pkey|0|0|0
+trader_wallet_event_202603|trader_wallet_event_202603_venue_id_wallet_address_coin_occ_idx|0|0|0
+trader_wallet_event_202603|trader_wallet_event_202603_venue_id_wallet_address_occurred_idx|0|0|0
+trader_wallet_event_202604|trader_wallet_event_202604_dedup_key_occurred_at_key|0|0|0
+trader_wallet_event_202604|trader_wallet_event_202604_md5_occurred_at_idx|0|0|0
+trader_wallet_event_202604|trader_wallet_event_202604_pkey|0|0|0
+trader_wallet_event_202604|trader_wallet_event_202604_venue_id_wallet_address_coin_occ_idx|0|0|0
+trader_wallet_event_202604|trader_wallet_event_202604_venue_id_wallet_address_occurred_idx|0|0|0
+trader_wallet_event_202605|trader_wallet_event_202605_dedup_key_occurred_at_key|0|0|0
+trader_wallet_event_202605|trader_wallet_event_202605_md5_occurred_at_idx|0|0|0
+trader_wallet_event_202605|trader_wallet_event_202605_pkey|0|0|0
+trader_wallet_event_202605|trader_wallet_event_202605_venue_id_wallet_address_coin_occ_idx|0|0|0
+trader_wallet_event_202605|trader_wallet_event_202605_venue_id_wallet_address_occurred_idx|0|0|0
+trader_wallet_event_202606|trader_wallet_event_202606_dedup_key_occurred_at_key|0|0|0
+trader_wallet_event_202606|trader_wallet_event_202606_md5_occurred_at_idx|0|0|0
+trader_wallet_event_202606|trader_wallet_event_202606_pkey|0|0|0
+trader_wallet_event_202606|trader_wallet_event_202606_venue_id_wallet_address_coin_occ_idx|0|0|0
+trader_wallet_event_202606|trader_wallet_event_202606_venue_id_wallet_address_occurred_idx|0|0|0
+trader_wallet_event_202607|trader_wallet_event_202607_dedup_key_occurred_at_key|0|0|0
+trader_wallet_event_202607|trader_wallet_event_202607_md5_occurred_at_idx|0|0|0
+trader_wallet_event_202607|trader_wallet_event_202607_pkey|0|0|0
+trader_wallet_event_202607|trader_wallet_event_202607_venue_id_wallet_address_coin_occ_idx|0|0|0
+trader_wallet_event_202607|trader_wallet_event_202607_venue_id_wallet_address_occurred_idx|0|0|0
+trader_wallet_event_202609|trader_wallet_event_202609_dedup_key_occurred_at_key|0|0|0
+trader_wallet_event_202609|trader_wallet_event_202609_md5_occurred_at_idx|0|0|0
+trader_wallet_event_202609|trader_wallet_event_202609_pkey|0|0|0
+trader_wallet_event_202609|trader_wallet_event_202609_venue_id_wallet_address_coin_occ_idx|0|0|0
+trader_wallet_event_202609|trader_wallet_event_202609_venue_id_wallet_address_occurred_idx|0|0|0
+trader_wallet_event_202611|trader_wallet_event_202611_dedup_key_occurred_at_key|0|0|0
+trader_wallet_event_202611|trader_wallet_event_202611_md5_occurred_at_idx|0|0|0
+trader_wallet_event_202611|trader_wallet_event_202611_pkey|0|0|0
+trader_wallet_event_202611|trader_wallet_event_202611_venue_id_wallet_address_coin_occ_idx|0|0|0
+trader_wallet_event_202611|trader_wallet_event_202611_venue_id_wallet_address_occurred_idx|0|0|0
+trader_wallet_event_202612|trader_wallet_event_202612_dedup_key_occurred_at_key|0|0|0
+trader_wallet_event_202612|trader_wallet_event_202612_pkey|0|0|0
+trader_wallet_event_202612|trader_wallet_event_202612_venue_id_wallet_address_coin_occ_idx|0|0|0
+trader_wallet_event_202612|trader_wallet_event_202612_venue_id_wallet_address_occurred_idx|0|0|0
+trader_wallet_event_202701|trader_wallet_event_202701_dedup_key_occurred_at_key|0|0|0
+trader_wallet_event_202701|trader_wallet_event_202701_md5_occurred_at_idx|0|0|0
+trader_wallet_event_202701|trader_wallet_event_202701_pkey|0|0|0
+trader_wallet_event_202701|trader_wallet_event_202701_venue_id_wallet_address_coin_occ_idx|0|0|0
+trader_wallet_event_202701|trader_wallet_event_202701_venue_id_wallet_address_occurred_idx|0|0|0
+trader_wallet_event_202702|trader_wallet_event_202702_dedup_key_occurred_at_key|0|0|0
+trader_wallet_event_202702|trader_wallet_event_202702_md5_occurred_at_idx|0|0|0
+trader_wallet_event_202702|trader_wallet_event_202702_pkey|0|0|0
+trader_wallet_event_202702|trader_wallet_event_202702_venue_id_wallet_address_coin_occ_idx|0|0|0
+trader_wallet_event_202702|trader_wallet_event_202702_venue_id_wallet_address_occurred_idx|0|0|0
+trader_wallet_event_state|trader_wallet_event_state_pkey|0|0|0
+(192 rows)
+--- END OF SAMPLER ---

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/qwerty7415963/go_be_arbitrage/internal/hyperliquid"
 )
 
@@ -63,6 +64,9 @@ type SyncOptions struct {
 	IncrementalCanaryPercent int
 	// IncrementalOverlap is the fetch overlap window for incremental sync.
 	IncrementalOverlap time.Duration
+	// DrainTimeout bounds how long Start waits for in-flight passes after ctx
+	// cancellation before aborting them (DB-005; default 10s).
+	DrainTimeout time.Duration
 	// LIVE-CONTRACT v1.2 WS-E: positions-30s sync removed. Detail positions
 	// are LIVE (Â§1.1 REST, short TTL); the sync engine keeps daily/period for
 	// the scanner only. PositionInterval/PositionColdInterval/PositionJitter
@@ -88,6 +92,7 @@ func DefaultSyncOptions() SyncOptions {
 		PortfolioColdInterval:    72 * time.Hour,
 		IncrementalOverlap:       5 * time.Minute,
 		IncrementalCanaryPercent: 100,
+		DrainTimeout:             10 * time.Second,
 	}
 	if v := os.Getenv("ARBITRAGE_SYNC_FULL_LOOKBACK_HOT"); v != "" {
 		if d, err := time.ParseDuration(v); err == nil {
@@ -128,7 +133,7 @@ func DefaultSyncOptions() SyncOptions {
 	return o
 }
 
-func (o *SyncOptions) withDefaults() SyncOptions {
+func (o SyncOptions) withDefaults() SyncOptions {
 	d := DefaultSyncOptions()
 	if o.FullLookback > 0 {
 		d.FullLookback = o.FullLookback
@@ -187,6 +192,12 @@ func (o *SyncOptions) withDefaults() SyncOptions {
 	if d.IncrementalOverlap == 0 {
 		d.IncrementalOverlap = 5 * time.Minute
 	}
+	if o.DrainTimeout > 0 {
+		d.DrainTimeout = o.DrainTimeout
+	}
+	if d.DrainTimeout <= 0 {
+		d.DrainTimeout = 10 * time.Second
+	}
 	d.WalletEventsIncremental = o.WalletEventsIncremental
 	d.TradeReconstructIncremental = o.TradeReconstructIncremental
 	return d
@@ -207,8 +218,12 @@ func isDeadlockError(err error) bool {
 	if err == nil {
 		return false
 	}
-	s := err.Error()
-	return strings.Contains(s, "deadlock") || strings.Contains(s, "40P01")
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) && pgErr.Code == "40P01" {
+		return true
+	}
+	s := strings.ToLower(err.Error())
+	return strings.Contains(s, "40p01") || strings.Contains(s, "deadlock detected")
 }
 
 // retryDeadlock runs fn up to attempts times, retrying only deadlock errors
@@ -229,8 +244,10 @@ func retryDeadlock(ctx context.Context, attempts int, fn func() error) error {
 			return err
 		}
 		if attempt == attempts-1 {
+			syncWriteRetriesExhausted.Add(1)
 			break
 		}
+		syncWriteRetries.Add(1)
 		backoff := time.Duration(100*(1<<uint(attempt))) * time.Millisecond
 		select {
 		case <-time.After(backoff):
@@ -270,6 +287,11 @@ type SyncService struct {
 
 	completeMu       sync.Mutex
 	lastSyncComplete time.Time
+
+	// done is closed when Start returns (after draining on ctx cancel).
+	done chan struct{}
+	// syncAllFn overrides SyncAll in unit tests (nil in production).
+	syncAllFn func(ctx context.Context, now time.Time) (int, int)
 }
 
 const (
@@ -350,7 +372,16 @@ func NewSyncService(repo *Repository, fetch FillFetcher, venueID uuid.UUID, opts
 		portfolioHotGate:  resolved.PortfolioInterval,
 		portfolioColdGate: resolved.PortfolioColdInterval,
 		batch:             defaultSyncBatchSize,
-		cacheMaxWallets:   defaultCacheMaxWallets}
+		cacheMaxWallets:   defaultCacheMaxWallets,
+		done:              make(chan struct{})}
+}
+
+// Done is closed when Start returns after draining (DB-005).
+func (s *SyncService) Done() <-chan struct{} {
+	if s == nil {
+		return nil
+	}
+	return s.done
 }
 
 // WithPortfolio enables the equity-curve job (V1.1); nil disables it.
@@ -430,8 +461,12 @@ func (s *SyncService) SyncWallet(ctx context.Context, addr string, now time.Time
 	var fetchLatency time.Duration
 	defer func() { s.recordWallet(fetchLatency, err) }()
 
-	state, err := s.repo.EnsureSyncState(ctx, s.venueID, addr)
-	if err != nil {
+	var state *SyncState
+	if err := retryDeadlock(ctx, 3, func() error {
+		var e error
+		state, e = s.repo.EnsureSyncState(ctx, s.venueID, addr)
+		return e
+	}); err != nil {
 		return err
 	}
 
@@ -454,8 +489,10 @@ func (s *SyncService) SyncWallet(ctx context.Context, addr string, now time.Time
 		}
 	}
 	if full {
-		if err := s.repo.UpdateSyncProgress(ctx, s.venueID, addr,
-			nil, nil, "syncing", nil, 0); err != nil {
+		if err := retryDeadlock(ctx, 3, func() error {
+			return s.repo.UpdateSyncProgress(ctx, s.venueID, addr,
+				nil, nil, "syncing", nil, 0)
+		}); err != nil {
 			return err
 		}
 	}
@@ -469,8 +506,10 @@ func (s *SyncService) SyncWallet(ctx context.Context, addr string, now time.Time
 		bg, cancelBg := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancelBg()
 		msg := fetchErr.Error()
-		_ = s.repo.UpdateSyncProgress(bg, s.venueID, addr,
-			nil, nil, "error", &msg, 1)
+		_ = retryDeadlock(bg, 3, func() error {
+			return s.repo.UpdateSyncProgress(bg, s.venueID, addr,
+				nil, nil, "error", &msg, 1)
+		})
 		s.logf("sync %s: fetch failed: %v", addr, fetchErr)
 		// Flip period rows to error status, metrics vintage untouched.
 		_ = s.recalcAll(bg, addr, now, truncated, state.LastFillsSyncAt, true)
@@ -491,7 +530,9 @@ func (s *SyncService) SyncWallet(ctx context.Context, addr string, now time.Time
 	// If no new fills and no pending reprocess, skip recompute/projection.
 	if !(len(inserted) == 0 && !state.NeedsReprocess) {
 		// needs reprocess path
-		_ = s.repo.SetNeedsReprocess(ctx, s.venueID, addr, true)
+		_ = retryDeadlock(ctx, 3, func() error {
+			return s.repo.SetNeedsReprocess(ctx, s.venueID, addr, true)
+		})
 
 		late := hasLateOrOutOfOrder(state, fills)
 		incrementalEvents := s.opts.WalletEventsIncremental && canary && !late
@@ -593,8 +634,10 @@ func (s *SyncService) SyncWallet(ctx context.Context, addr string, now time.Time
 	}
 	clearMsg := ""
 	status := "ready"
-	if err := s.repo.FinalizeSyncProgress(ctx, s.venueID, addr,
-		&cursorTime, maxTID, status, &clearMsg, -state.RetryCount-10, now.UTC(), full); err != nil {
+	if err := retryDeadlock(ctx, 3, func() error {
+		return s.repo.FinalizeSyncProgress(ctx, s.venueID, addr,
+			&cursorTime, maxTID, status, &clearMsg, -state.RetryCount-10, now.UTC(), full)
+	}); err != nil {
 		return err
 	}
 	// PurgeBuffer is no longer called from the sync hot path (Phase 2 D4);
@@ -819,7 +862,9 @@ func (s *SyncService) recalcAll(ctx context.Context, addr string, now time.Time,
 		metrics = append(metrics, m)
 	}
 	if len(metrics) > 0 {
-		if err := s.repo.UpsertPeriodMetricsBatch(ctx, metrics); err != nil {
+		if err := retryDeadlock(ctx, 3, func() error {
+			return s.repo.UpsertPeriodMetricsBatch(ctx, metrics)
+		}); err != nil {
 			errs = append(errs, err)
 		}
 	}
@@ -973,7 +1018,9 @@ func (s *SyncService) dailyPositionSnapshot(ctx context.Context, addr string, no
 		v := upnlSum
 		upnl = &v
 	}
-	_ = s.repo.UpsertPositionSnapshotDaily(ctx, s.venueID, addr, now.UTC().Truncate(24*time.Hour), longN, shortN, accountValue, upnl, asOf)
+	_ = retryDeadlock(ctx, 3, func() error {
+		return s.repo.UpsertPositionSnapshotDaily(ctx, s.venueID, addr, now.UTC().Truncate(24*time.Hour), longN, shortN, accountValue, upnl, asOf)
+	})
 }
 
 func mathAbs(v float64) float64 {
@@ -1244,17 +1291,72 @@ func (s *SyncService) SyncAll(ctx context.Context, now time.Time) (done, failed 
 	return done, failed
 }
 
-// Start runs SyncAll immediately and on every interval until ctx ends.
+// Start runs SyncAll immediately and on every interval until ctx ends. On
+// cancellation it stops launching new passes and lets the in-flight pass
+// finish under a decoupled worker ctx bounded by opts.DrainTimeout (then
+// cancels it), logs drained/remaining and closes Done (DB-005).
 func (s *SyncService) Start(ctx context.Context, interval time.Duration) {
-	s.SyncAll(ctx, time.Now().UTC())
+	if s == nil {
+		return
+	}
+	if s.done != nil {
+		defer close(s.done)
+	}
+	runPass := s.syncAllFn
+	if runPass == nil {
+		runPass = s.SyncAll
+	}
+	workerCtx, workerCancel := context.WithCancel(context.Background())
+	defer workerCancel()
+
+	var passCh chan struct{}
+	launch := func() {
+		ch := make(chan struct{})
+		passCh = ch
+		go func() {
+			defer close(ch)
+			runPass(workerCtx, time.Now().UTC())
+		}()
+	}
+	launch()
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 	for {
 		select {
 		case <-ctx.Done():
+			drained := true
+			if passCh != nil {
+				timeout := s.opts.DrainTimeout
+				if timeout <= 0 {
+					timeout = 10 * time.Second
+				}
+				timer := time.NewTimer(timeout)
+				select {
+				case <-passCh:
+					timer.Stop()
+				case <-timer.C:
+					drained = false
+					workerCancel()
+					select {
+					case <-passCh:
+					case <-time.After(100 * time.Millisecond):
+					}
+				}
+			}
+			// remaining counts in-flight passes still unfinished after the drain
+			// bound: 0 when the pass drained cleanly, 1 when it was aborted.
+			remaining := 0
+			if !drained {
+				remaining = 1
+			}
+			s.logf("sync drain complete venue=%s drained=%t remaining=%d", s.venueID, drained, remaining)
 			return
+		case <-passCh:
+			passCh = nil
 		case <-ticker.C:
-			s.SyncAll(ctx, time.Now().UTC())
+			if passCh == nil && ctx.Err() == nil {
+				launch()
+			}
 		}
 	}
 }
@@ -1325,7 +1427,7 @@ func (s *SyncService) recomputeAffectedIncremental(ctx context.Context, addr str
 			}
 		}
 		if needRebuild {
-			fills, err := s.repo.LoadBufferFillsByMarket(ctx, s.venueID, addr, market)
+			fills, err := s.repo.LoadBufferFillsByMarket(ctx, s.venueID, addr, market, time.Time{}, time.Time{})
 			if err != nil {
 				return err
 			}
@@ -1453,7 +1555,7 @@ func (s *SyncService) persistCycleState(ctx context.Context, venueID uuid.UUID, 
 		st.CloseNotional = cs.Open.CloseNotional
 	}
 	if fills == nil {
-		fills, _ = s.repo.LoadBufferFillsByMarket(ctx, venueID, addr, market)
+		fills, _ = s.repo.LoadBufferFillsByMarket(ctx, venueID, addr, market, time.Time{}, time.Time{})
 	}
 	mt, tid := maxFillCursor(fills)
 	if !mt.IsZero() {

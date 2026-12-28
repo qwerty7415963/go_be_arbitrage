@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 // traderPartitionSpec maps the three time-series trader tables to their
@@ -51,7 +52,8 @@ func (s *RetentionService) EnsureTraderPartitions(ctx context.Context, now time.
 		}
 		if spec.table == "trader_fill_buffer" && s.isWeeklyPartitionedTable(ctx, spec.table) {
 			start := weekStartUTC(now)
-			for _, ws := range []time.Time{start, start.AddDate(0, 0, 7)} {
+			for i := 0; i < 5; i++ {
+				ws := start.AddDate(0, 0, 7*i)
 				if err := s.createWeeklyPartition(ctx, spec, ws); err != nil {
 					errs = append(errs, fmt.Errorf("%s %s: %w", spec.table, weekKey(ws), err))
 				}
@@ -59,7 +61,8 @@ func (s *RetentionService) EnsureTraderPartitions(ctx context.Context, now time.
 			continue
 		}
 		first := time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, time.UTC)
-		for _, month := range []time.Time{first, first.AddDate(0, 1, 0)} {
+		for i := 0; i < 3; i++ {
+			month := first.AddDate(0, i, 0)
 			if err := s.createTraderPartition(ctx, spec, month); err != nil {
 				errs = append(errs, fmt.Errorf("%s %s: %w", spec.table, month.Format("2006-01"), err))
 			}
@@ -73,7 +76,7 @@ func (s *RetentionService) EnsureTraderPartitions(ctx context.Context, now time.
 // granularity; a partition straddling the cutoff is left for the existing
 // row-level cleanup (D7 boundary fallback). Returns the number of partitions
 // dropped.
-func (s *RetentionService) DropTraderPartitionsOlderThan(ctx context.Context, table, timeCol string, cutoff time.Time) (int64, error) {
+func (s *RetentionService) DropTraderPartitionsOlderThan(ctx context.Context, table, timeCol string, cutoff time.Time) (int, error) {
 	spec, ok := lookupTraderPartitionSpec(table, timeCol)
 	if !ok {
 		return 0, fmt.Errorf("drop partitions: unsupported table/column %q/%q", table, timeCol)
@@ -110,7 +113,7 @@ func (s *RetentionService) DropTraderPartitionsOlderThan(ctx context.Context, ta
 	}
 
 	cutoff = cutoff.UTC()
-	var dropped int64
+	var dropped int
 	var errs []error
 	parent := pgx.Identifier{spec.table}.Sanitize()
 	for _, name := range names {
@@ -196,6 +199,19 @@ func (s *RetentionService) createTraderPartition(ctx context.Context, spec trade
 		quotePartitionBound(month),
 		quotePartitionBound(next))
 	_, err := s.db.Exec(ctx, query)
+	if err == nil {
+		return nil
+	}
+	var pgErr *pgconn.PgError
+	if !errors.As(err, &pgErr) || pgErr.Code != "42P07" {
+		return err
+	}
+	// Concurrent CREATE: tolerate if the partition is now attached.
+	var attached bool
+	if qerr := s.db.QueryRow(ctx,
+		`SELECT EXISTS (SELECT 1 FROM pg_inherits i JOIN pg_class p ON p.oid = i.inhparent JOIN pg_class c ON c.oid = i.inhrelid WHERE p.oid = to_regclass($1) AND c.relname = $2)`, spec.table, name).Scan(&attached); qerr == nil && attached {
+		return nil
+	}
 	return err
 }
 
@@ -210,6 +226,18 @@ func (s *RetentionService) createWeeklyPartition(ctx context.Context, spec trade
 		quotePartitionBound(weekStart),
 		quotePartitionBound(next))
 	_, err := s.db.Exec(ctx, query)
+	if err == nil {
+		return nil
+	}
+	var pgErr *pgconn.PgError
+	if !errors.As(err, &pgErr) || pgErr.Code != "42P07" {
+		return err
+	}
+	var attached bool
+	if qerr := s.db.QueryRow(ctx,
+		`SELECT EXISTS (SELECT 1 FROM pg_inherits i JOIN pg_class p ON p.oid = i.inhparent JOIN pg_class c ON c.oid = i.inhrelid WHERE p.oid = to_regclass($1) AND c.relname = $2)`, spec.table, name).Scan(&attached); qerr == nil && attached {
+		return nil
+	}
 	return err
 }
 

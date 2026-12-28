@@ -14,7 +14,7 @@ import (
 func TestRepo_PartitionedWritePaths(t *testing.T) {
 	ctx := context.Background()
 	pool := testPool(t)
-	defer pool.Close()
+	t.Cleanup(pool.Close)
 	repo := NewRepository(pool)
 	venueID := testVenue(t, pool)
 	addr := testAddr()
@@ -49,14 +49,14 @@ func TestRepo_PartitionedWritePaths(t *testing.T) {
 		t.Fatalf("loaded fills = %d, want 1", len(loaded))
 	}
 
-	// A historical backfill can target a month retention already pruned: the
-	// write path must recreate that monthly partition.
+	// A historical backfill can target a week retention already pruned: the
+	// write path must recreate that weekly partition (ISO week 2020w03).
 	historic := time.Date(2020, 1, 15, 12, 0, 0, 0, time.UTC)
-	if _, err := pool.Exec(ctx, `DROP TABLE IF EXISTS trader_fill_buffer_202001`); err != nil {
+	if _, err := pool.Exec(ctx, `DROP TABLE IF EXISTS trader_fill_buffer_2020w03`); err != nil {
 		t.Fatalf("pre-drop historic partition: %v", err)
 	}
 	t.Cleanup(func() {
-		_, _ = pool.Exec(context.Background(), `DROP TABLE IF EXISTS trader_fill_buffer_202001`)
+		_, _ = pool.Exec(context.Background(), `DROP TABLE IF EXISTS trader_fill_buffer_2020w03`)
 	})
 	historicFill := Fill{Market: "PART-W", Tid: historic.UnixNano(), FilledAt: historic, Buy: true, Quantity: 1, Price: 1}
 	if inserted, err := repo.UpsertBufferFills(ctx, venueID, addr, []Fill{historicFill}); err != nil {

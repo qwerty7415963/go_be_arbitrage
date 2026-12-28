@@ -94,8 +94,8 @@
 - **Current problem:** migration 000073 is a no-op because it uses the wrong constraint/index name; the 125 MB legacy unique index `dedup_key_occurred_at_key` remains with 0 scans, duplicating the md5 index.
 - **Evidence:** audit §5.6, §6.2; migration 000073 lines 7–10; `fills.go:547`.
 - **Root cause:** name mismatch between migration (`trader_wallet_event_dedup_key_occurred_at_key`) and production (`dedup_key_occurred_at_key`); deployed BE conflict target is already the hash expression.
-- **Proposed solution:** correct the migration to drop the actual production name, using `DROP INDEX CONCURRENTLY IF EXISTS dedup_key_occurred_at_key;` in a non-transactional migration (or a low-traffic window), only after DB-020 validation and BE deploy with the hash conflict target. Keep `md5_occurred_at_idx` unique. Provide a down migration recreating the old unique index concurrently.
-- **Affected files/objects:** `migrations/000073_*` (corrected), `trader_wallet_event` partitions.
+- **Proposed solution:** migration 000076 drops the legacy dedup constraint transactionally via a PL/pgSQL `DO $$` block: matches the unique constraint/index by column set (`dedup_key`, `occurred_at`) through `pg_constraint`/`pg_index`, with `lock_timeout='2s'`/`statement_timeout='30s'` and retry on lock contention. Down migration recreates it as `dedup_key_occurred_at_key`. Name drift note: production name `dedup_key_occurred_at_key` differs from repo's earlier `trader_wallet_event_dedup_key_occurred_at_key`. DB-014 detached cleanup is independent.
+- **Affected files/objects:** `migrations/000076_*`, `trader_wallet_event` partitions.
 - **Expected impact:** reclaim ~125 MB per current partition; lower write/index maintenance cost.
 - **Complexity:** Low–Medium.
 - **Risks/trade-offs:** dropping a unique index removes a constraint; must never run a binary whose conflict target lacks its unique index. Rollback must recreate the old index first.

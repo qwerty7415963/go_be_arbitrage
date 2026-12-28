@@ -42,6 +42,10 @@ type Config struct {
 	// admin-controlled at runtime via app_settings (copy_trade_enabled).
 	CopySignalTTL time.Duration `yaml:"copy_signal_ttl"`
 
+	// Copy trade mark store refresh/persist intervals.
+	MarkRefreshInterval time.Duration `yaml:"mark_refresh_interval"`
+	MarkPersistInterval time.Duration `yaml:"mark_persist_interval"`
+
 	Cookie  CookieConfig  `yaml:"cookie"`
 	Captcha CaptchaConfig `yaml:"captcha"`
 
@@ -71,6 +75,11 @@ type Config struct {
 	RetentionTraderTrades            time.Duration `yaml:"arbitrage_retention_trader_trades"`
 	RetentionWalletEvent             time.Duration `yaml:"arbitrage_retention_wallet_event"`
 	SyncPurgeRetention               time.Duration `yaml:"arbitrage_sync_purge_retention"`
+	SyncDrainTimeout                 time.Duration `yaml:"arbitrage_sync_drain_timeout"`
+
+	// DB-015 metrics snapshot worker.
+	MetricsInterval time.Duration `yaml:"metrics_interval"`
+	MetricsEnabled  bool          `yaml:"metrics_enabled"`
 }
 
 type ServerConfig struct {
@@ -83,18 +92,18 @@ type ServerConfig struct {
 }
 
 type DatabaseConfig struct {
-	Host            string        `yaml:"host"`
-	Port            int           `yaml:"port"`
-	User            string        `yaml:"user"`
-	Password        string        `yaml:"password"`
-	Name            string        `yaml:"name"`
-	SSLMode         string        `yaml:"sslmode"`
-	MaxOpenConns    int           `yaml:"max_open_conns"`
-	MaxIdleConns    int           `yaml:"max_idle_conns"`
-	ConnMaxLifetime time.Duration `yaml:"conn_max_lifetime"`
-	ConnMaxIdleTime time.Duration `yaml:"conn_max_idle_time"`
+	Host             string        `yaml:"host"`
+	Port             int           `yaml:"port"`
+	User             string        `yaml:"user"`
+	Password         string        `yaml:"password"`
+	Name             string        `yaml:"name"`
+	SSLMode          string        `yaml:"sslmode"`
+	MaxOpenConns     int           `yaml:"max_open_conns"`
+	MaxIdleConns     int           `yaml:"max_idle_conns"`
+	ConnMaxLifetime  time.Duration `yaml:"conn_max_lifetime"`
+	ConnMaxIdleTime  time.Duration `yaml:"conn_max_idle_time"`
 	StatementTimeout time.Duration `yaml:"statement_timeout"`
-	LockTimeout     time.Duration `yaml:"lock_timeout"`
+	LockTimeout      time.Duration `yaml:"lock_timeout"`
 }
 
 type AuthConfig struct {
@@ -173,18 +182,18 @@ func Load() (*Config, error) {
 			TrustedProxies: getEnvStringSlice("ARBITRAGE_TRUSTED_PROXIES", nil),
 		},
 		Database: DatabaseConfig{
-			Host:            getEnv("ARBITRAGE_DB_HOST", "localhost"),
-			Port:            getEnvInt("ARBITRAGE_DB_PORT", 5432),
-			User:            getEnv("ARBITRAGE_DB_USER", "arbitrage"),
-			Password:        getEnv("ARBITRAGE_DB_PASSWORD", ""),
-			Name:            getEnv("ARBITRAGE_DB_NAME", "arbitrage"),
-			SSLMode:         getEnv("ARBITRAGE_DB_SSLMODE", "disable"),
-			MaxOpenConns:    getEnvInt("ARBITRAGE_DB_MAX_OPEN_CONNS", 20),
-			MaxIdleConns:    getEnvInt("ARBITRAGE_DB_MAX_IDLE_CONNS", 5),
-			ConnMaxLifetime: getEnvDuration("ARBITRAGE_DB_CONN_MAX_LIFETIME", 5*time.Minute),
-			ConnMaxIdleTime: getEnvDurationNonNegative("ARBITRAGE_DB_CONN_MAX_IDLE_TIME", 5*time.Minute),
+			Host:             getEnv("ARBITRAGE_DB_HOST", "localhost"),
+			Port:             getEnvInt("ARBITRAGE_DB_PORT", 5432),
+			User:             getEnv("ARBITRAGE_DB_USER", "arbitrage"),
+			Password:         getEnv("ARBITRAGE_DB_PASSWORD", ""),
+			Name:             getEnv("ARBITRAGE_DB_NAME", "arbitrage"),
+			SSLMode:          getEnv("ARBITRAGE_DB_SSLMODE", "disable"),
+			MaxOpenConns:     getEnvInt("ARBITRAGE_DB_MAX_OPEN_CONNS", 20),
+			MaxIdleConns:     getEnvInt("ARBITRAGE_DB_MAX_IDLE_CONNS", 5),
+			ConnMaxLifetime:  getEnvDuration("ARBITRAGE_DB_CONN_MAX_LIFETIME", 5*time.Minute),
+			ConnMaxIdleTime:  getEnvDurationNonNegative("ARBITRAGE_DB_CONN_MAX_IDLE_TIME", 5*time.Minute),
 			StatementTimeout: getEnvDurationNonNegative("ARBITRAGE_DB_STATEMENT_TIMEOUT", 30*time.Second),
-			LockTimeout:     getEnvDurationNonNegative("ARBITRAGE_DB_LOCK_TIMEOUT", 10*time.Second),
+			LockTimeout:      getEnvDurationNonNegative("ARBITRAGE_DB_LOCK_TIMEOUT", 10*time.Second),
 		},
 		Auth: AuthConfig{
 			JWTSecret:         getEnv("ARBITRAGE_JWT_SECRET", ""),
@@ -254,6 +263,8 @@ func Load() (*Config, error) {
 		},
 		BucketProjectorEnabled:   getEnvBool("ARBITRAGE_BUCKET_PROJECTOR_ENABLED", true),
 		CopySignalTTL:            getEnvDurationInRange("COPY_SIGNAL_TTL", 60*time.Second, 5*time.Second, 3600*time.Second),
+		MarkRefreshInterval:      getEnvDurationPositive("ARBITRAGE_MARK_REFRESH_INTERVAL", 5*time.Second),
+		MarkPersistInterval:      getEnvDurationPositive("ARBITRAGE_MARK_PERSIST_INTERVAL", 30*time.Second),
 		HLBudgetEnforce:          getEnvBool("HL_BUDGET_ENFORCE", true),
 		HLBudgetWeightPerMin:     getEnvIntInRange("HL_BUDGET_WEIGHT_PER_MIN", 900, 60, 1200),
 		HLBudgetRedisURL:         getEnv("HL_BUDGET_REDIS_URL", ""),
@@ -272,6 +283,9 @@ func Load() (*Config, error) {
 		RetentionTraderTrades:     getEnvDuration("ARBITRAGE_RETENTION_TRADER_TRADES", 30*24*time.Hour),
 		RetentionWalletEvent:      getEnvDuration("ARBITRAGE_RETENTION_WALLET_EVENT", 30*24*time.Hour),
 		SyncPurgeRetention:        getEnvDuration("ARBITRAGE_SYNC_PURGE_RETENTION", 14*24*time.Hour),
+		SyncDrainTimeout:          getEnvDurationPositive("ARBITRAGE_SYNC_DRAIN_TIMEOUT", 10*time.Second),
+		MetricsInterval:           getEnvDurationInRange("ARBITRAGE_METRICS_INTERVAL", 60*time.Second, 10*time.Second, time.Hour),
+		MetricsEnabled:            getEnvBool("ARBITRAGE_METRICS_ENABLED", true),
 		Log: LogConfig{
 			Level:  getEnv("ARBITRAGE_LOG_LEVEL", "info"),
 			Format: getEnv("ARBITRAGE_LOG_FORMAT", "json"),
@@ -608,6 +622,15 @@ func getEnvInt(key string, defaultVal int) int {
 func getEnvDuration(key string, defaultVal time.Duration) time.Duration {
 	if val := os.Getenv(key); val != "" {
 		if dur, err := time.ParseDuration(val); err == nil {
+			return dur
+		}
+	}
+	return defaultVal
+}
+
+func getEnvDurationPositive(key string, defaultVal time.Duration) time.Duration {
+	if val := os.Getenv(key); val != "" {
+		if dur, err := time.ParseDuration(strings.TrimSpace(val)); err == nil && dur > 0 {
 			return dur
 		}
 	}

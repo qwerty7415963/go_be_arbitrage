@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -105,13 +106,16 @@ var (
 	WalletEventsFromFills = ClassifyWalletEvents
 )
 
-func loadWalletBufferFills(ctx context.Context, repo *Repository, venueID uuid.UUID, addr string) ([]Fill, error) {
-	rows, err := repo.pool.Query(ctx, `
-		SELECT market, exchange_tid, filled_at, side, quantity, price, closed_pnl, fee
+func loadWalletBufferFills(ctx context.Context, repo *Repository, venueID uuid.UUID, addr string, from, to time.Time) ([]Fill, error) {
+	var b strings.Builder
+	b.WriteString(`venue_id = $1 AND wallet_address = $2`)
+	args := []any{venueID, addr}
+	appendTimeBounds(&b, &args, "filled_at", from, to)
+	q := `SELECT market, exchange_tid, filled_at, side, quantity, price, closed_pnl, fee
 		FROM trader_fill_buffer
-		WHERE venue_id = $1 AND wallet_address = $2
-		ORDER BY market ASC, filled_at ASC, exchange_tid ASC`,
-		venueID, addr)
+		WHERE ` + b.String() + `
+		ORDER BY market ASC, filled_at ASC, exchange_tid ASC`
+	rows, err := repo.pool.Query(ctx, q, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -132,7 +136,7 @@ func loadWalletBufferFills(ctx context.Context, repo *Repository, venueID uuid.U
 
 // ProjectWalletEvents rebuilds wallet events for a wallet from its buffered fills.
 func ProjectWalletEvents(ctx context.Context, repo *Repository, venueID uuid.UUID, addr string) error {
-	fills, err := loadWalletBufferFills(ctx, repo, venueID, addr)
+	fills, err := loadWalletBufferFills(ctx, repo, venueID, addr, time.Time{}, time.Time{})
 	if err != nil {
 		return err
 	}
@@ -201,7 +205,7 @@ func projectWalletEventsMarketIncremental(ctx context.Context, repo *Repository,
 	}
 
 	if needRebuild {
-		buffered, err := repo.loadBufferFillsByMarketQ(ctx, tx, venueID, addr, market)
+		buffered, err := repo.loadBufferFillsByMarketQ(ctx, tx, venueID, addr, market, time.Time{}, time.Time{})
 		if err != nil {
 			return err
 		}
@@ -327,18 +331,24 @@ func (r *Repository) updateWalletEventStateQ(ctx context.Context, q sqlQueryer, 
 			net_position = EXCLUDED.net_position,
 			last_filled_at = EXCLUDED.last_filled_at,
 			last_filled_tid = EXCLUDED.last_filled_tid,
-			updated_at = NOW()`,
+			updated_at = NOW()
+		WHERE trader_wallet_event_state.net_position IS DISTINCT FROM EXCLUDED.net_position
+		   OR trader_wallet_event_state.last_filled_at IS DISTINCT FROM EXCLUDED.last_filled_at
+		   OR trader_wallet_event_state.last_filled_tid IS DISTINCT FROM EXCLUDED.last_filled_tid`,
 		st.VenueID, st.WalletAddress, st.Coin, st.NetPosition, st.LastFilledAt, st.LastFilledTID)
 	return err
 }
 
-func (r *Repository) loadBufferFillsByMarketQ(ctx context.Context, q sqlQueryer, venueID uuid.UUID, addr, market string) ([]Fill, error) {
-	rows, err := q.Query(ctx, `
-		SELECT market, exchange_tid, filled_at, side, quantity, price, closed_pnl, fee
+func (r *Repository) loadBufferFillsByMarketQ(ctx context.Context, q sqlQueryer, venueID uuid.UUID, addr, market string, from, to time.Time) ([]Fill, error) {
+	var b strings.Builder
+	b.WriteString(`venue_id = $1 AND wallet_address = $2 AND market = $3`)
+	args := []any{venueID, addr, market}
+	appendTimeBounds(&b, &args, "filled_at", from, to)
+	qq := `SELECT market, exchange_tid, filled_at, side, quantity, price, closed_pnl, fee
 		FROM trader_fill_buffer
-		WHERE venue_id = $1 AND wallet_address = $2 AND market = $3
-		ORDER BY filled_at ASC, exchange_tid ASC`,
-		venueID, addr, market)
+		WHERE ` + b.String() + `
+		ORDER BY filled_at ASC, exchange_tid ASC`
+	rows, err := q.Query(ctx, qq, args...)
 	if err != nil {
 		return nil, err
 	}

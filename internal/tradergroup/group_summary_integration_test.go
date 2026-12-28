@@ -82,8 +82,8 @@ func TestMigrate_000071_PerfPhase3UpDownUp(t *testing.T) {
 	if !exists("idx_equity_wallet_date") {
 		t.Fatal("existing idx_equity_wallet_date must be kept")
 	}
-	if _, err := database.RunMigrate(url, []string{"down", "1"}); err != nil {
-		t.Fatalf("migrate down 1: %v", err)
+	if _, err := database.RunMigrate(url, []string{"goto", "70"}); err != nil {
+		t.Fatalf("migrate goto 70: %v", err)
 	}
 	for _, name := range []string{"trader_group_summaries", "trader_group_summary_versions", "idx_group_summaries_computed_at", "idx_equity_wallet_date_perp"} {
 		if exists(name) {

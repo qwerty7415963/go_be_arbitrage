@@ -64,7 +64,7 @@ func TestWalletEventProjector_DedupIntegration(t *testing.T) {
 		pool.Close()
 		t.Skipf("db unavailable: %v", err)
 	}
-	defer pool.Close()
+	t.Cleanup(pool.Close)
 
 	repo := NewRepository(pool)
 	venueID := walletTestVenue(t, pool)

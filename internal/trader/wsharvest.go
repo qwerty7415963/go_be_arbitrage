@@ -72,6 +72,10 @@ type WSHarvestService struct {
 	merged  atomic.Int64
 	skipped atomic.Int64
 	flushes atomic.Int64
+	done    chan struct{}
+
+	// persistFn overrides the DB write in unit tests (nil in production).
+	persistFn func(ctx context.Context, venueID uuid.UUID, addrs []string, times []time.Time) error
 }
 
 func NewWSHarvestService(repo *Repository, venueID uuid.UUID, batchSize int, interval time.Duration) *WSHarvestService {
@@ -88,7 +92,16 @@ func NewWSHarvestService(repo *Repository, venueID uuid.UUID, batchSize int, int
 		pending:  map[string]time.Time{},
 		queue:    make(chan []WSTradeEvent, 4096),
 		logf:     log.Printf,
+		done:     make(chan struct{}),
 	}
+}
+
+// Done is closed when Start returns after draining (DB-005).
+func (s *WSHarvestService) Done() <-chan struct{} {
+	if s == nil {
+		return nil
+	}
+	return s.done
 }
 
 // WSHarvestStats is a point-in-time snapshot (BE-036 backpressure visible).
@@ -98,14 +111,30 @@ type WSHarvestStats struct {
 	Merged  int64
 	Skipped int64
 	Flushes int64
+	// OldestPendingAge is the age of the oldest pending event (0 when empty).
+	OldestPendingAge time.Duration
 }
 
 func (s *WSHarvestService) Stats() WSHarvestStats {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	var oldest time.Time
+	for _, t := range s.pending {
+		if oldest.IsZero() || t.Before(oldest) {
+			oldest = t
+		}
+	}
+	var age time.Duration
+	if !oldest.IsZero() {
+		age = time.Now().UTC().Sub(oldest)
+		if age < 0 {
+			age = 0
+		}
+	}
 	return WSHarvestStats{
 		Pending: len(s.pending), Dropped: s.dropped.Load(),
 		Merged: s.merged.Load(), Skipped: s.skipped.Load(), Flushes: s.flushes.Load(),
+		OldestPendingAge: age,
 	}
 }
 
@@ -121,13 +150,26 @@ func (s *WSHarvestService) Submit(events []WSTradeEvent) {
 }
 
 // Start drains the queue, flushing on batch-size or interval until ctx ends.
+// On cancellation it merges any queued events into pending and flushes once
+// with a detached, bounded ctx, then closes Done (DB-005).
 func (s *WSHarvestService) Start(ctx context.Context) {
+	if s == nil {
+		return
+	}
+	if s.done != nil {
+		defer close(s.done)
+	}
 	ticker := time.NewTicker(s.interval)
 	defer ticker.Stop()
-	defer s.flush(context.Background())
 	for {
 		select {
 		case <-ctx.Done():
+			s.drainQueue()
+			fctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			if err := s.flush(fctx); err != nil {
+				s.logf("ws harvest: drain flush: %v", err)
+			}
+			cancel()
 			return
 		case batch := <-s.queue:
 			s.mu.Lock()
@@ -145,6 +187,22 @@ func (s *WSHarvestService) Start(ctx context.Context) {
 			if err := s.flush(ctx); err != nil {
 				s.logf("ws harvest: %v", err)
 			}
+		}
+	}
+}
+
+// drainQueue folds all already-queued batches into pending without blocking.
+func (s *WSHarvestService) drainQueue() {
+	for {
+		select {
+		case batch := <-s.queue:
+			s.mu.Lock()
+			m, sk := mergeBatch(s.pending, batch)
+			s.merged.Add(int64(m))
+			s.skipped.Add(int64(sk))
+			s.mu.Unlock()
+		default:
+			return
 		}
 	}
 }
@@ -198,7 +256,11 @@ func (s *WSHarvestService) flush(ctx context.Context) error {
 				return ctx.Err()
 			}
 		}
-		_, err = s.repo.UpsertRegistryWS(ctx, s.venueID, addrs, times)
+		if s.persistFn != nil {
+			err = s.persistFn(ctx, s.venueID, addrs, times)
+		} else {
+			_, err = s.repo.UpsertRegistryWS(ctx, s.venueID, addrs, times)
+		}
 		if err == nil {
 			s.flushes.Add(1)
 			return nil

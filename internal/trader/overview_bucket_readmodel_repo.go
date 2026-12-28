@@ -314,7 +314,9 @@ func (r *Repository) UpsertBucketDetail(ctx context.Context, venueID uuid.UUID, 
 		VALUES ($1,$2,$3,$4,$5,$6,$7)
 		ON CONFLICT (venue_id, kind, bucket_id, period, range_code) DO UPDATE SET
 			payload = EXCLUDED.payload,
-			refreshed_at = EXCLUDED.refreshed_at`,
+			refreshed_at = EXCLUDED.refreshed_at
+		WHERE trader_bucket_detail.payload IS DISTINCT FROM EXCLUDED.payload
+		   OR trader_bucket_detail.refreshed_at IS DISTINCT FROM EXCLUDED.refreshed_at`,
 		venueID, kind, bucketID, period, rangeCode, b, refreshedAt)
 	return err
 }
@@ -327,7 +329,9 @@ func (r *Repository) UpsertBucketCounts(ctx context.Context, venueID uuid.UUID, 
 		ON CONFLICT (venue_id, kind, bucket_id, period) DO UPDATE SET
 			wallet_count = EXCLUDED.wallet_count,
 			markets_count = EXCLUDED.markets_count,
-			refreshed_at = NOW()`,
+			refreshed_at = NOW()
+		WHERE trader_bucket_counts.wallet_count IS DISTINCT FROM EXCLUDED.wallet_count
+		   OR trader_bucket_counts.markets_count IS DISTINCT FROM EXCLUDED.markets_count`,
 		venueID, kind, bucketID, period, walletCount, marketsCount)
 	return err
 }

@@ -635,7 +635,11 @@ func (r *Repository) ReplacePositions(ctx context.Context, venueID uuid.UUID, ad
 			account_value = EXCLUDED.account_value,
 			total_ntl_pos = EXCLUDED.total_ntl_pos,
 			total_margin_used = EXCLUDED.total_margin_used,
-			as_of = EXCLUDED.as_of, updated_at = NOW()`,
+			as_of = EXCLUDED.as_of, updated_at = NOW()
+		WHERE trader_position_summary.account_value IS DISTINCT FROM EXCLUDED.account_value
+		   OR trader_position_summary.total_ntl_pos IS DISTINCT FROM EXCLUDED.total_ntl_pos
+		   OR trader_position_summary.total_margin_used IS DISTINCT FROM EXCLUDED.total_margin_used
+		   OR trader_position_summary.as_of IS DISTINCT FROM EXCLUDED.as_of`,
 		venueID, addr, snap.AccountValue, snap.TotalNtlPos,
 		snap.TotalMarginUsed, asOf); err != nil {
 		return err
@@ -791,9 +795,11 @@ func (r *Repository) GetPositionSummary(ctx context.Context, venueID uuid.UUID, 
 }
 
 // ReplaceTradesForDay replaces all durable closed trades whose close time
-// falls on day (UTC) in ONE transaction: DELETE the day window, then INSERT
-// the recomputed list. Empty lists still delete (a recompute that closed the
-// cycle must clear stale rows). Crash-safe recompute (DETAIL-PLAN A4).
+// falls on day (UTC) in ONE transaction: UPSERT the recomputed list (skipping
+// rows whose data columns are unchanged), then DELETE day-window rows whose
+// key (market, opened_at, closed_at) is no longer present. Empty lists still
+// delete the whole day window (a recompute that closed the cycle must clear
+// stale rows). Crash-safe recompute (DETAIL-PLAN A4).
 // Entry/exit/size (migration 000032) are written when present; pre-000032
 // rows keep NULL after the backfill window ages out.
 func (r *Repository) ReplaceTradesForDay(ctx context.Context, venueID uuid.UUID, addr string, day time.Time, trades []CompletedTrade) error {
@@ -807,13 +813,6 @@ func (r *Repository) ReplaceTradesForDay(ctx context.Context, venueID uuid.UUID,
 		return err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	if _, err := tx.Exec(ctx, `
-		DELETE FROM trader_trades
-		WHERE venue_id = $1 AND wallet_address = $2
-		  AND closed_at >= $3 AND closed_at < $4`,
-		venueID, addr, day, next); err != nil {
-		return err
-	}
 	type tradeKey struct {
 		market string
 		open   time.Time
@@ -831,61 +830,106 @@ func (r *Repository) ReplaceTradesForDay(ctx context.Context, venueID uuid.UUID,
 			uniqueTrades = append(uniqueTrades, t)
 		}
 	}
-	for start := 0; start < len(uniqueTrades); start += batchChunkSize {
-		end := start + batchChunkSize
-		if end > len(uniqueTrades) {
-			end = len(uniqueTrades)
+	if len(uniqueTrades) == 0 {
+		if _, err := tx.Exec(ctx, `
+			DELETE FROM trader_trades
+			WHERE venue_id = $1 AND wallet_address = $2
+			  AND closed_at >= $3 AND closed_at < $4`,
+			venueID, addr, day, next); err != nil {
+			return err
 		}
-		chunk := uniqueTrades[start:end]
-		n := len(chunk)
-		markets := make([]string, n)
-		sides := make([]string, n)
-		opens := make([]time.Time, n)
-		closes := make([]time.Time, n)
-		volumes := make([]float64, n)
-		pnls := make([]float64, n)
-		fees := make([]float64, n)
-		fills := make([]int32, n)
-		entries := make([]*float64, n)
-		exits := make([]*float64, n)
-		sizes := make([]*float64, n)
-		for i, t := range chunk {
-			side := "SHORT"
-			if t.Long {
-				side = "LONG"
+	} else {
+		for start := 0; start < len(uniqueTrades); start += batchChunkSize {
+			end := start + batchChunkSize
+			if end > len(uniqueTrades) {
+				end = len(uniqueTrades)
 			}
-			markets[i] = t.Market
-			sides[i] = side
-			opens[i] = t.OpenTime.UTC().Truncate(time.Microsecond)
-			closes[i] = t.CloseTime.UTC().Truncate(time.Microsecond)
-			volumes[i] = t.Volume
-			pnls[i] = t.PnL
-			fees[i] = t.Fees
-			fills[i] = int32(t.Fills)
-			entries[i] = t.EntryPrice
-			exits[i] = t.ExitPrice
-			sizes[i] = t.Size
+			chunk := uniqueTrades[start:end]
+			n := len(chunk)
+			markets := make([]string, n)
+			sides := make([]string, n)
+			opens := make([]time.Time, n)
+			closes := make([]time.Time, n)
+			volumes := make([]float64, n)
+			pnls := make([]float64, n)
+			fees := make([]float64, n)
+			fills := make([]int32, n)
+			entries := make([]*float64, n)
+			exits := make([]*float64, n)
+			sizes := make([]*float64, n)
+			for i, t := range chunk {
+				side := "SHORT"
+				if t.Long {
+					side = "LONG"
+				}
+				markets[i] = t.Market
+				sides[i] = side
+				opens[i] = t.OpenTime.UTC().Truncate(time.Microsecond)
+				closes[i] = t.CloseTime.UTC().Truncate(time.Microsecond)
+				volumes[i] = t.Volume
+				pnls[i] = t.PnL
+				fees[i] = t.Fees
+				fills[i] = int32(t.Fills)
+				entries[i] = t.EntryPrice
+				exits[i] = t.ExitPrice
+				sizes[i] = t.Size
+			}
+			if _, err := tx.Exec(ctx, `
+				INSERT INTO trader_trades AS tt
+					(venue_id, wallet_address, market, side, opened_at, closed_at,
+					 volume, pnl, fees, fills, entry_price, exit_price, size, updated_at)
+				SELECT $1, $2, t.market, t.side, t.opened_at, t.closed_at,
+				       t.volume::numeric, t.pnl::numeric, t.fees::numeric, t.fills,
+				       t.entry_price::numeric, t.exit_price::numeric, t.size::numeric, NOW()
+				FROM UNNEST($3::text[], $4::text[], $5::timestamptz[], $6::timestamptz[],
+				            $7::float8[], $8::float8[], $9::float8[], $10::int4[],
+				            $11::float8[], $12::float8[], $13::float8[])
+					AS t(market, side, opened_at, closed_at, volume, pnl, fees, fills,
+					     entry_price, exit_price, size)
+				ON CONFLICT (venue_id, wallet_address, market, opened_at, closed_at)
+				DO UPDATE SET volume = EXCLUDED.volume, pnl = EXCLUDED.pnl,
+					fees = EXCLUDED.fees, fills = EXCLUDED.fills,
+					side = EXCLUDED.side,
+					entry_price = EXCLUDED.entry_price, exit_price = EXCLUDED.exit_price,
+					size = EXCLUDED.size, updated_at = NOW()
+				WHERE tt.side IS DISTINCT FROM EXCLUDED.side
+				   OR tt.volume IS DISTINCT FROM EXCLUDED.volume
+				   OR tt.pnl IS DISTINCT FROM EXCLUDED.pnl
+				   OR tt.fees IS DISTINCT FROM EXCLUDED.fees
+				   OR tt.fills IS DISTINCT FROM EXCLUDED.fills
+				   OR tt.entry_price IS DISTINCT FROM EXCLUDED.entry_price
+				   OR tt.exit_price IS DISTINCT FROM EXCLUDED.exit_price
+				   OR tt.size IS DISTINCT FROM EXCLUDED.size`,
+				venueID, addr, markets, sides, opens, closes, volumes, pnls, fees, fills,
+				entries, exits, sizes); err != nil {
+				return err
+			}
+		}
+		// Delete day-window rows whose key (market, opened_at, closed_at) is
+		// absent from the recomputed set. Keys are matched via UNNEST so no
+		// per-row placeholders are needed.
+		n := len(uniqueTrades)
+		keepMarkets := make([]string, n)
+		keepOpens := make([]time.Time, n)
+		keepCloses := make([]time.Time, n)
+		for i, t := range uniqueTrades {
+			keepMarkets[i] = t.Market
+			keepOpens[i] = t.OpenTime.UTC().Truncate(time.Microsecond)
+			keepCloses[i] = t.CloseTime.UTC().Truncate(time.Microsecond)
 		}
 		if _, err := tx.Exec(ctx, `
-			INSERT INTO trader_trades
-				(venue_id, wallet_address, market, side, opened_at, closed_at,
-				 volume, pnl, fees, fills, entry_price, exit_price, size, updated_at)
-			SELECT $1, $2, t.market, t.side, t.opened_at, t.closed_at,
-			       t.volume::numeric, t.pnl::numeric, t.fees::numeric, t.fills,
-			       t.entry_price::numeric, t.exit_price::numeric, t.size::numeric, NOW()
-			FROM UNNEST($3::text[], $4::text[], $5::timestamptz[], $6::timestamptz[],
-			            $7::float8[], $8::float8[], $9::float8[], $10::int4[],
-			            $11::float8[], $12::float8[], $13::float8[])
-				AS t(market, side, opened_at, closed_at, volume, pnl, fees, fills,
-				     entry_price, exit_price, size)
-			ON CONFLICT (venue_id, wallet_address, market, opened_at, closed_at)
-			DO UPDATE SET volume = EXCLUDED.volume, pnl = EXCLUDED.pnl,
-				fees = EXCLUDED.fees, fills = EXCLUDED.fills,
-				side = EXCLUDED.side,
-				entry_price = EXCLUDED.entry_price, exit_price = EXCLUDED.exit_price,
-				size = EXCLUDED.size, updated_at = NOW()`,
-			venueID, addr, markets, sides, opens, closes, volumes, pnls, fees, fills,
-			entries, exits, sizes); err != nil {
+			DELETE FROM trader_trades AS tt
+			WHERE tt.venue_id = $1 AND tt.wallet_address = $2
+			  AND tt.closed_at >= $3 AND tt.closed_at < $4
+			  AND NOT EXISTS (
+				SELECT 1
+				FROM UNNEST($5::text[], $6::timestamptz[], $7::timestamptz[])
+					AS k(market, opened_at, closed_at)
+				WHERE k.market = tt.market
+				  AND k.opened_at = tt.opened_at
+				  AND k.closed_at = tt.closed_at
+			  )`,
+			venueID, addr, day, next, keepMarkets, keepOpens, keepCloses); err != nil {
 			return err
 		}
 	}

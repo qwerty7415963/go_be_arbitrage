@@ -36,6 +36,7 @@ type RetentionResult struct {
 	GroupAlertEvents        int64 `json:"group_alert_events"`
 	TraderPositionSnapshots int64 `json:"trader_position_snapshots"`
 	DeadTraders             int64 `json:"dead_traders"`
+	PartitionsDropped       int   `json:"partitions_dropped"`
 }
 
 func (s *RetentionService) CleanupRawMarketEvents(ctx context.Context, maxAge time.Duration) (int64, error) {
@@ -238,16 +239,19 @@ func (s *RetentionService) RunFullCleanup(ctx context.Context, config RetentionC
 	}
 
 	// Partitioned trader tables: make sure the current + next month exist,
-	// then drop whole partitions that are fully older than the window. Counts
-	// are not folded into RetentionResult (which tracks deleted rows); any
+	// then drop whole partitions that are fully older than the window. Dropped
+	// partition counts are folded into RetentionResult.PartitionsDropped; any
 	// boundary rows are still removed by the row-level cleanups below (D7).
 	if err := s.EnsureTraderPartitions(ctx, time.Now()); err != nil {
 		errs = append(errs, fmt.Errorf("ensure_trader_partitions: %w", err))
 	}
 	dropPartitions := func(table, timeCol string, maxAge time.Duration) {
-		if _, err := s.DropTraderPartitionsOlderThan(ctx, table, timeCol, time.Now().Add(-maxAge)); err != nil {
+		n, err := s.DropTraderPartitionsOlderThan(ctx, table, timeCol, time.Now().Add(-maxAge))
+		if err != nil {
 			errs = append(errs, fmt.Errorf("%s partition drop: %w", table, err))
+			return
 		}
+		result.PartitionsDropped += n
 	}
 	dropPartitions("trader_fill_buffer", "filled_at", config.TraderFillBufferMaxAge)
 	dropPartitions("trader_trades", "closed_at", config.TraderTradesMaxAge)
