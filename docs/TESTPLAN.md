@@ -2622,3 +2622,68 @@ handler/swagger/FE changes.
 | Case ID | Target | Scenario | Expected |
 |---------|--------|----------|----------|
 | PG3C-D-01 | candidate indexes | pg_stat_statements + EXPLAIN + benchmark | documented; no drops without evidence (deferred pending DB) |
+
+
+## DB-016 - Reliability & recovery scenario tests
+
+Reference: `docs/database-optimization/09-reliability-and-recovery.md` §3, §6.
+All failure-injection tests run only on an ephemeral PostgreSQL / staging
+environment, never against production. Automated tests live in
+`internal/trader/db016_scenarios_integration_test.go` (tag `integration`) and
+`internal/trader/db016_scenarios_test.go` (unit).
+
+### Scenario matrix
+
+| Scenario | Automated test / manual procedure | Tag | Status |
+|----------|-----------------------------------|-----|--------|
+| 3.1 PG unavailable | Manual procedure A (staging, ephemeral PG stop/start) | manual/staging | documented |
+| 3.2 Crash during batch | `TestSync_CrashRecovery` (cursor rollback simulation) + manual B (SIGKILL mid-pass) | integration / manual | automated (sim) + manual |
+| 3.3 App restart (graceful) | `TestSyncService_Start_ClosesDoneOnCancel`, `TestSyncService_Start_DrainAbortsAfterTimeout`, `TestWSHarvest_Start_DrainsQueueOnCancel` + manual C (SIGTERM) | unit / manual | automated (unit) + manual |
+| 3.4 DB restart | Manual procedure D (`docker service update --force`, never `docker restart`) | manual/staging | documented |
+| 3.5 Duplicate replay | `TestDB016_DuplicateReplay_NoDupRowsAndMetricsStable` (+ `TestSync_FullPipeline` rerun) | integration | automated |
+| 3.6 Out-of-order events | `TestDB016_OutOfOrderEvents_LateFillRebuildsDeterministically` (+ `TestPhase2_WalletEventsIncremental_ParityLateMissingStateAndAtomicRollback`) | integration | automated |
+| 3.7 Upstream network interruption | `TestSync_BackoffAndRetry`, `TestSync_UpstreamTimeout` (mock upstream) + manual E (block egress) | integration / manual | automated (mock) + manual |
+| 3.8 Queue saturation | `TestDB016_QueueSaturation_BoundedQueueDropsByBatchSize`, `TestWSHarvest_SubmitDropsWhenFull` | unit | automated |
+| 3.9 Partial batch failure | `TestDB016_PartialBatchFailure_ChunkRollbackCommitsEarlierOnly`, `TestPhase2_UpsertBufferFills_ChunkBoundaryAndPartialError` | integration | automated |
+| 3.10 Transaction rollback | `TestDB016_TransactionRollback_SingleChunkFailureLeavesNoRows`, `TestRetryDeadlock_Counters`, `TestPhase2_WalletEventsIncremental_ParityLateMissingStateAndAtomicRollback` | integration / unit | automated |
+| 3.11 Disk space exhaustion | Manual procedure F (isolated container, small quota) | manual/staging | documented |
+| 3.12 Graceful shutdown | `TestDB016_GracefulShutdown_SyncServiceInFlightPassCompletes`, `TestDB016_GracefulShutdown_WSHarvestFlushesPendingToDB`, `TestSyncService_Start_DrainAbortsAfterTimeout`, `TestWSHarvest_Start_DrainsQueueOnCancel` + manual C | integration / unit / manual | automated |
+
+### Manual / staging procedures (do NOT run in production)
+
+Common setup: isolated staging backend + ephemeral PostgreSQL; record UTC
+start time; capture backend logs and the verification queries in 09 §5.5
+before/after. Snapshot health endpoint + metrics before each step.
+
+**§A - 3.1 PostgreSQL unavailable**
+1. With staging backend running, stop PG in the isolated env (e.g. `docker compose stop postgres`).
+2. Observe 2-3 sync ticks and one WSHarvest interval; start PG again.
+3. Evidence: logs show DB errors; failed passes record `sync_status='error'` with cursor unchanged (`trader_sync_state`); no stuck connections; first `SyncAll` after PG returns succeeds.
+4. Pass: no panic/goroutine leak; no duplicate or partial rows (replay a wallet: `inserted=0`); recovery within one sync tick; error logs name the DB failure.
+
+**§B - 3.2 Application crash during a batch**
+1. In staging, wait until a `SyncWallet` pass is writing fills/events, then `SIGKILL` the backend mid-pass.
+2. Restart backend; wait for next sync tick; run duplicate-replay checks (09 §3.5) on the affected wallet.
+3. Evidence: killed pass did not finalize cursor/`backfill_completed_at`; `needs_reprocess` true until a successful pass; no duplicate `(venue,wallet,market,tid,filled_at)` fills or duplicate dedup-hash events.
+4. Pass: no duplicate rows; final daily/period metrics match a clean run over the same range.
+
+**§C - 3.3 / 3.12 Application restart & graceful shutdown**
+1. In staging, send `SIGTERM` to the backend during normal sync + WS traffic; measure shutdown duration.
+2. Evidence: logs for `sync drain complete ... drained=true` and WSHarvest drain flush without error; HTTP shutdown <= 15 s; after exit `pg_stat_activity` shows no connections from old process; restart logs show migrations current and first `SyncAll` succeeds.
+3. Pass: shutdown <= 15 s plus configured grace (DrainTimeout); no dropped WSHarvest batch (unless killed mid-flush); no connection leaks; no migration errors on restart.
+
+**§D - 3.4 Database restart**
+1. In staging, restart PG with `docker service update --force <postgres-service>` (never `docker restart`); keep backend running.
+2. After PG is healthy, wait two sync ticks; check logs and state.
+3. Evidence: in-flight query errors logged; pool reconnects without backend restart; `trader_sync_state.updated_at` advances; no stuck connections beyond configured timeouts (DB-004).
+4. Pass: no data corruption; sync lag clears within two ticks; no manual backend restart needed.
+
+**§E - 3.7 Upstream network interruption**
+1. In staging, block outbound access to the venue API during a sync tick (netns/firewall in test env only); restore after one tick.
+2. Evidence: `FetchTraderFills` error; `trader_sync_state.sync_status='error'`, `last_error` set, cursor unchanged; period `data_status` flips to `error`/`stale` while `as_of`/PnL vintage is preserved; retry after backoff; later success clears error.
+3. Pass: `RealizedPnL`/period metrics retain previous vintage during failure; error pass returns fetch error; cooling-down wallets skipped; subsequent pass recovers.
+
+**§F - 3.11 Disk space exhaustion**
+1. In an isolated container with a small DB volume quota, fill the volume; run retention cleanup + a sync pass; then free space.
+2. Evidence: writes fail with clear PG disk-full errors logged with cause; process stays up; retention deletes may fail; after space restored sync/retention succeed.
+3. Pass: no panic/crash; errors logged with underlying cause; successful writes and retention resume after space is restored; no partial/corrupt rows.
