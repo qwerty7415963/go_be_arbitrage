@@ -143,13 +143,13 @@ Container memory limits: 0 (unlimited). `shared_preload_libraries`: not set (pg_
 
 ### 6.2 Application pool (`internal/database/database.go`, `internal/config/config.go`)
 
-Current:
-- `MaxOpenConns` default 25, `MaxIdleConns` default 25, `ConnMaxLifetime` 5 min, no `MaxConnIdleTime`, no statement/idle/lock timeouts.
+Current (after DB-004):
+- `MaxOpenConns` default 20, `MaxIdleConns` default 5, `ConnMaxLifetime` 5 min, `ConnMaxIdleTime` 5 min.
+- `statement_timeout` 30 s and `lock_timeout` 10 s via pgx pool `RuntimeParams` (DB-level keeps `idle_in_transaction_session_timeout` 60 s; app does not set it).
+- Env vars: `ARBITRAGE_DB_MAX_OPEN_CONNS`, `ARBITRAGE_DB_MAX_IDLE_CONNS`, `ARBITRAGE_DB_CONN_MAX_LIFETIME`, `ARBITRAGE_DB_CONN_MAX_IDLE_TIME`, `ARBITRAGE_DB_STATEMENT_TIMEOUT`, `ARBITRAGE_DB_LOCK_TIMEOUT`.
 
-Proposed (DB-004):
-- `MaxConns = 20`, `MinConns = 5`, `ConnMaxLifetime = 5 min`, `MaxConnIdleTime = 5 min`.
-- Statement timeout 30 s, idle-in-transaction 60 s, lock timeout 10 s via connection config or DB-level.
-- Env vars (add): `ARBITRAGE_DB_MAX_OPEN_CONNS` (rename/keep), `ARBITRAGE_DB_MAX_IDLE_CONNS`, `ARBITRAGE_DB_CONN_MAX_LIFETIME`, `ARBITRAGE_DB_CONN_MAX_IDLE_TIME`, `ARBITRAGE_DB_STATEMENT_TIMEOUT`, `ARBITRAGE_DB_LOCK_TIMEOUT`.
+Backfill override: run dedicated process with `ARBITRAGE_DB_STATEMENT_TIMEOUT=0`, or per-transaction `SET LOCAL statement_timeout = 0`.
+Rollback: revert env to `ARBITRAGE_DB_MAX_OPEN_CONNS=25`, `ARBITRAGE_DB_MAX_IDLE_CONNS=25`, `ARBITRAGE_DB_STATEMENT_TIMEOUT=0`, `ARBITRAGE_DB_LOCK_TIMEOUT=0`.
 
 ### 6.3 Budget
 

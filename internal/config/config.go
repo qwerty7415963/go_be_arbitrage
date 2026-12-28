@@ -92,6 +92,9 @@ type DatabaseConfig struct {
 	MaxOpenConns    int           `yaml:"max_open_conns"`
 	MaxIdleConns    int           `yaml:"max_idle_conns"`
 	ConnMaxLifetime time.Duration `yaml:"conn_max_lifetime"`
+	ConnMaxIdleTime time.Duration `yaml:"conn_max_idle_time"`
+	StatementTimeout time.Duration `yaml:"statement_timeout"`
+	LockTimeout     time.Duration `yaml:"lock_timeout"`
 }
 
 type AuthConfig struct {
@@ -176,9 +179,12 @@ func Load() (*Config, error) {
 			Password:        getEnv("ARBITRAGE_DB_PASSWORD", ""),
 			Name:            getEnv("ARBITRAGE_DB_NAME", "arbitrage"),
 			SSLMode:         getEnv("ARBITRAGE_DB_SSLMODE", "disable"),
-			MaxOpenConns:    getEnvInt("ARBITRAGE_DB_MAX_OPEN_CONNS", 25),
-			MaxIdleConns:    getEnvInt("ARBITRAGE_DB_MAX_IDLE_CONNS", 25),
+			MaxOpenConns:    getEnvInt("ARBITRAGE_DB_MAX_OPEN_CONNS", 20),
+			MaxIdleConns:    getEnvInt("ARBITRAGE_DB_MAX_IDLE_CONNS", 5),
 			ConnMaxLifetime: getEnvDuration("ARBITRAGE_DB_CONN_MAX_LIFETIME", 5*time.Minute),
+			ConnMaxIdleTime: getEnvDurationNonNegative("ARBITRAGE_DB_CONN_MAX_IDLE_TIME", 5*time.Minute),
+			StatementTimeout: getEnvDurationNonNegative("ARBITRAGE_DB_STATEMENT_TIMEOUT", 30*time.Second),
+			LockTimeout:     getEnvDurationNonNegative("ARBITRAGE_DB_LOCK_TIMEOUT", 10*time.Second),
 		},
 		Auth: AuthConfig{
 			JWTSecret:         getEnv("ARBITRAGE_JWT_SECRET", ""),
@@ -602,6 +608,18 @@ func getEnvInt(key string, defaultVal int) int {
 func getEnvDuration(key string, defaultVal time.Duration) time.Duration {
 	if val := os.Getenv(key); val != "" {
 		if dur, err := time.ParseDuration(val); err == nil {
+			return dur
+		}
+	}
+	return defaultVal
+}
+
+// getEnvDurationNonNegative parses a duration env var like getEnvDuration but
+// treats negative or unparseable values as invalid, falling back to default.
+// A zero duration ("0s") is valid and returned as-is (means disabled).
+func getEnvDurationNonNegative(key string, defaultVal time.Duration) time.Duration {
+	if val := os.Getenv(key); val != "" {
+		if dur, err := time.ParseDuration(strings.TrimSpace(val)); err == nil && dur >= 0 {
 			return dur
 		}
 	}

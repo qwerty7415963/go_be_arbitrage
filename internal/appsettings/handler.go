@@ -42,6 +42,11 @@ type updateAdminSettingsRequest struct {
 	TelegramHFTHoldSeconds             *int      `json:"telegram_hft_hold_seconds"`
 	MaintenanceMode                    *bool     `json:"maintenance_mode"`
 	MaintenanceMessage                 *string   `json:"maintenance_message"`
+	DBMaxOpenConns                    *int      `json:"db_max_open_conns"`
+	DBMaxIdleConns                    *int      `json:"db_max_idle_conns"`
+	DBConnMaxIdleTimeSeconds          *int      `json:"db_conn_max_idle_time_seconds"`
+	DBStatementTimeoutSeconds         *int      `json:"db_statement_timeout_seconds"`
+	DBLockTimeoutSeconds              *int      `json:"db_lock_timeout_seconds"`
 }
 
 // GetSettings godoc

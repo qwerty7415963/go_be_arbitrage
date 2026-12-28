@@ -52,6 +52,10 @@ type Service struct {
 	maintenanceMessageCacheAt  time.Time
 	maintenanceMessageCacheTTL time.Duration
 
+	// dbPoolRestartPending tracks whether DB pool settings changed since
+	// startup and require a restart to take effect.
+	dbPoolRestartPending bool
+
 	// onUpdate callbacks run after a successful admin settings update so
 	// runtime consumers can apply changes without a restart.
 	onUpdate []func(AdminSettings)
@@ -580,6 +584,48 @@ func (s *Service) SetTraderSyncBatchSize(ctx context.Context, size int, userID u
 	return s.setIntSetting(ctx, SettingKeyTraderSyncBatchSize, size, MinTraderSyncBatchSize, MaxTraderSyncBatchSize, userID, "trader_sync_batch_size")
 }
 
+// DB pool/timeout settings getters/setters follow the existing int-setting
+// pattern.
+func (s *Service) DBMaxOpenConns(ctx context.Context) (int, error) {
+	return s.intSetting(ctx, SettingKeyDBMaxOpenConns, DefaultDBMaxOpenConns, MinDBMaxOpenConns, MaxDBMaxOpenConns), nil
+}
+
+func (s *Service) SetDBMaxOpenConns(ctx context.Context, value int, userID uuid.UUID) error {
+	return s.setIntSetting(ctx, SettingKeyDBMaxOpenConns, value, MinDBMaxOpenConns, MaxDBMaxOpenConns, userID, "db_max_open_conns")
+}
+
+func (s *Service) DBMaxIdleConns(ctx context.Context) (int, error) {
+	return s.intSetting(ctx, SettingKeyDBMaxIdleConns, DefaultDBMaxIdleConns, MinDBMaxIdleConns, MaxDBMaxIdleConns), nil
+}
+
+func (s *Service) SetDBMaxIdleConns(ctx context.Context, value int, userID uuid.UUID) error {
+	return s.setIntSetting(ctx, SettingKeyDBMaxIdleConns, value, MinDBMaxIdleConns, MaxDBMaxIdleConns, userID, "db_max_idle_conns")
+}
+
+func (s *Service) DBConnMaxIdleTimeSeconds(ctx context.Context) (int, error) {
+	return s.intSetting(ctx, SettingKeyDBConnMaxIdleTimeSeconds, DefaultDBConnMaxIdleTimeSeconds, MinDBConnMaxIdleTimeSeconds, MaxDBConnMaxIdleTimeSeconds), nil
+}
+
+func (s *Service) SetDBConnMaxIdleTimeSeconds(ctx context.Context, value int, userID uuid.UUID) error {
+	return s.setIntSetting(ctx, SettingKeyDBConnMaxIdleTimeSeconds, value, MinDBConnMaxIdleTimeSeconds, MaxDBConnMaxIdleTimeSeconds, userID, "db_conn_max_idle_time_seconds")
+}
+
+func (s *Service) DBStatementTimeoutSeconds(ctx context.Context) (int, error) {
+	return s.intSetting(ctx, SettingKeyDBStatementTimeoutSeconds, DefaultDBStatementTimeoutSeconds, MinDBStatementTimeoutSeconds, MaxDBStatementTimeoutSeconds), nil
+}
+
+func (s *Service) SetDBStatementTimeoutSeconds(ctx context.Context, value int, userID uuid.UUID) error {
+	return s.setIntSetting(ctx, SettingKeyDBStatementTimeoutSeconds, value, MinDBStatementTimeoutSeconds, MaxDBStatementTimeoutSeconds, userID, "db_statement_timeout_seconds")
+}
+
+func (s *Service) DBLockTimeoutSeconds(ctx context.Context) (int, error) {
+	return s.intSetting(ctx, SettingKeyDBLockTimeoutSeconds, DefaultDBLockTimeoutSeconds, MinDBLockTimeoutSeconds, MaxDBLockTimeoutSeconds), nil
+}
+
+func (s *Service) SetDBLockTimeoutSeconds(ctx context.Context, value int, userID uuid.UUID) error {
+	return s.setIntSetting(ctx, SettingKeyDBLockTimeoutSeconds, value, MinDBLockTimeoutSeconds, MaxDBLockTimeoutSeconds, userID, "db_lock_timeout_seconds")
+}
+
 // GetAdminSettings returns all admin settings.
 func (s *Service) GetAdminSettings(ctx context.Context) (AdminSettings, error) {
 	maxWallets, _ := s.MaxWalletsPerUser(ctx)
@@ -595,6 +641,14 @@ func (s *Service) GetAdminSettings(ctx context.Context) (AdminSettings, error) {
 	telegramHold, _ := s.TelegramHFTHold(ctx)
 	maintenanceMode := s.MaintenanceEnabled(ctx)
 	maintenanceMessage := s.MaintenanceMessage(ctx)
+	dbMaxOpen, _ := s.DBMaxOpenConns(ctx)
+	dbMaxIdle, _ := s.DBMaxIdleConns(ctx)
+	dbConnIdle, _ := s.DBConnMaxIdleTimeSeconds(ctx)
+	dbStmt, _ := s.DBStatementTimeoutSeconds(ctx)
+	dbLock, _ := s.DBLockTimeoutSeconds(ctx)
+	s.mu.Lock()
+	dbPoolRestartPending := s.dbPoolRestartPending
+	s.mu.Unlock()
 	return AdminSettings{
 		MaxWalletsPerUser:                  maxWallets,
 		PerpDexes:                          dexes,
@@ -609,6 +663,12 @@ func (s *Service) GetAdminSettings(ctx context.Context) (AdminSettings, error) {
 		TelegramHFTHoldSeconds:             int(telegramHold.Seconds()),
 		MaintenanceMode:                    maintenanceMode,
 		MaintenanceMessage:                 maintenanceMessage,
+		DBMaxOpenConns:                    dbMaxOpen,
+		DBMaxIdleConns:                    dbMaxIdle,
+		DBConnMaxIdleTimeSeconds:          dbConnIdle,
+		DBStatementTimeoutSeconds:         dbStmt,
+		DBLockTimeoutSeconds:              dbLock,
+		DBPoolRestartPending:              dbPoolRestartPending,
 	}, nil
 }
 
@@ -679,6 +739,84 @@ func (s *Service) SetAdminSettings(ctx context.Context, req updateAdminSettingsR
 			return err
 		}
 	}
+
+	// DB pool/timeout settings: validate all provided fields first.
+	dbProvided := req.DBMaxOpenConns != nil || req.DBMaxIdleConns != nil ||
+		req.DBConnMaxIdleTimeSeconds != nil || req.DBStatementTimeoutSeconds != nil ||
+		req.DBLockTimeoutSeconds != nil
+	if dbProvided {
+		curOpen := s.intSetting(ctx, SettingKeyDBMaxOpenConns, DefaultDBMaxOpenConns, MinDBMaxOpenConns, MaxDBMaxOpenConns)
+		curIdle := s.intSetting(ctx, SettingKeyDBMaxIdleConns, DefaultDBMaxIdleConns, MinDBMaxIdleConns, MaxDBMaxIdleConns)
+		open := curOpen
+		if req.DBMaxOpenConns != nil {
+			v := *req.DBMaxOpenConns
+			if v < MinDBMaxOpenConns || v > MaxDBMaxOpenConns {
+				return domain.NewError(domain.ErrCodeValidation, fmt.Sprintf("db_max_open_conns must be between %d and %d", MinDBMaxOpenConns, MaxDBMaxOpenConns))
+			}
+			open = v
+		}
+		idle := curIdle
+		if req.DBMaxIdleConns != nil {
+			v := *req.DBMaxIdleConns
+			if v < MinDBMaxIdleConns || v > MaxDBMaxIdleConns {
+				return domain.NewError(domain.ErrCodeValidation, fmt.Sprintf("db_max_idle_conns must be between %d and %d", MinDBMaxIdleConns, MaxDBMaxIdleConns))
+			}
+			idle = v
+		}
+		if idle > open {
+			return domain.NewError(domain.ErrCodeValidation, "db_max_idle_conns must be less than or equal to db_max_open_conns")
+		}
+		if req.DBConnMaxIdleTimeSeconds != nil {
+			v := *req.DBConnMaxIdleTimeSeconds
+			if v < MinDBConnMaxIdleTimeSeconds || v > MaxDBConnMaxIdleTimeSeconds {
+				return domain.NewError(domain.ErrCodeValidation, fmt.Sprintf("db_conn_max_idle_time_seconds must be between %d and %d", MinDBConnMaxIdleTimeSeconds, MaxDBConnMaxIdleTimeSeconds))
+			}
+		}
+		if req.DBStatementTimeoutSeconds != nil {
+			v := *req.DBStatementTimeoutSeconds
+			if v < MinDBStatementTimeoutSeconds || v > MaxDBStatementTimeoutSeconds {
+				return domain.NewError(domain.ErrCodeValidation, fmt.Sprintf("db_statement_timeout_seconds must be between %d and %d", MinDBStatementTimeoutSeconds, MaxDBStatementTimeoutSeconds))
+			}
+		}
+		if req.DBLockTimeoutSeconds != nil {
+			v := *req.DBLockTimeoutSeconds
+			if v < MinDBLockTimeoutSeconds || v > MaxDBLockTimeoutSeconds {
+				return domain.NewError(domain.ErrCodeValidation, fmt.Sprintf("db_lock_timeout_seconds must be between %d and %d", MinDBLockTimeoutSeconds, MaxDBLockTimeoutSeconds))
+			}
+		}
+	}
+
+	if req.DBMaxOpenConns != nil {
+		if err := s.SetDBMaxOpenConns(ctx, *req.DBMaxOpenConns, userID); err != nil {
+			return err
+		}
+	}
+	if req.DBMaxIdleConns != nil {
+		if err := s.SetDBMaxIdleConns(ctx, *req.DBMaxIdleConns, userID); err != nil {
+			return err
+		}
+	}
+	if req.DBConnMaxIdleTimeSeconds != nil {
+		if err := s.SetDBConnMaxIdleTimeSeconds(ctx, *req.DBConnMaxIdleTimeSeconds, userID); err != nil {
+			return err
+		}
+	}
+	if req.DBStatementTimeoutSeconds != nil {
+		if err := s.SetDBStatementTimeoutSeconds(ctx, *req.DBStatementTimeoutSeconds, userID); err != nil {
+			return err
+		}
+	}
+	if req.DBLockTimeoutSeconds != nil {
+		if err := s.SetDBLockTimeoutSeconds(ctx, *req.DBLockTimeoutSeconds, userID); err != nil {
+			return err
+		}
+	}
+	if dbProvided {
+		s.mu.Lock()
+		s.dbPoolRestartPending = true
+		s.mu.Unlock()
+	}
+
 	s.triggerUpdate(ctx)
 	return nil
 }

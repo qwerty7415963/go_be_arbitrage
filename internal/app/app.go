@@ -98,6 +98,30 @@ func New(cfg *config.Config) (*App, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
+	// Resolve DB pool/timeout settings from stored app_settings before the
+	// final pool is created: read via a short-lived temp pool, then rebuild.
+	storedDBSettings := map[string]string{}
+	if tempDB, err := database.New(ctx, cfg.Database); err != nil {
+		log.Warn("failed to open temp database for db pool settings", "error", err)
+	} else {
+		tempRepo := appsettings.NewRepository(tempDB.Pool())
+		for _, key := range []string{
+			appsettings.SettingKeyDBMaxOpenConns,
+			appsettings.SettingKeyDBMaxIdleConns,
+			appsettings.SettingKeyDBConnMaxIdleTimeSeconds,
+			appsettings.SettingKeyDBStatementTimeoutSeconds,
+			appsettings.SettingKeyDBLockTimeoutSeconds,
+		} {
+			if v, gerr := tempRepo.Get(ctx, key); gerr != nil {
+				log.Warn("failed to read db pool setting", "key", key, "error", gerr)
+			} else {
+				storedDBSettings[key] = v
+			}
+		}
+		tempDB.Close()
+	}
+	cfg.Database = config.ResolveDBPoolSettings(cfg.Database, storedDBSettings)
+
 	db, err := database.New(ctx, cfg.Database)
 	if err != nil {
 		return nil, fmt.Errorf("connect database: %w", err)
@@ -233,6 +257,21 @@ func New(cfg *config.Config) (*App, error) {
 		log.Warn("failed to seed app_settings", "error", err)
 	}
 	if err := appSettingsRepo.SeedIfNotExists(ctx, appsettings.SettingKeyMaintenanceMessage, ""); err != nil {
+		log.Warn("failed to seed app_settings", "error", err)
+	}
+	if err := appSettingsRepo.SeedIfNotExists(ctx, appsettings.SettingKeyDBMaxOpenConns, strconv.Itoa(cfg.Database.MaxOpenConns)); err != nil {
+		log.Warn("failed to seed app_settings", "error", err)
+	}
+	if err := appSettingsRepo.SeedIfNotExists(ctx, appsettings.SettingKeyDBMaxIdleConns, strconv.Itoa(cfg.Database.MaxIdleConns)); err != nil {
+		log.Warn("failed to seed app_settings", "error", err)
+	}
+	if err := appSettingsRepo.SeedIfNotExists(ctx, appsettings.SettingKeyDBConnMaxIdleTimeSeconds, strconv.Itoa(int(cfg.Database.ConnMaxIdleTime.Seconds()))); err != nil {
+		log.Warn("failed to seed app_settings", "error", err)
+	}
+	if err := appSettingsRepo.SeedIfNotExists(ctx, appsettings.SettingKeyDBStatementTimeoutSeconds, strconv.Itoa(int(cfg.Database.StatementTimeout.Seconds()))); err != nil {
+		log.Warn("failed to seed app_settings", "error", err)
+	}
+	if err := appSettingsRepo.SeedIfNotExists(ctx, appsettings.SettingKeyDBLockTimeoutSeconds, strconv.Itoa(int(cfg.Database.LockTimeout.Seconds()))); err != nil {
 		log.Warn("failed to seed app_settings", "error", err)
 	}
 	appSettingsService := appsettings.NewService(appSettingsRepo, log)

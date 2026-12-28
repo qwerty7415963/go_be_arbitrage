@@ -53,6 +53,12 @@ type AdminSettings struct {
 	TelegramHFTHoldSeconds             int      `json:"telegram_hft_hold_seconds"`
 	MaintenanceMode                    bool     `json:"maintenance_mode"`
 	MaintenanceMessage                 string   `json:"maintenance_message"`
+	DBMaxOpenConns                    int      `json:"db_max_open_conns"`
+	DBMaxIdleConns                    int      `json:"db_max_idle_conns"`
+	DBConnMaxIdleTimeSeconds          int      `json:"db_conn_max_idle_time_seconds"`
+	DBStatementTimeoutSeconds         int      `json:"db_statement_timeout_seconds"`
+	DBLockTimeoutSeconds              int      `json:"db_lock_timeout_seconds"`
+	DBPoolRestartPending              bool     `json:"db_pool_restart_pending"`
 }
 
 const (
@@ -111,6 +117,28 @@ const (
 	DefaultTelegramHFTHold              = 300
 	MinTelegramHFTHold                  = 30
 	MaxTelegramHFTHold                  = 86400
+
+	// DB pool/timeout settings (admin-configurable; applied on restart).
+	SettingKeyDBMaxOpenConns            = "db_max_open_conns"
+	DefaultDBMaxOpenConns              = 20
+	MinDBMaxOpenConns                  = 1
+	MaxDBMaxOpenConns                  = 100
+	SettingKeyDBMaxIdleConns            = "db_max_idle_conns"
+	DefaultDBMaxIdleConns              = 5
+	MinDBMaxIdleConns                  = 0
+	MaxDBMaxIdleConns                  = 100
+	SettingKeyDBConnMaxIdleTimeSeconds  = "db_conn_max_idle_time_seconds"
+	DefaultDBConnMaxIdleTimeSeconds    = 300
+	MinDBConnMaxIdleTimeSeconds        = 0
+	MaxDBConnMaxIdleTimeSeconds        = 3600
+	SettingKeyDBStatementTimeoutSeconds = "db_statement_timeout_seconds"
+	DefaultDBStatementTimeoutSeconds   = 30
+	MinDBStatementTimeoutSeconds       = 0
+	MaxDBStatementTimeoutSeconds       = 300
+	SettingKeyDBLockTimeoutSeconds      = "db_lock_timeout_seconds"
+	DefaultDBLockTimeoutSeconds        = 10
+	MinDBLockTimeoutSeconds            = 0
+	MaxDBLockTimeoutSeconds            = 120
 )
 
 // Validate checks Telegram settings ranges.
