@@ -33,7 +33,7 @@ Consequence: per-query attribution is currently impossible; IO timing is invisib
   - `DiscoveryService.Stats()` → `Runs`, `LastRunAt`, `LastDuration`, `Fetched`, `Inserted`, `Updated`, `Skipped`, `ConsecutiveErrors`, `LastError`.
   - `Database.Stats()` → pgxpool `TotalConns/IdleConns/AcquiredConns/MaxConns/...`.
   - `UserStream`, `TradeStream`, `WatcherManager` stats.
-- **Retention worker** (`runRetentionWorker`, `internal/app/app.go:633`) runs `RetentionService.RunFullCleanup` on start and every interval; per-table deleted-row counts are written to the application log (`RetentionResult`). Counts are not persisted or exported. Partition drops (`trader_fill_buffer`, `trader_trades`, `trader_wallet_event`) are executed but their counts are not folded into `RetentionResult`.
+- **Retention worker** (`runRetentionWorker`, `internal/app/app.go:676`) runs `RetentionService.RunFullCleanup` on start and every interval; per-table deleted-row counts and partition drops (`trader_fill_buffer`, `trader_trades`, `trader_wallet_event`) are folded into `RetentionResult` (`PartitionsDropped`) and written to the application log. Counts are not persisted or exported.
 
 ### 1.3 Retention / sync cadence (relevant for metric interpretation)
 
@@ -44,6 +44,8 @@ Consequence: per-query attribution is currently impossible; IO timing is invisib
 ---
 
 ## 2. Application metrics (required)
+
+> **Implementation status:** §2 app metrics are implemented via the periodic structured log worker (`internal/app/metrics_snapshot.go`, `ARBITRAGE_METRICS_INTERVAL` default 60s, `ARBITRAGE_METRICS_ENABLED` default true) with alert evaluation; partition-drop counts are now included in `RetentionResult`. HTTP `/metrics` exposition and the derived/histogram metrics of §2.4 remain deferred.
 
 All metrics below should be exposed as counters/gauges/histograms (names indicative) and sampled at the same cadence as the DB sampler (≥ 60 s; ideally continuous). Source of truth is the in-process services listed in §1.2, extended where noted.
 

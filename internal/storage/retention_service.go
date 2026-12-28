@@ -239,8 +239,8 @@ func (s *RetentionService) RunFullCleanup(ctx context.Context, config RetentionC
 	}
 
 	// Partitioned trader tables: make sure the current + next month exist,
-	// then drop whole partitions that are fully older than the window. Counts
-	// are not folded into RetentionResult (which tracks deleted rows); any
+	// then drop whole partitions that are fully older than the window. Dropped
+	// partition counts are folded into RetentionResult.PartitionsDropped; any
 	// boundary rows are still removed by the row-level cleanups below (D7).
 	if err := s.EnsureTraderPartitions(ctx, time.Now()); err != nil {
 		errs = append(errs, fmt.Errorf("ensure_trader_partitions: %w", err))

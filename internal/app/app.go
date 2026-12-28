@@ -671,10 +671,16 @@ func retentionConfigFromConfig(cfg *config.Config) storage.RetentionConfig {
 }
 
 // runRetentionWorker runs full retention cleanup on start and every interval
-// until ctx ends. Deletions are idempotent; per-table counts go to the log.
-func runRetentionWorker(ctx context.Context, log *logger.Logger, svc *storage.RetentionService, retentionCfg storage.RetentionConfig) {
+// until ctx ends. Deletions are idempotent; per-table counts go to the log and
+// cumulative totals are recorded on state for the metrics worker.
+func runRetentionWorker(ctx context.Context, log *logger.Logger, svc *storage.RetentionService, retentionCfg storage.RetentionConfig, state *retentionRunState) {
 	run := func() {
+		start := time.Now()
 		res, err := svc.RunFullCleanup(ctx, retentionCfg)
+		dur := time.Since(start)
+		if state != nil {
+			state.record(res, dur, err)
+		}
 		fields := []any{
 			"raw_market_events", res.RawMarketEvents,
 			"market_trades", res.MarketTrades,
@@ -788,8 +794,24 @@ func (a *App) Run() error {
 	// Start retention cleanup (every 24 hours): market tables with short
 	// windows plus trader daily/equity past 400d. Manual trigger remains at
 	// POST /v1/storage/retention/cleanup.
+	retentionState := newRetentionRunState()
 	if a.retentionService != nil {
-		go runRetentionWorker(ctx, a.logger, a.retentionService, retentionConfigFromConfig(a.config))
+		go runRetentionWorker(ctx, a.logger, a.retentionService, retentionConfigFromConfig(a.config), retentionState)
+	}
+	if a.config != nil && a.config.MetricsEnabled {
+		go runMetricsWorker(ctx, a.logger, metricsSources{
+			db:           a.database,
+			wsHarvest:    a.wsHarvest,
+			wsStream:     a.wsStream,
+			syncSvc:      a.traderSyncService,
+			discoverySvc: a.discoveryService,
+			watcherMgr:   a.watcherManager,
+			markStore:    a.markStore,
+		}, retentionState, metricsLimits{
+			Interval:          a.config.MetricsInterval,
+			SyncInterval:      traderSyncInterval,
+			RetentionInterval: retentionInterval,
+		})
 	}
 
 	if a.assetLogoResolver != nil {

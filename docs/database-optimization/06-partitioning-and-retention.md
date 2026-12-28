@@ -200,10 +200,11 @@ Defer. Re-evaluate at the next quarterly review or when any trigger in §7.2 is 
 **Proposed solution:** Adopt an explicit decision rule and document it; do not change schemes in v1.0.
 
 Decision rule:
-- Use **weekly** partitions when (a) retention window < 30 d, (b) write volume is high and partition drop is the primary retention mechanism, and (c) retained age of 14–21 d is acceptable. Applies today to `trader_fill_buffer`.
-- Use **monthly** partitions when retention window ≥ 30 d or when reads frequently span multi-week ranges and planning overhead must be bounded. Applies today to `trader_wallet_event` (30 d) and `trader_trades` (30 d).
-- Re-evaluate `trader_wallet_event` granularity only if: (a) the table exceeds 5 GB, (b) row-level DELETE churn exceeds a threshold (e.g. > 100k rows / 24 h sustained), or (c) a contract amendment approves the scheme change. Any change requires a new migration, a maintenance window, and a contract version bump (out of scope for v1.0).
-- Late/out-of-order inserts: an insert into a week/month older than the cutoff may create a partition that the next retention run drops (existing semantics, preserved). Ensure the on-write `ensure*Partition` path covers arbitrary past periods (it does) and that retention never drops a partition whose upper bound > cutoff.
+- **Weekly** partitions when (a) retention window < 30 d, (b) write volume is high and partition drop is the primary retention mechanism, and (c) retained age of 14–21 d is acceptable. Applies today to `trader_fill_buffer` (weekly).
+- **Monthly** partitions when retention window ≥ 30 d or reads frequently span multi-week ranges and planning overhead must be bounded. Applies today to `trader_wallet_event` (monthly, 30 d) and `trader_trades` (monthly, 30 d).
+- Current scheme: `trader_wallet_event` monthly, `trader_trades` monthly, `trader_fill_buffer` weekly (000074). No partition-scheme change in v1.0; this decision is recorded only.
+- Re-evaluate `trader_wallet_event` to weekly only if: (a) table > 5 GB, (b) row-level DELETE churn > 100k rows / 24 h sustained, or (c) a contract amendment approves the change. Required evidence: DB-009/DB-013 measurements (table size, DELETE churn over ≥ 24 h). Any change needs a new migration, a maintenance window, and a contract version bump; track as a future amendment if triggers are hit.
+- Late/out-of-order inserts: the on-write `ensure*Partition` path creates partitions for arbitrary past periods, including attaching/recreating a partition after retention dropped it. Retention never drops a partition whose upper bound > cutoff. For monthly tables, row-level DELETE handles straddling months (rows older than the cutoff inside a retained partition); detached empty tables are dropped and recreated by DB-014 logic.
 
 **Affected files/objects:** `docs/database-optimization/06-partitioning-and-retention.md` (this doc), `internal/trader/partitions.go`, `internal/storage/partitions.go`; future contract amendment if changed.  
 **Expected impact:** Documented, defensible granularity; no behaviour change in v1.0.  
