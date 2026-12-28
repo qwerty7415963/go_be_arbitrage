@@ -117,23 +117,26 @@ type metricsLimits struct {
 
 // metricsSnapshot is a flat point-in-time snapshot of all exported metrics.
 type metricsSnapshot struct {
-	WSHarvestPending      int
-	WSHarvestCapacity     int
-	WSHarvestDroppedTotal int64
-	WSHarvestMergedTotal  int64
-	WSHarvestSkippedTotal int64
-	WSHarvestFlushesTotal int64
+	WSHarvestPending            int
+	WSHarvestCapacity           int
+	WSHarvestDroppedTotal       int64
+	WSHarvestMergedTotal        int64
+	WSHarvestSkippedTotal       int64
+	WSHarvestFlushesTotal       int64
+	WSHarvestOldestPendingAgeMs int64
 
-	SyncRunsTotal              int64
-	SyncLastRunAt              time.Time
-	SyncLastDurationMs         int64
-	SyncWalletsDoneTotal       int64
-	SyncWalletsFailedTotal     int64
-	SyncFetchErrorsTotal       int64
-	SyncRateLimitErrorsTotal   int64
-	SyncUpstreamLatencyMsTotal int64
-	SyncConsecutiveErrors      int64
-	SyncLastError              string
+	SyncRunsTotal                int64
+	SyncLastRunAt                time.Time
+	SyncLastDurationMs           int64
+	SyncWalletsDoneTotal         int64
+	SyncWalletsFailedTotal       int64
+	SyncFetchErrorsTotal         int64
+	SyncRateLimitErrorsTotal     int64
+	SyncUpstreamLatencyMsTotal   int64
+	SyncConsecutiveErrors        int64
+	SyncWriteRetriesTotal        int64
+	SyncWriteRetryExhaustedTotal int64
+	SyncLastError                string
 
 	DiscoveryRunsTotal         int64
 	DiscoveryFetchedTotal      int64
@@ -211,6 +214,7 @@ func collectMetricsSnapshot(src metricsSources, ret retentionSnapshot, now time.
 		snap.WSHarvestMergedTotal = st.Merged
 		snap.WSHarvestSkippedTotal = st.Skipped
 		snap.WSHarvestFlushesTotal = st.Flushes
+		snap.WSHarvestOldestPendingAgeMs = st.OldestPendingAge.Milliseconds()
 	}
 
 	if src.syncSvc != nil {
@@ -224,6 +228,8 @@ func collectMetricsSnapshot(src metricsSources, ret retentionSnapshot, now time.
 		snap.SyncRateLimitErrorsTotal = st.RateLimitErrors
 		snap.SyncUpstreamLatencyMsTotal = st.UpstreamLatencyMs
 		snap.SyncConsecutiveErrors = st.ConsecutiveErrors
+		snap.SyncWriteRetriesTotal = st.WriteRetries
+		snap.SyncWriteRetryExhaustedTotal = st.WriteRetriesExhausted
 		snap.SyncLastError = st.LastError
 	}
 
@@ -303,6 +309,7 @@ func (s metricsSnapshot) logFields() []any {
 		"ws_harvest_merged_total", s.WSHarvestMergedTotal,
 		"ws_harvest_skipped_total", s.WSHarvestSkippedTotal,
 		"ws_harvest_flushes_total", s.WSHarvestFlushesTotal,
+		"ws_harvest_oldest_pending_age_ms", s.WSHarvestOldestPendingAgeMs,
 
 		"sync_runs_total", s.SyncRunsTotal,
 		"sync_last_run_at", s.SyncLastRunAt,
@@ -313,6 +320,8 @@ func (s metricsSnapshot) logFields() []any {
 		"sync_rate_limit_errors_total", s.SyncRateLimitErrorsTotal,
 		"sync_upstream_latency_ms_total", s.SyncUpstreamLatencyMsTotal,
 		"sync_consecutive_errors", s.SyncConsecutiveErrors,
+		"sync_write_retries_total", s.SyncWriteRetriesTotal,
+		"sync_write_retry_exhausted_total", s.SyncWriteRetryExhaustedTotal,
 
 		"discovery_runs_total", s.DiscoveryRunsTotal,
 		"discovery_fetched_total", s.DiscoveryFetchedTotal,

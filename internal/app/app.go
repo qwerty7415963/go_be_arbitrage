@@ -648,6 +648,9 @@ func traderSyncOptions(cfg *config.Config) trader.SyncOptions {
 	if cfg.SyncPurgeRetention > 0 {
 		opts.PurgeRetention = cfg.SyncPurgeRetention
 	}
+	if cfg.SyncDrainTimeout > 0 {
+		opts.DrainTimeout = cfg.SyncDrainTimeout
+	}
 	return opts
 }
 
@@ -959,7 +962,32 @@ func (a *App) Shutdown(ctx context.Context) error {
 		a.cancel()
 	}
 
-	time.Sleep(300 * time.Millisecond)
+	// DB-005: wait for sync/wsHarvest/markStore to finish draining before
+	// closing the pool (bounded, nil-safe).
+	drainCtx, drainCancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer drainCancel()
+	doneChans := []<-chan struct{}{}
+	if a.traderSyncService != nil {
+		doneChans = append(doneChans, a.traderSyncService.Done())
+	}
+	if a.wsHarvest != nil {
+		doneChans = append(doneChans, a.wsHarvest.Done())
+	}
+	if a.markStore != nil {
+		doneChans = append(doneChans, a.markStore.Done())
+	}
+	for _, ch := range doneChans {
+		if ch == nil {
+			continue
+		}
+		select {
+		case <-ch:
+		case <-drainCtx.Done():
+			a.logger.Warn("shutdown drain timeout waiting for workers")
+			goto drained
+		}
+	}
+drained:
 
 	a.database.Close()
 

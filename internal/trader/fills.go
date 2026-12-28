@@ -2,6 +2,7 @@ package trader
 
 import (
 	"context"
+	"crypto/md5"
 	"fmt"
 	"strings"
 	"time"
@@ -78,7 +79,12 @@ func (r *Repository) UpsertBufferFills(ctx context.Context, venueID uuid.UUID, a
 			end = len(fills)
 		}
 		chunk := fills[start:end]
-		chunkInserted, err := r.upsertBufferFillsChunk(ctx, venueID, addr, chunk)
+		var chunkInserted []Fill
+		err := retryDeadlock(ctx, 3, func() error {
+			var e error
+			chunkInserted, e = r.upsertBufferFillsChunk(ctx, venueID, addr, chunk)
+			return e
+		})
 		if err != nil {
 			return inserted, err
 		}
@@ -517,7 +523,35 @@ func (r *Repository) upsertWalletEventsChunkTx(ctx context.Context, venueID uuid
 	return tx.Commit(ctx)
 }
 
+// dedupWalletEventBatch drops later duplicates within one batch, keyed by
+// md5(dedup_key) + occurred_at (UTC, microsecond) to mirror the DB conflict
+// target. Keeps the first occurrence and input order; never mutates input.
+func dedupWalletEventBatch(events []WalletEventInput) []WalletEventInput {
+	if len(events) == 0 {
+		return nil
+	}
+	type dedupKey struct {
+		hash [16]byte
+		at   int64
+	}
+	seen := make(map[dedupKey]struct{}, len(events))
+	out := make([]WalletEventInput, 0, len(events))
+	for _, ev := range events {
+		k := dedupKey{
+			hash: md5.Sum([]byte(ev.DedupKey)),
+			at:   ev.OccurredAt.UTC().Truncate(time.Microsecond).UnixNano(),
+		}
+		if _, dup := seen[k]; dup {
+			continue
+		}
+		seen[k] = struct{}{}
+		out = append(out, ev)
+	}
+	return out
+}
+
 func (r *Repository) upsertWalletEventsChunk(ctx context.Context, q sqlQueryer, venueID uuid.UUID, addr string, events []WalletEventInput) error {
+	events = dedupWalletEventBatch(events)
 	if len(events) == 0 {
 		return nil
 	}

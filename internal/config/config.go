@@ -75,6 +75,7 @@ type Config struct {
 	RetentionTraderTrades            time.Duration `yaml:"arbitrage_retention_trader_trades"`
 	RetentionWalletEvent             time.Duration `yaml:"arbitrage_retention_wallet_event"`
 	SyncPurgeRetention               time.Duration `yaml:"arbitrage_sync_purge_retention"`
+	SyncDrainTimeout                 time.Duration `yaml:"arbitrage_sync_drain_timeout"`
 
 	// DB-015 metrics snapshot worker.
 	MetricsInterval time.Duration `yaml:"metrics_interval"`
@@ -282,6 +283,7 @@ func Load() (*Config, error) {
 		RetentionTraderTrades:     getEnvDuration("ARBITRAGE_RETENTION_TRADER_TRADES", 30*24*time.Hour),
 		RetentionWalletEvent:      getEnvDuration("ARBITRAGE_RETENTION_WALLET_EVENT", 30*24*time.Hour),
 		SyncPurgeRetention:        getEnvDuration("ARBITRAGE_SYNC_PURGE_RETENTION", 14*24*time.Hour),
+		SyncDrainTimeout:          getEnvDurationPositive("ARBITRAGE_SYNC_DRAIN_TIMEOUT", 10*time.Second),
 		MetricsInterval:           getEnvDurationInRange("ARBITRAGE_METRICS_INTERVAL", 60*time.Second, 10*time.Second, time.Hour),
 		MetricsEnabled:            getEnvBool("ARBITRAGE_METRICS_ENABLED", true),
 		Log: LogConfig{

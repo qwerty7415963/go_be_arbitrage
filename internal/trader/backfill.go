@@ -101,7 +101,9 @@ func backfillOneWallet(ctx context.Context, repo *Repository, venueID uuid.UUID,
 			t := e.last
 			st.LastFilledAt = &t
 		}
-		if err := repo.UpdateWalletEventState(ctx, st); err != nil {
+		if err := retryDeadlock(ctx, 3, func() error {
+			return repo.UpdateWalletEventState(ctx, st)
+		}); err != nil {
 			return err
 		}
 	}

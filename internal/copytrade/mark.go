@@ -54,6 +54,7 @@ type MarkStore struct {
 	rows        int
 	dirty       bool
 	persistMu   sync.Mutex
+	done        chan struct{}
 
 	// persistFn overrides the DB write in unit tests (nil in production).
 	persistFn func(ctx context.Context, venueID uuid.UUID, next map[string]MarkPoint, now time.Time) error
@@ -80,12 +81,29 @@ func NewMarkStore(pool *pgxpool.Pool, venueID uuid.UUID, fetcher MidsFetcher, op
 		now:             time.Now,
 		marks:           map[string]MarkPoint{},
 		persisted:       map[string]MarkPoint{},
+		done:            make(chan struct{}),
 	}
 }
 
-// Start refreshes immediately, then on the interval until ctx is done.
+// Done is closed when Start returns after its final flush (DB-005).
+func (s *MarkStore) Done() <-chan struct{} {
+	if s == nil {
+		return nil
+	}
+	return s.done
+}
+
+// Start refreshes immediately, then on the interval until ctx is done. On
+// cancellation it flushes dirty marks with a short detached timeout, then
+// closes Done (DB-005).
 func (s *MarkStore) Start(ctx context.Context) {
-	if s == nil || s.fetcher == nil {
+	if s == nil {
+		return
+	}
+	if s.done != nil {
+		defer close(s.done)
+	}
+	if s.fetcher == nil {
 		return
 	}
 	_ = s.Refresh(ctx)
@@ -94,11 +112,50 @@ func (s *MarkStore) Start(ctx context.Context) {
 	for {
 		select {
 		case <-ctx.Done():
+			fctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			if err := s.Flush(fctx); err != nil {
+				// Cache stays fresh; lastPersist is not advanced so next
+				// process start persists again.
+				_ = err
+			}
+			cancel()
 			return
 		case <-ticker.C:
 			_ = s.Refresh(ctx)
 		}
 	}
+}
+
+// Flush persists the current snapshot immediately when dirty or never
+// persisted, bypassing persistInterval. A clean store is a no-op; on error the
+// dirty flag is retained and the error returned (DB-005).
+func (s *MarkStore) Flush(ctx context.Context) error {
+	if s == nil {
+		return nil
+	}
+	s.persistMu.Lock()
+	defer s.persistMu.Unlock()
+
+	s.mu.RLock()
+	next := cloneMarkMap(s.marks)
+	dirty := s.dirty
+	never := s.lastPersist.IsZero()
+	s.mu.RUnlock()
+
+	if !dirty && !never {
+		return nil
+	}
+	if len(next) == 0 {
+		return nil
+	}
+	if s.venueID == uuid.Nil || (s.pool == nil && s.persistFn == nil) {
+		return nil
+	}
+	nowFn := s.now
+	if nowFn == nil {
+		nowFn = time.Now
+	}
+	return s.writeSnapshot(ctx, next, nowFn().UTC())
 }
 
 // Refresh fetches all mids, parses valid rows, updates the cache and upserts
@@ -164,7 +221,11 @@ func (s *MarkStore) persistSnapshot(ctx context.Context, next map[string]MarkPoi
 		s.mu.Unlock()
 		return nil
 	}
+	return s.writeSnapshot(ctx, next, now)
+}
 
+// writeSnapshot performs the actual upsert; caller must hold persistMu.
+func (s *MarkStore) writeSnapshot(ctx context.Context, next map[string]MarkPoint, now time.Time) error {
 	var err error
 	if s.persistFn != nil {
 		err = retryDeadlock(ctx, func() error {

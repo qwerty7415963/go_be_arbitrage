@@ -82,17 +82,26 @@ func (s *DiscoveryService) Stats() DiscoveryStats {
 
 // SyncStats is a point-in-time snapshot of sync health.
 type SyncStats struct {
-	Runs              int64
-	LastRunAt         time.Time
-	LastDuration      time.Duration
-	WalletsDone       int64
-	WalletsFailed     int64
-	FetchErrors       int64
-	RateLimitErrors   int64
-	UpstreamLatencyMs int64 // cumulative fetch latency
-	ConsecutiveErrors int64 // consecutive failed wallet passes
-	LastError         string
+	Runs                  int64
+	LastRunAt             time.Time
+	LastDuration          time.Duration
+	WalletsDone           int64
+	WalletsFailed         int64
+	FetchErrors           int64
+	RateLimitErrors       int64
+	UpstreamLatencyMs     int64 // cumulative fetch latency
+	ConsecutiveErrors     int64 // consecutive failed wallet passes
+	WriteRetries          int64 // deadlock retries performed by retryDeadlock
+	WriteRetriesExhausted int64 // deadlock retries that hit the attempt cap
+	LastError             string
 }
+
+// Package-level deadlock retry counters (retryDeadlock is package-level and
+// shared by sync/backfill paths). Exposed via SyncService.Stats().
+var (
+	syncWriteRetries          atomic.Int64
+	syncWriteRetriesExhausted atomic.Int64
+)
 
 type syncCounters struct {
 	runs      atomic.Int64
@@ -142,16 +151,18 @@ func (s *SyncService) recordRun(start time.Time) {
 func (s *SyncService) Stats() SyncStats {
 	lastErr, _ := s.counters.lastErr.Load().(string)
 	return SyncStats{
-		Runs:              s.counters.runs.Load(),
-		LastRunAt:         time.Unix(0, s.counters.lastRun.Load()).UTC(),
-		LastDuration:      time.Duration(s.counters.lastDur.Load()),
-		WalletsDone:       s.counters.done.Load(),
-		WalletsFailed:     s.counters.failed.Load(),
-		FetchErrors:       s.counters.fetchErrs.Load(),
-		RateLimitErrors:   s.counters.rateLimit.Load(),
-		UpstreamLatencyMs: s.counters.latencyMs.Load(),
-		ConsecutiveErrors: s.counters.errors.Load(),
-		LastError:         lastErr,
+		Runs:                  s.counters.runs.Load(),
+		LastRunAt:             time.Unix(0, s.counters.lastRun.Load()).UTC(),
+		LastDuration:          time.Duration(s.counters.lastDur.Load()),
+		WalletsDone:           s.counters.done.Load(),
+		WalletsFailed:         s.counters.failed.Load(),
+		FetchErrors:           s.counters.fetchErrs.Load(),
+		RateLimitErrors:       s.counters.rateLimit.Load(),
+		UpstreamLatencyMs:     s.counters.latencyMs.Load(),
+		ConsecutiveErrors:     s.counters.errors.Load(),
+		WriteRetries:          syncWriteRetries.Load(),
+		WriteRetriesExhausted: syncWriteRetriesExhausted.Load(),
+		LastError:             lastErr,
 	}
 }
 
