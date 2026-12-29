@@ -128,3 +128,18 @@ Key numbers (60s):
 | iostat | iowait up to 10.95% first sample then idle |
 
 Note: 4.34h cumulative window (05:22 -> 09:42 UTC) showed 2.08 GB/h WAL, 0 requested checkpoints.
+
+## Prod apply + tracking - DB-014 / DB-003 / DB-012 (2026-12-28/29 UTC)
+
+- Evidence: plans/pg-write-optimization/evidence/prod_apply_DB014_DB003_DB012_2026-12-29.txt
+- First deploy 33b8fcc8 killed at ~84s by healthcheck during entrypoint `migrate up`; 000075 DDL had committed (old dedup index dropped, 2 canonical indexes valid), schema_migrations dirty=75.
+- Recovery out-of-band (outside Swarm): `migrate force 75` (dirty=false) then `migrate up` ran 000076 in 4s -> 76|f. Detached `trader_wallet_event_202512` / `_202601` dropped.
+- DB-012 script applied: autovacuum_naptime=30s, autovacuum_vacuum_cost_limit=500; reloptions trader_registry/trader_sync_state fillfactor=90, vacuum_scale 0.05, analyze_scale 0.02, cost_limit 1000; pg_reload_conf=t; PG not restarted.
+- Verification: invalid indexes 0; legacy unique constraint 0; hash unique index valid; `trader_fill_buffer_old` NULL.
+- Redeploy (Dokploy): task t740xfq7yl8mvd69q4yq8s70w started 2026-12-28T17:34:38Z, healthy /health 200, image sha256:56e5303a... (labels revision unknown - GIT_SHA build-arg unset), binary embeds 000076 / 91d1b7e; old BE task gone; 0 DB errors since 17:36Z (upstream 429 only).
+- On-demand ensure recreated historical partitions: trader_wallet_event_202512 (~14.3k rows), _202601 (~182k), fill_buffer weekly attached contiguous 2025w52..2027w04. Startup 17:35Z: 3 already-exists, 2 deadlock, 1 lock timeout, 1 fill_buffer 23514; none after. Pre-existing 23514 flood (since 07:31Z) stopped.
+- DB-013 snapshot 2026-12-29T04:00Z: wal_bytes 95.85 GB (95,848,079,738 B) since reset 2026-12-27 11:29:08Z; +36.78 GB in 11.1h (~3.3 GB/h) vs baseline 2.08 GB/h (05:22-09:42Z 28/12). Top WAL: INSERT trader_wallet_event 30.57 GB/50,471 calls; INSERT trader_fill_buffer 12.01 GB/43,073 calls; trader_period_metrics 1.67 GB; registry 1.33+0.59 GB; market_daily_stats 0.69 GB; trades 0.59 GB; append-only (n_tup_upd=0). Partition rows: twe_202612 7.85M, tfb_2026w52 3.57M, tfb_202611 2.93M. Checkpoints timed 301 (256 at 16:54Z), req 2; FPI 4.58%; hit ratio 97.70%; DB 18 GB; WAL dir 1904 MB; deadlocks 8.
+- Diagnostic `GROUP BY md5(dedup_key), occurred_at HAVING count(*) > $2`: documented manual DB-020 check only, not in code; 10 calls 19,327s; expected seq scan; not caused by 000076; no fix.
+- Deploy caveat: migrations in entrypoint can exceed the ~84s healthcheck kill window; run migrations out-of-band before deploying when next migrations occur.
+- Remaining tracking: DB-013 24h measure 2026-12-29 05:22Z; DB-010 72h gate 2026-12-31 04:58:33Z; DB-012 HOT check ~2027-01-05 (baseline 0.0% HOT: trader_registry 2.25M updates, trader_sync_state 0.0%).
+- Not marked complete: DB-013 (24h measure pending), DB-010 (72h gate pending), DB-012 (HOT verification pending ~2027-01-05).
