@@ -1,0 +1,90 @@
+Prod apply evidence — DB-014 / DB-003 / DB-012 (+ DB-013 / DB-010 tracking)
+================================================================================
+Captured 2026-12-29 ~04:00 UTC (prod facts from 2026-12-28/29 UTC). Docs/evidence only;
+no secrets or credentials recorded. Host IP omitted (existing evidence files do not record it).
+
+1. Prod apply timeline
+-----------------------
+- First deploy (revision 33b8fcc8) failed: task killed at ~84s by healthcheck while the
+  container entrypoint was running `migrate up`. DB left dirty=75.
+- 000075 DDL had already committed before the kill: old unique constraint/index dropped,
+  2 canonical indexes valid; schema_migrations dirty=75.
+- Recovery (out-of-band, outside Swarm): one-off `migrate force 75` (dirty=false), then
+  `migrate up` ran 000076 in ~4s -> schema_migrations 76|f.
+- Detached (orphaned) tables `trader_wallet_event_202512` and `trader_wallet_event_202601`
+  were dropped.
+- DB-012 tuning script applied: `autovacuum_naptime=30s`, `autovacuum_vacuum_cost_limit=500`,
+  reloptions on trader_registry / trader_sync_state = fillfactor=90,
+  vacuum_scale_factor=0.05, analyze_scale_factor=0.02, vacuum_cost_limit=1000;
+  `pg_reload_conf=t`; PostgreSQL NOT restarted.
+
+Post-apply verification:
+- invalid indexes: 0
+- legacy unique constraint: 0
+- hash unique index (`trader_wallet_event_dedup_hash_uidx`): valid
+- `trader_fill_buffer_old`: NULL (empty stub retained)
+
+2. Redeploy (Dokploy)
+---------------------
+- Task `t740xfq7yl8mvd69q4yq8s70w` started 2026-12-28T17:34:38Z; healthy, `/health` 200.
+- Image `sha256:56e5303a...` (labels revision unknown — build-arg GIT_SHA not set).
+- Binary embeds migration 000076 / commit 91d1b7e.
+- Old backend task gone.
+- 0 DB errors since 17:36Z (only upstream 429 responses).
+- New on-demand ensure recreated historical partitions:
+  - `trader_wallet_event_202512` attached, ~14.3k rows
+  - `trader_wallet_event_202601` attached, ~182k rows
+  - trader_fill_buffer weekly partitions attached contiguous 2025w52..2027w04
+- Startup window 17:35Z: 3x `already exists`, 2 deadlock, 1 lock timeout, 1 fill_buffer
+  error 23514; none after startup.
+- Pre-existing 23514 flood (running since 07:31Z) stopped.
+
+3. DB-013 snapshot (2026-12-29T04:00Z)
+--------------------------------------
+- wal_bytes 95,848,079,738 (95.85 GB) since stats_reset 2026-12-27 11:29:08Z.
+- Previous 2026-12-28T16:54Z: 59.06 GB -> +36.78 GB in 11.1h = ~3.3 GB/h
+  (vs baseline 2.08 GB/h over the 05:22-09:42Z 28/12 window).
+- Top WAL queries (pg_stat_statements since 2026-12-28 04:58:33Z):
+  - `INSERT INTO trader_wallet_event ... SELECT`: 30.57 GB / 50,471 calls
+  - `INSERT INTO trader_fill_buffer ... SELECT`: 12.01 GB / 43,073 calls
+  - trader_period_metrics: 1.67 GB
+  - trader_registry: 1.33 GB + 0.59 GB
+  - market_daily_stats: 0.69 GB
+  - trades: 0.59 GB
+  All append-only (n_tup_upd=0).
+- Current partition sizes: trader_wallet_event_202612 7.85M rows,
+  trader_fill_buffer_2026w52 3.57M rows, trader_fill_buffer_202611 2.93M rows.
+- Checkpoints: timed 301 (vs 256 at 16:54Z), requested 2.
+- FPI 12,456,173 / 272,029,938 records = 4.58%.
+- Hit ratio 2,126,493,324 / (2,126,493,324 + 49,966,470) = 97.70%.
+- DB size 18 GB; WAL directory 1904 MB; deadlocks 8.
+- Status: 24h checkpoint measurement pending (window ends 2026-12-29 05:22Z).
+  DB-013 not marked complete until 24h measurement reviewed.
+
+4. DB-010 gate
+--------------
+- pg_stat_statements stats_reset = 2026-12-28 04:58:33Z (= postmaster start).
+- Elapsed at 29/12 04:00Z: 23.02h.
+- 72h ETA: 2026-12-31 04:58:33Z. No index drop yet.
+
+5. Diagnostic query note (DB-020 / docs/09)
+------------------------------------------
+- `SELECT $1 FROM trader_wallet_event GROUP BY md5(dedup_key), occurred_at HAVING count(*) > $2`
+  is only the documented manual uniqueness check (DB-020 / docs/09), not present in code.
+- 10 calls, 19,327s total; expected sequential scan across partitions.
+- Not caused by 000076; no fix needed.
+
+6. DB-012 post-apply tracking
+-----------------------------
+- Baseline before tuning: trader_registry 0.0% HOT with 2.25M updates;
+  trader_sync_state 0.0% HOT.
+- 7-day HOT measurement window starts 2026-12-29 -> check ~2027-01-05.
+- Status: DB-012 applied on prod; completion pending HOT ratio verification (~2027-01-05).
+
+7. Remaining tracking dates
+---------------------------
+- DB-013 24h measurement: 2026-12-29 05:22Z
+- DB-010 72h gate: 2026-12-31 04:58:33Z
+- DB-012 HOT check: ~2027-01-05
+- Deploy caveat: migrations in entrypoint can exceed the ~84s healthcheck kill window;
+  run migrations out-of-band before deploying when next migrations are introduced.
